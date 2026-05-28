@@ -147,7 +147,7 @@ def update_factor_status(factor_name: str, status: str):
 
     if status not in ("active", "inactive"):
         raise HTTPException(status_code=400, detail="status must be 'active' or 'inactive'")
-    execute("UPDATE factor_metrics SET status = %s WHERE factor_name = %s", (status, factor_name))
+    execute("UPDATE factor_registry SET status = %s WHERE factor_name = %s", (status, factor_name))
     return {"factor_name": factor_name, "status": status}
 
 

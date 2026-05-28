@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { liveApi } from '../services/live'
+import { paperApi } from '@/services/data'
 import * as echarts from 'echarts'
 
 interface AccountInfo {
@@ -74,23 +74,31 @@ function fmt(n: number | null | undefined) {
 async function fetchData() {
   loading.value = true
   try {
-    const [posRes, ordRes, acctRes, stratRes] = await Promise.all([
-      liveApi.positions(accountId.value).catch(() => ({ positions: [] })),
-      liveApi.orders(accountId.value).catch(() => ({ orders: [] })),
-      liveApi.account(accountId.value).catch(() => ({ account: null })),
-      liveApi.strategies(accountId.value).catch(() => ({ strategies: [] })),
+    const [posRes, ordRes, acctRes, eqRes] = await Promise.all([
+      paperApi.getPositions(accountId.value).catch(() => ({ positions: [] })),
+      paperApi.getOrders(accountId.value, 100).catch(() => ({ orders: [] })),
+      paperApi.getAccount(accountId.value).catch(() => null),
+      paperApi.getEquity(accountId.value).catch(() => ({ curve: [] })),
     ])
     positions.value = (posRes as any).positions || []
-    orders.value = ((ordRes as any).orders || []).slice().reverse()
-    account.value = (acctRes as any).account
-    strategies.value = (stratRes as any).strategies || []
+    orders.value = (ordRes as any).orders || []
+    const acctData = acctRes as any
+    account.value = acctData ? {
+      total_assets: acctData.initial_capital || 0,
+      cash: acctData.initial_capital || 0,
+      market_value: 0,
+      today_pnl: 0,
+      total_pnl: 0,
+      total_pnl_ratio: 0,
+      timestamp: acctData.updated_at || acctData.created_at || '',
+    } : null
+    strategies.value = acctData?.strategy_ids?.map((sid: string) => ({
+      strategy_id: sid, name: sid, strategy_type: 'unknown',
+      enabled: acctData.status === 'running',
+      last_run: null, last_error: null, run_count: 0,
+    })) || []
 
-    try {
-      const pnlRes = await liveApi.pnl(accountId.value).catch(() => ({ pnl: [] }))
-      pnlHistory.value = (pnlRes as any).pnl || []
-    } catch {
-      pnlHistory.value = []
-    }
+    pnlHistory.value = (eqRes as any).curve || []
     renderChart()
   } finally {
     loading.value = false
