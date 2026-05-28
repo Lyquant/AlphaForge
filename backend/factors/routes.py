@@ -1020,14 +1020,13 @@ def list_library_factors(lib_id: str):
             fn = fp_rows[0]["factor_names"]
             factor_filter = fn if isinstance(fn, list) else (json.loads(fn) if fn else [])
 
-    # Get factor names
-    factor_sql = "SELECT DISTINCT factor_name FROM factor_values"
-    factor_params: list = []
+    # Get factor names from registry (fast, 47 rows) instead of scanning factor_values
     if factor_filter:
-        factor_sql += " WHERE factor_name = ANY(%s)"
-        factor_params.append(factor_filter)
+        f_names = query("SELECT factor_name FROM factor_registry WHERE factor_name = ANY(%s) ORDER BY factor_name", (factor_filter,))
+    else:
+        f_names = query("SELECT factor_name FROM factor_registry ORDER BY factor_name")
 
-    factor_names = [r["factor_name"] for r in query(factor_sql, tuple(factor_params))]
+    factor_names = [r["factor_name"] for r in f_names]
 
     # Get per-library IC metrics
     ic_rows = query(
