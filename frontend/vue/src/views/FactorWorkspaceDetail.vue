@@ -11,6 +11,7 @@ const libName = ref('')
 const stockPool = ref('')
 const factorPool = ref('')
 const loading = ref(false)
+const activeTab = ref<'config' | 'results'>('results')
 
 interface Factor {
   id: string
@@ -33,7 +34,6 @@ const searchQuery = ref('')
 const sortBy = ref('ic')
 
 onMounted(async () => {
-  // Auto-filter if search param provided
   const searchParam = route.query.search as string
   if (searchParam) searchQuery.value = searchParam
   await loadFactors()
@@ -47,6 +47,8 @@ async function loadFactors() {
     stockPool.value = (resp as any).stock_pool || ''
     factorPool.value = (resp as any).factor_pool || ''
     factors.value = ((resp as any).factors || []) as Factor[]
+    // Auto-select results tab if factors exist
+    if (factors.value.length) activeTab.value = 'results'
   } catch (e) { console.error('Failed to load library factors:', e) }
   finally { loading.value = false }
 }
@@ -91,6 +93,7 @@ function scoreClass(v: number) { if (v >= 70) return 'positive'; if (v >= 40) re
 function copyToClipboard(name: string) { navigator.clipboard.writeText(name) }
 function openAnalysis(factor: string) { router.push(`/factor-workspaces/${libId.value}/factor/${encodeURIComponent(factor)}`) }
 function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16).replace('T', ' ') }
+function goCompute() { router.push(`/factor-workspaces/${libId.value}/compute`) }
 </script>
 
 <template>
@@ -98,79 +101,125 @@ function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16)
     <div class="page-header">
       <div class="header-left">
         <button class="btn btn-sm" @click="router.push('/factor-workspaces')">←</button>
-        <h2>{{ libName }}</h2>
+        <h2>{{ libName || libId }}</h2>
+      </div>
+      <div class="header-right">
         <span v-if="stockPool" class="meta-tag">Stocks: {{ stockPool }}</span>
         <span v-if="factorPool" class="meta-tag">Factors: {{ factorPool }}</span>
+        <button class="btn btn-primary btn-sm" @click="goCompute">⚡ Compute</button>
       </div>
     </div>
 
-    <div class="stats-row">
-      <div class="stat-card stat-blue">
-        <span class="stat-label">Total Factors</span>
-        <span class="stat-value">{{ stats.total }}</span>
-      </div>
-      <div class="stat-card stat-green">
-        <span class="stat-label">Computed</span>
-        <span class="stat-value">{{ stats.computed }}</span>
-      </div>
-      <div class="stat-card stat-purple">
-        <span class="stat-label">Avg |IC|</span>
-        <span class="stat-value">{{ stats.avgIC }}</span>
-      </div>
-      <div class="stat-card stat-orange">
-        <span class="stat-label">Positive IC</span>
-        <span class="stat-value">{{ stats.positiveCount }} / {{ stats.computed }}</span>
+    <!-- Tabs -->
+    <div class="tabs">
+      <span class="tab" :class="{ active: activeTab === 'config' }" @click="activeTab = 'config'">Config</span>
+      <span class="tab" :class="{ active: activeTab === 'results' }" @click="activeTab = 'results'">
+        Results {{ factors.length ? `(${factors.length})` : '' }}
+      </span>
+    </div>
+
+    <!-- Tab 1: Config -->
+    <div v-if="activeTab === 'config'" class="config-panel">
+      <div class="config-card">
+        <h3>Workspace Configuration</h3>
+        <div class="config-row">
+          <label>Name</label>
+          <span class="config-value">{{ libName }}</span>
+        </div>
+        <div class="config-row">
+          <label>Stock Pool</label>
+          <span class="config-value">{{ stockPool || 'All stocks (universe)' }}</span>
+        </div>
+        <div class="config-row">
+          <label>Factor Pool</label>
+          <span class="config-value">{{ factorPool || 'All factors' }}</span>
+        </div>
+        <div class="config-row">
+          <label>Last Compute</label>
+          <span class="config-value">{{ stats.computed ? fmtDate(factors.find(f => f.computed_at)?.computed_at) : 'Never' }}</span>
+        </div>
+        <div class="config-actions">
+          <button class="btn btn-primary" @click="goCompute">Start Compute</button>
+          <button class="btn btn-sm" @click="router.push('/factor-workspaces')">Edit Workspace</button>
+        </div>
       </div>
     </div>
 
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <input v-model="searchQuery" type="text" class="search-input" placeholder="Search factors..." />
-        <select v-model="sortBy" class="select-sm">
-          <option value="ic">Sort by |IC|</option>
-          <option value="ir">Sort by |IR|</option>
-        </select>
+    <!-- Tab 2: Results -->
+    <div v-if="activeTab === 'results'">
+      <div class="stats-row">
+        <div class="stat-card stat-blue">
+          <span class="stat-label">Total Factors</span>
+          <span class="stat-value">{{ stats.total }}</span>
+        </div>
+        <div class="stat-card stat-green">
+          <span class="stat-label">Computed</span>
+          <span class="stat-value">{{ stats.computed }}</span>
+        </div>
+        <div class="stat-card stat-purple">
+          <span class="stat-label">Avg |IC|</span>
+          <span class="stat-value">{{ stats.avgIC }}</span>
+        </div>
+        <div class="stat-card stat-orange">
+          <span class="stat-label">Positive IC</span>
+          <span class="stat-value">{{ stats.positiveCount }} / {{ stats.computed }}</span>
+        </div>
       </div>
-    </div>
 
-    <div v-if="loading" class="loading">Loading factors...</div>
-    <div class="card table-card" v-else>
-      <table class="af factor-table">
-        <thead>
-          <tr>
-            <th style="width:120px">ID</th>
-            <th>Analysis ID</th>
-            <th>Factor Name</th>
-            <th>Category</th>
-            <th>Description</th>
-            <th>IC Mean</th>
-            <th>IC IR</th>
-            <th>Hit Rate</th>
-            <th>IC Score</th>
-            <th>Computed</th>
-            <th style="width:60px">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(f, idx) in filteredFactors" :key="f.factor">
-            <td class="id-cell">{{ f.id }}</td>
-            <td class="id-cell mono">{{ f.analysis_id || '—' }}</td>
-            <td class="name-cell">
-              <span class="factor-name" @click="openAnalysis(f.factor)">{{ f.factor }}</span>
-            </td>
-            <td><span class="badge" :class="'cat-' + f.category.toLowerCase().replace(/\s+/g, '-')">{{ f.category }}</span></td>
-            <td class="desc-cell" :title="f.description">{{ f.description || '—' }}</td>
-            <td :class="icClass(f.ic_mean)">{{ f.ic_mean ? (f.ic_mean * 100).toFixed(2) + '%' : '—' }}</td>
-            <td>{{ f.ic_ir ? f.ic_ir.toFixed(2) : '—' }}</td>
-            <td>{{ f.ic_positive_ratio ? (f.ic_positive_ratio * 100).toFixed(1) + '%' : '—' }}</td>
-            <td :class="scoreClass(computeScore(f))">{{ f.computed_at ? computeScore(f) : '—' }}</td>
-            <td class="date-cell">{{ fmtDate(f.computed_at) }}</td>
-            <td class="actions-cell" @click.stop>
-              <button class="btn btn-xs" @click="copyToClipboard(f.factor)" title="Copy">Copy</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input v-model="searchQuery" type="text" class="search-input" placeholder="Search factors..." />
+          <select v-model="sortBy" class="select-sm">
+            <option value="ic">Sort by |IC|</option>
+            <option value="ir">Sort by |IR|</option>
+          </select>
+        </div>
+      </div>
+
+      <div v-if="loading" class="loading">Loading factors...</div>
+      <div class="card table-card" v-else>
+        <table class="af factor-table">
+          <thead>
+            <tr>
+              <th style="width:120px">ID</th>
+              <th>Analysis ID</th>
+              <th>Factor Name</th>
+              <th>Category</th>
+              <th>Description</th>
+              <th>IC Mean</th>
+              <th>IC IR</th>
+              <th>Hit Rate</th>
+              <th>IC Score</th>
+              <th>Computed</th>
+              <th style="width:60px">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(f, idx) in filteredFactors" :key="f.factor">
+              <td class="id-cell">{{ f.id }}</td>
+              <td class="id-cell mono">{{ f.analysis_id || '—' }}</td>
+              <td class="name-cell">
+                <span class="factor-name" @click="openAnalysis(f.factor)">{{ f.factor }}</span>
+              </td>
+              <td><span class="badge" :class="'cat-' + f.category.toLowerCase().replace(/\s+/g, '-')">{{ f.category }}</span></td>
+              <td class="desc-cell" :title="f.description">{{ f.description || '—' }}</td>
+              <td :class="icClass(f.ic_mean)">{{ f.ic_mean ? (f.ic_mean * 100).toFixed(2) + '%' : '—' }}</td>
+              <td>{{ f.ic_ir ? f.ic_ir.toFixed(2) : '—' }}</td>
+              <td>{{ f.ic_positive_ratio ? (f.ic_positive_ratio * 100).toFixed(1) + '%' : '—' }}</td>
+              <td :class="scoreClass(computeScore(f))">{{ f.computed_at ? computeScore(f) : '—' }}</td>
+              <td class="date-cell">{{ fmtDate(f.computed_at) }}</td>
+              <td class="actions-cell" @click.stop>
+                <button class="btn btn-xs" @click="copyToClipboard(f.factor)" title="Copy">Copy</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div v-if="!loading && !factors.length" class="empty">
+        <p>No results yet. Start a compute to generate factor metrics.</p>
+        <button class="btn btn-primary btn-sm" @click="goCompute">Start Compute</button>
+      </div>
     </div>
   </div>
 </template>
@@ -179,8 +228,26 @@ function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16)
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .header-left { display: flex; align-items: center; gap: 10px; }
 .header-left h2 { margin: 0; font-size: 18px; }
+.header-right { display: flex; align-items: center; gap: 8px; }
 .meta-tag { font-size: 11px; padding: 2px 8px; border-radius: 4px; background: var(--hover); color: var(--text2); }
 
+/* Tabs */
+.tabs { display: flex; gap: 0; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+.tab { padding: 8px 16px; font-size: 12px; cursor: pointer; color: var(--text2); border-bottom: 2px solid transparent; transition: all 0.15s; user-select: none; }
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-bottom-color: var(--primary); font-weight: 600; }
+
+/* Config */
+.config-panel { max-width: 600px; }
+.config-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 24px; }
+.config-card h3 { margin: 0 0 16px; font-size: 14px; }
+.config-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.config-row:last-of-type { border-bottom: none; }
+.config-row label { color: var(--text2); }
+.config-value { font-weight: 500; }
+.config-actions { display: flex; gap: 8px; margin-top: 16px; }
+
+/* Stats */
 .stats-row { display: flex; gap: 12px; margin-bottom: 16px; }
 .stat-card { flex: 1; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 18px; display: flex; flex-direction: column; gap: 4px; }
 .stat-label { font-size: 11px; color: var(--text2); }
@@ -221,8 +288,11 @@ function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16)
 
 .btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; }
 .btn:hover { opacity: 0.85; }
+.btn-primary { background: var(--primary); color: white; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-xs { padding: 2px 7px; font-size: 10px; }
 
 .loading { text-align: center; color: var(--text2); padding: 24px; }
+.empty { text-align: center; padding: 40px; color: var(--text2); }
+.empty p { margin-bottom: 12px; }
 </style>

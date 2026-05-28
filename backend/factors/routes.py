@@ -279,7 +279,7 @@ def compute_factor_metrics_pool(stock_pool: str = ""):
                 if fname in ic_ts_dict and len(ic_ts_dict[fname]) > 0:
                     ic = ic_ts_dict[fname].dropna()
                     if len(ic) > 0:
-                        _write_analysis_cache(fname, stock_pool, {
+                        _write_ic_cache(fname, stock_pool, {
                             "symbol_count": symbols,
                             "date_count": dates,
                             "ic_stats": {
@@ -425,7 +425,7 @@ def compute_factor_metrics():
                 if fname in ic_ts_dict and len(ic_ts_dict[fname]) > 0:
                     ic = ic_ts_dict[fname].dropna()
                     if len(ic) > 0:
-                        _write_analysis_cache(fname, "", {
+                        _write_ic_cache(fname, "", {
                             "symbol_count": symbols,
                             "date_count": dates,
                             "ic_stats": {
@@ -637,6 +637,7 @@ def compute_library(lib_id: str):
         raise HTTPException(status_code=404, detail="Library not found")
 
     lib = libs[0]
+    lib_name = lib["name"]
     pool_name = lib["stock_pool"] or ""
     factor_pool_name = lib["factor_pool"] or ""
 
@@ -648,12 +649,12 @@ def compute_library(lib_id: str):
             fn = fp_rows[0]["factor_names"]
             factor_filter = fn if isinstance(fn, list) else (json.loads(fn) if fn else [])
 
-    state = _lib_compute_state.setdefault(lib_id, {"status": "idle", "progress": 0, "total": 0, "computed": 0, "error": None, "last_computed_at": None})
+    state = _lib_compute_state.setdefault(lib_id, {"status": "idle", "progress": 0, "total": 0, "computed": 0, "error": None, "last_computed_at": None, "logs": []})
 
     if state["status"] == "running":
         return {"status": "already_running", "progress": state["progress"]}
 
-    state.update(status="running", progress=0, computed=0, total=0, error=None)
+    state.update(status="running", progress=0, computed=0, total=0, error=None, logs=[])
 
     # Resolve stock pool symbols BEFORE starting the thread
     pool_symbols: list[str] = []
@@ -663,15 +664,41 @@ def compute_library(lib_id: str):
             pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
 
     import threading
+    import time
+
+    def _log(msg: str):
+        """Append timestamped log entry and update status_msg."""
+        from datetime import datetime as _dt
+        ts = _dt.now().strftime("%H:%M:%S")
+        state.setdefault("logs", []).append({"ts": ts, "msg": msg})
+        state["status_msg"] = msg
+
+    def _elapsed(start: float) -> str:
+        elapsed = time.time() - start
+        if elapsed < 60:
+            return f"{elapsed:.1f}s"
+        return f"{elapsed/60:.1f}m"
+
     def _run():
+        start_time = time.time()
         from backend.core.db import execute as _exec
-        from backend.factors.evaluator import FactorEvaluator
         from backend.factors.pipeline import FactorPipeline
         import pandas as pd
 
         try:
+            _log(f"Starting compute... [{lib_name}]")
             state["progress"] = 5
-            state["status_msg"] = "Checking data..."
+
+            # Resolve stock pool details
+            pool_detail = ""
+            if pool_symbols:
+                pool_detail = f"Stock pool '{pool_name}' has {len(pool_symbols)} stocks"
+            else:
+                _log("Using all stocks (no pool filter)")
+            if pool_detail:
+                _log(pool_detail)
+
+            _log("Checking data availability...")
 
             # Check data sufficiency but don't block compute on data fetch.
             if pool_symbols:
@@ -679,15 +706,14 @@ def compute_library(lib_id: str):
                     from backend.data_sources.fetcher import check_data_sufficiency
                     suff = check_data_sufficiency(pool_symbols)
                     if not suff["sufficient"]:
-                        logger.warning(
-                            f"Data insufficient for library {lib_id}: {suff['reason']}. "
-                            f"Proceeding with existing data."
-                        )
+                        _log(f"Data insufficient: {suff['reason']}")
+                    else:
+                        _log(f"Data OK: {len(pool_symbols)} stocks, date range OK")
                 except Exception as e:
-                    logger.warning(f"Data readiness check failed for library {lib_id}: {e}")
+                    _log(f"Data check skipped: {e}")
 
-            state["progress"] = 10
-            state["status_msg"] = f"Computing factors for {len(pool_symbols)} stocks..."
+            _log(f"Computing factors for {len(pool_symbols)} stocks...")
+            phase_start = time.time()
 
             # Compute factors from daily_bars via pipeline
             import warnings
@@ -695,89 +721,107 @@ def compute_library(lib_id: str):
             warnings.filterwarnings("ignore", category=RuntimeWarning)
 
             pipeline = FactorPipeline()
-            pipeline_progress = {"last_pct": 0}
+            pipeline_progress = {"last_pct": 0, "last_log_at": 0}
 
             def _pipeline_progress(computed, total, symbol):
                 pct = int(computed / total * 25)  # 0-25% range for pipeline phase
                 if pct > pipeline_progress["last_pct"]:
                     pipeline_progress["last_pct"] = pct
                     state["progress"] = 10 + pct
-                    state["status_msg"] = f"Computing factors: {computed}/{total} ({symbol})"
+                    now = time.time()
+                    if computed % 100 == 0 or pct % 5 == 0 or now - pipeline_progress["last_log_at"] > 5:
+                        pipeline_progress["last_log_at"] = now
+                        _log(f"  Factors computed: {computed}/{total} stocks ({pct}%)")
 
-            all_factor_df = pipeline.compute_universe_factors(
+            # Factor-chunked computation: groups factors into batches, each batch
+            # computes ALL stocks × N factors → saves to DB → releases memory.
+            # factor_batch_size=None auto-detects based on available system memory.
+            summary = pipeline.compute_universe_factors(
                 symbols=pool_symbols if pool_symbols else None,
-                save=False,
+                save=True,
                 progress_callback=_pipeline_progress,
+                factor_batch_size=None,
             )
-            if all_factor_df is None or all_factor_df.empty:
-                state.update(status="completed", progress=100, status_msg="No factor data computed")
+            if not summary or not summary.get("factor_names"):
+                _log("No factor data computed, stopping early")
                 return
 
-            state["progress"] = 30
-            state["status_msg"] = "Loading bar data for forward returns..."
+            _log(f"Factor computation done ({_elapsed(phase_start)}): {len(summary['factor_names'])} factors × {summary['instrument_count']} instruments × {summary['date_count']} dates")
 
-            # Load bar data for forward returns — only instruments that have factor data
-            actual_instruments = sorted(all_factor_df.index.get_level_values("instrument").unique().tolist())
+            state["progress"] = 30
+            # Load bar data for forward returns — use symbols from summary
+            actual_instruments = summary["symbols"]
+            _log(f"Loading bar data for {len(actual_instruments)} instruments")
             bar_sql = "SELECT symbol, date, close FROM daily_bars WHERE symbol = ANY(%s) ORDER BY symbol, date"
             bar_rows = query(bar_sql, (actual_instruments,))
             bar_df = pd.DataFrame(bar_rows) if bar_rows else pd.DataFrame()
 
             state["progress"] = 35
-            state["status_msg"] = "Computing forward returns..."
+            phase_start = time.time()
+            _log("Computing forward returns...")
 
-            fwd = pd.Series(dtype=float)
+            # Compute forward returns
             if not bar_df.empty:
                 bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
                 bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
                 fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
+                _log(f"  Forward returns: {len(fwd):,} data points, date range {fwd.index.get_level_values(0).min()} ~ {fwd.index.get_level_values(0).max()}")
+            else:
+                _log("  Warning: No bar data available")
 
             state["progress"] = 40
-            state["status_msg"] = "Computing IC metrics..."
+            phase_start = time.time()
+            _log("Computing IC metrics...")
 
             # Filter to factor_pool if specified
+            all_names = sorted(summary["factor_names"])
             if factor_filter:
-                avail = [c for c in all_factor_df.columns if c in factor_filter]
-                if avail:
-                    all_factor_df = all_factor_df[avail]
-                else:
-                    state.update(status="completed", progress=100, status_msg="No matching factors in pool")
+                all_names = [c for c in all_names if c in factor_filter]
+                if not all_names:
+                    _log("No matching factors in pool")
                     return
 
-            all_names = sorted(all_factor_df.columns.tolist())
             state["total"] = len(all_names)
 
-            evaluator = FactorEvaluator()
-            ic_ts_dict = evaluator.compute_ic(all_factor_df, fwd.to_frame())
+            # Incremental IC computation: load one factor at a time from DB,
+            # compute IC, persist to factor_ic_timeseries, release memory.
+            # Peak memory stays under ~1GB even for 5000 stocks.
+            _log(f"Evaluating IC metrics for {len(all_names)} factors (incremental, one at a time)...")
 
-            state["progress"] = 45
-            state["status_msg"] = "Saving factor values..."
+            ic_progress = {"last_log_at": 0}
 
-            # Save factor values to factor_values table (so analyze_factor can load them)
-            from backend.factors.pipeline import FactorPipeline
+            def _ic_progress(computed, total, fname):
+                prog = 50 + int(computed / total * 50)
+                state.update(progress=prog, computed=computed)
+                now = time.time()
+                if computed % max(1, total // 20) == 0 or now - ic_progress["last_log_at"] > 5:
+                    ic_progress["last_log_at"] = now
 
-            def _save_progress(pct: int, saved: int):
-                prog = 45 + int(pct * 5 / 100)  # 45-50% range
-                state["progress"] = prog
-                state["status_msg"] = f"Saving factor values: {saved:,} rows"
+            ic_results = pipeline.compute_factor_ic_incremental(
+                factor_names=all_names,
+                symbols=actual_instruments,
+                fwd=fwd,
+                stock_pool=pool_name,
+                progress_callback=_ic_progress,
+            )
 
-            FactorPipeline()._save_factors_pg(all_factor_df, progress_callback=_save_progress)
-
-            state["progress"] = 50
-            state["status_msg"] = "Saving results..."
-
+            phase_start = time.time()
+            ic_summary = []  # Collect for top factors summary
             for i, fname in enumerate(all_names):
-                ic_mean = ic_std = ic_ir = ic_positive = 0.0
+                result = ic_results.get(fname)
+                if result is None:
+                    continue
 
-                if fname in ic_ts_dict and len(ic_ts_dict[fname]) > 0:
-                    ic = ic_ts_dict[fname].dropna()
-                    if len(ic) > 0:
-                        ic_mean = float(ic.mean())
-                        ic_std = float(ic.std())
-                        ic_ir = ic_mean / (ic_std + 1e-8) if ic_std > 0 else 0.0
-                        ic_positive = float((ic > 0).mean())
+                ic_mean = result["ic_mean"]
+                ic_std = result["ic_std"]
+                ic_ir = result["ic_ir"]
+                ic_positive = result["ic_positive_ratio"]
+                n_ic_dates = result["n_ic_dates"]
+                symbols = result["symbol_count"]
+                dates = result["date_count"]
+                ic_ts = result["ic_series"]
 
-                symbols = int(all_factor_df[fname].dropna().index.get_level_values("instrument").nunique())
-                dates = int(all_factor_df[fname].dropna().index.get_level_values("date").nunique())
+                ic_summary.append({"name": fname, "ic": ic_mean, "ir": ic_ir, "hit": ic_positive})
 
                 # Generate sequential LIC-NNNNNN IDs
                 existing_count = query("SELECT COUNT(*) as cnt FROM factor_library_ic")
@@ -793,13 +837,84 @@ def compute_library(lib_id: str):
                     "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, computed_at=NOW()",
                     (f"LIC-{base_num + i + 1:06d}", lib_id, fname, ic_mean, ic_std, ic_ir, ic_positive, symbols, dates),
                 )
-                prog = 50 + int((i + 1) / len(all_names) * 50)
-                state.update(progress=prog, computed=i + 1)
 
-            state.update(status="completed", progress=100, status_msg="Done", last_computed_at=datetime.now().isoformat())
+                # Write full analysis cache so analyze_factor serves from cache immediately
+                try:
+                    ic_series_list = [{"date": str(d), "ic": round(float(v), 4)} for d, v in ic_ts.dropna().items()]
+                    ic_vals = ic_ts.dropna().values
+                    ic_min = float(ic_vals.min()) if len(ic_vals) > 0 else 0.0
+                    ic_max = float(ic_vals.max()) if len(ic_vals) > 0 else 0.0
+                    ic_abs_mean = float(ic_vals.abs().mean()) if len(ic_vals) > 0 else 0.0
+                    t_stat = ic_mean / (ic_std / np.sqrt(len(ic_ts)) + 1e-8) if ic_std > 0 else 0.0
+
+                    # Simple histogram
+                    hist_bins = np.linspace(-0.1, 0.1, 12)
+                    hist_counts, hist_edges = np.histogram(ic_vals, bins=hist_bins)
+                    ic_histogram = [
+                        {"bin": f"{round(float(hist_edges[j]), 3)}", "count": int(hist_counts[j])}
+                        for j in range(len(hist_counts)) if hist_counts[j] > 0
+                    ]
+
+                    # Period stats (lightweight — uses IC time series already in memory)
+                    decay = []  # Deferred to analyze_factor on-demand
+                    period_stats = []
+                    for period, months in [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12)]:
+                        cutoff = pd.Timestamp.now() - pd.DateOffset(months=months)
+                        ic_sub = ic_ts[ic_ts.index >= cutoff]
+                        if len(ic_sub) >= 5:
+                            pm = float(ic_sub.mean())
+                            ps = float(ic_sub.std())
+                            period_stats.append({"period": period, "ic": round(pm, 4), "ir": round(pm / (ps + 1e-8), 2), "rankIC": round(pm, 4)})
+
+                    # IC metrics only — Economic Value is computed on-demand by analyze_factor
+                    _write_ic_cache(fname, pool_name, {
+                        "factor_name": fname,
+                        "symbol_count": symbols,
+                        "date_count": dates,
+                        "ic_stats": {
+                            "ic_mean": round(ic_mean, 4), "ic_ir": round(ic_ir, 2), "ic_std": round(ic_std, 4),
+                            "ic_positive_ratio": round(ic_positive, 4), "ic_abs_mean": round(ic_abs_mean, 4),
+                            "t_stat": round(t_stat, 2), "monotonicity": 0, "quality_score": 0,
+                            "ic_min": round(ic_min, 4), "ic_max": round(ic_max, 4),
+                        },
+                        "ic_series": ic_series_list,
+                        "ic_histogram": ic_histogram,
+                        "decay": decay,
+                        "period_stats": period_stats,
+                    })
+                except Exception:
+                    logger.warning(f"Failed to write analysis cache for {fname}/{pool_name}")
+
+                state.update(progress=50 + int((i + 1) / len(all_names) * 50), computed=i + 1)
+                state["status_msg"] = f"[{i+1}/{len(all_names)}] {fname}  IC={ic_mean:.4f}  IR={ic_ir:.2f}"
+
+                # Log milestone factors (IC eval + cache write)
+                if i == 0 or i == len(all_names) - 1 or (i + 1) % max(1, len(all_names) // 20) == 0:
+                    _log(f"  [{i+1}/{len(all_names)}] {fname}  |IC|={abs(ic_mean):.4f}  IR={ic_ir:.2f}  Hit={ic_positive:.1%}  {symbols}x{dates}")
+
+            total_elapsed = _elapsed(start_time)
+            _log(f"IC eval + cache writing done ({_elapsed(phase_start)})")
+
+            # Summary statistics
+            pos_count = sum(1 for s in ic_summary if s["ic"] > 0)
+            neg_count = sum(1 for s in ic_summary if s["ic"] < 0)
+            avg_ic = sum(abs(s["ic"]) for s in ic_summary) / len(ic_summary) if ic_summary else 0
+            avg_ir = sum(abs(s["ir"]) for s in ic_summary) / len(ic_summary) if ic_summary else 0
+            top5 = sorted(ic_summary, key=lambda x: abs(x["ic"]), reverse=True)[:5]
+
+            _log(f"-- IC Summary --")
+            _log(f"  Total: {len(ic_summary)} | Positive: {pos_count} | Negative: {neg_count}")
+            _log(f"  Avg |IC|: {avg_ic:.4f}  Avg |IR|: {avg_ir:.2f}")
+            _log(f"  Top factors by |IC|:")
+            for t in top5:
+                _log(f"    {t['name']}: IC={t['ic']:.4f}  IR={t['ir']:.2f}")
+
+            _log(f"Compute completed in {total_elapsed}: {state['computed']}/{state['total']} factors")
+            state.update(status="completed", progress=100, last_computed_at=datetime.now().isoformat())
 
         except Exception as e:
-            state.update(status="failed", error=str(e), status_msg=f"Error: {e}")
+            _log(f"Error: {e}")
+            state.update(status="failed", error=str(e), last_computed_at=datetime.now().isoformat())
             logger.exception("Compute library failed")
 
     threading.Thread(target=_run, daemon=True).start()
@@ -809,6 +924,29 @@ def compute_library(lib_id: str):
 @router.get("/libraries/{lib_id}/compute/progress")
 def compute_library_progress(lib_id: str):
     return dict(_lib_compute_state.get(lib_id, {"status": "idle", "progress": 0, "status_msg": ""}))
+
+
+@router.get("/compute/progress")
+def list_compute_progress():
+    """List all active compute jobs with library names."""
+    from backend.core.db import query
+    result = []
+    for lib_id, state in _lib_compute_state.items():
+        if state.get("status") in ("running", "failed"):
+            lib_rows = query("SELECT name FROM factor_libraries WHERE id = %s", (lib_id,))
+            lib_name = lib_rows[0]["name"] if lib_rows else lib_id
+            result.append({
+                "lib_id": lib_id,
+                "lib_name": lib_name,
+                "status": state["status"],
+                "progress": state.get("progress", 0),
+                "computed": state.get("computed", 0),
+                "total": state.get("total", 0),
+                "status_msg": state.get("status_msg", ""),
+                "error": state.get("error"),
+                "logs": state.get("logs", []),
+            })
+    return {"jobs": result}
 
 
 @router.get("/libraries/{lib_id}/factors")
@@ -1040,25 +1178,22 @@ def _compute_factor_quality_score(ic_abs: float, ir: float, mono: float, t_stat:
 
 
 def _load_analysis_cache(factor_name: str, stock_pool: str, periods: str = "1M,3M,6M,1Y"):
-    """Load pre-computed analysis from cache. Returns None if not cached."""
+    """Load pre-computed analysis from separate cache tables. Returns None if IC cache not found."""
     from backend.core.db import query
     import json
 
-    rows = query(
+    # IC metrics (required) — if not cached, full recompute will be triggered
+    ic_rows = query(
         "SELECT * FROM factor_analysis_cache WHERE factor_name = %s AND stock_pool = %s",
         (factor_name, stock_pool),
     )
-    if not rows:
+    if not ic_rows:
         return None
-
-    r = rows[0]
+    r = ic_rows[0]
     ic_stats = json.loads(r["ic_stats"]) if isinstance(r["ic_stats"], str) else r["ic_stats"] or {}
     ic_histogram = json.loads(r["ic_histogram"]) if isinstance(r["ic_histogram"], str) else r["ic_histogram"] or []
     decay = json.loads(r["decay"]) if isinstance(r["decay"], str) else r["decay"] or []
     period_stats = json.loads(r["period_stats"]) if isinstance(r["period_stats"], str) else r["period_stats"] or []
-    group_summary = json.loads(r["group_summary"]) if isinstance(r["group_summary"], str) else r["group_summary"] or []
-    ls_cumulative = json.loads(r["ls_cumulative"]) if isinstance(r["ls_cumulative"], str) else r["ls_cumulative"] or []
-    signal_stability = json.loads(r["signal_stability"]) if isinstance(r["signal_stability"], str) else r["signal_stability"] or {}
 
     # Load IC time series
     ts_rows = query(
@@ -1067,9 +1202,31 @@ def _load_analysis_cache(factor_name: str, stock_pool: str, periods: str = "1M,3
     )
     ic_series = [{"date": str(r["date"]), "ic": round(float(r["ic_value"]), 4)} for r in (ts_rows or [])] if ts_rows else []
 
+    # Economic Value (optional — may be computed on-demand)
+    econ_data = _load_cached_economic(factor_name, stock_pool)
+    group_summary = econ_data.get("group_summary", []) if econ_data else []
+    ls_cumulative = econ_data.get("ls_cumulative", []) if econ_data else []
+    nav = econ_data.get("nav", []) if econ_data else []
+    signal_stability = econ_data.get("signal_stability", {}) if econ_data else {}
+    n_groups = int(econ_data["n_groups"]) if econ_data else int(r.get("date_count", 0) or 0) // 50 + 1
+    econ_stats = econ_data.get("stats", {}) if econ_data else {}
+
+    # Peer correlation (optional)
+    peer_corr = _load_cached_peer_correlation(factor_name, stock_pool) or []
+
     # Get factor info
     fid_rows = query("SELECT factor_id FROM factor_metrics WHERE factor_name = %s", (factor_name,))
     fid = (fid_rows[0]["factor_id"] or f"FAC-{factor_name}") if fid_rows else f"FAC-{factor_name}"
+
+    ls_annualized = float(econ_stats.get("ls_annualized", 0))
+    ls_sharpe = float(econ_stats.get("ls_sharpe", 0))
+    mean_ls_return = float(econ_stats.get("mean_ls_return", 0))
+    max_dd = float(econ_stats.get("max_drawdown", 0))
+    if group_summary and len(group_summary) > 3:
+        if not ls_annualized:
+            ls_annualized = float(group_summary[3].get("annualized", 0))
+        if not mean_ls_return:
+            mean_ls_return = float(group_summary[3].get("mean_return", 0))
 
     return _sanitize({
         "id": fid,
@@ -1089,26 +1246,27 @@ def _load_analysis_cache(factor_name: str, stock_pool: str, periods: str = "1M,3
         "ic_histogram": ic_histogram,
         "decay": decay,
         "period_stats": period_stats,
-        "peer_correlation": [],
-        "n_groups": int(r["n_groups"]),
-        "nav": [],
+        "peer_correlation": peer_corr,
+        "n_groups": int(econ_data["n_groups"]) if econ_data else 5,
+        "nav": nav,
         "ls_cumulative": ls_cumulative,
         "group_summary": group_summary,
         "stats": {
             "total_dates": len(ic_series),
-            "n_groups": int(r["n_groups"]),
-            "mean_ls_return": group_summary[3]["mean_return"] if len(group_summary) > 3 else 0,
-            "ls_annualized": group_summary[3]["annualized"] if len(group_summary) > 3 else 0,
-            "ls_sharpe": group_summary[3].get("sharpe", 0) if len(group_summary) > 3 else 0,
-            "max_drawdown": 0,
+            "n_groups": int(econ_data["n_groups"]) if econ_data else 5,
+            "mean_ls_return": mean_ls_return,
+            "ls_annualized": ls_annualized,
+            "ls_sharpe": ls_sharpe,
+            "max_drawdown": max_dd,
+            "hit_rate": float(econ_stats.get("hit_rate", 0)) if econ_data else 0,
         },
         "signal_stability": signal_stability,
         "computed_at": str(r["computed_at"]),
     })
 
 
-def _write_analysis_cache(factor_name: str, stock_pool: str, result: dict):
-    """Write computed analysis results to cache tables."""
+def _write_ic_cache(factor_name: str, stock_pool: str, result: dict):
+    """Write IC metrics to cache (fast path, called during compute_library)."""
     from backend.core.db import execute
     import json
 
@@ -1116,29 +1274,20 @@ def _write_analysis_cache(factor_name: str, stock_pool: str, result: dict):
     ic_histogram = result.get("ic_histogram", [])
     decay = result.get("decay", [])
     period_stats = result.get("period_stats", [])
-    group_summary = result.get("group_summary", [])
-    ls_cumulative = result.get("ls_cumulative", [])
-    signal_stability = result.get("signal_stability", {})
-    n_groups = result.get("n_groups", 10)
 
-    # Upsert cache
     execute(
         """INSERT INTO factor_analysis_cache
            (factor_name, stock_pool, ic_stats, ic_histogram, decay, period_stats,
-            group_summary, ls_cumulative, signal_stability, n_groups,
             symbol_count, date_count, computed_at)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
            ON CONFLICT (factor_name, stock_pool) DO UPDATE SET
                ic_stats=EXCLUDED.ic_stats, ic_histogram=EXCLUDED.ic_histogram,
                decay=EXCLUDED.decay, period_stats=EXCLUDED.period_stats,
-               group_summary=EXCLUDED.group_summary, ls_cumulative=EXCLUDED.ls_cumulative,
-               signal_stability=EXCLUDED.signal_stability, n_groups=EXCLUDED.n_groups,
                symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count,
                computed_at=NOW()""",
         (factor_name, stock_pool,
          json.dumps(ic_stats), json.dumps(ic_histogram), json.dumps(decay),
-         json.dumps(period_stats), json.dumps(group_summary), json.dumps(ls_cumulative),
-         json.dumps(signal_stability), n_groups,
+         json.dumps(period_stats),
          result.get("symbol_count", 0), result.get("date_count", 0)),
     )
 
@@ -1159,6 +1308,106 @@ def _write_analysis_cache(factor_name: str, stock_pool: str, result: dict):
                         page_size=5000,
                     )
                 conn.commit()
+
+
+def _write_economic_cache(factor_name: str, stock_pool: str, result: dict):
+    """Write Economic Value to cache (slow path, called on-demand by analyze_factor)."""
+    from backend.core.db import execute
+    import json
+
+    stats = result.get("stats", {})
+    signal_stability = result.get("signal_stability", {})
+    n_groups = result.get("n_groups", 5)
+
+    execute(
+        """INSERT INTO factor_economic_cache
+           (factor_name, stock_pool, group_summary, ls_cumulative, nav, signal_stability,
+            n_groups, total_dates, ls_annualized, ls_sharpe, max_drawdown, hit_rate, computed_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+           ON CONFLICT (factor_name, stock_pool) DO UPDATE SET
+               group_summary=EXCLUDED.group_summary, ls_cumulative=EXCLUDED.ls_cumulative,
+               nav=EXCLUDED.nav, signal_stability=EXCLUDED.signal_stability,
+               n_groups=EXCLUDED.n_groups, total_dates=EXCLUDED.total_dates,
+               ls_annualized=EXCLUDED.ls_annualized, ls_sharpe=EXCLUDED.ls_sharpe,
+               max_drawdown=EXCLUDED.max_drawdown, hit_rate=EXCLUDED.hit_rate,
+               computed_at=NOW()""",
+        (factor_name, stock_pool,
+         json.dumps(result.get("group_summary", [])),
+         json.dumps(result.get("ls_cumulative", [])),
+         json.dumps(result.get("nav", [])),
+         json.dumps(signal_stability),
+         n_groups,
+         stats.get("total_dates", 0),
+         float(stats.get("ls_annualized", 0)),
+         float(stats.get("ls_sharpe", 0)),
+         float(stats.get("max_drawdown", 0)),
+         float(stats.get("hit_rate", 0))),
+    )
+
+
+def _write_peer_correlation(factor_name: str, stock_pool: str, peer_corrs: list[dict]):
+    """Write peer factor correlations to cache (on-demand)."""
+    from psycopg2.extras import execute_values
+    from backend.core.db import _connection
+
+    if not peer_corrs:
+        return
+
+    rows = [(factor_name, stock_pool, p["factor"], float(p["correlation"])) for p in peer_corrs]
+    with _connection() as conn:
+        with conn.cursor() as cur:
+            execute_values(
+                cur,
+                """INSERT INTO factor_peer_correlation (factor_name, stock_pool, peer_factor, correlation)
+                   VALUES %s ON CONFLICT (factor_name, stock_pool, peer_factor) DO UPDATE SET
+                   correlation=EXCLUDED.correlation, computed_at=NOW()""",
+                rows,
+                page_size=5000,
+            )
+        conn.commit()
+
+
+def _load_cached_economic(factor_name: str, stock_pool: str) -> dict | None:
+    """Load Economic Value from cache if available."""
+    from backend.core.db import query
+    import json
+
+    rows = query(
+        "SELECT * FROM factor_economic_cache WHERE factor_name = %s AND stock_pool = %s",
+        (factor_name, stock_pool),
+    )
+    if not rows:
+        return None
+    r = rows[0]
+    return {
+        "group_summary": json.loads(r["group_summary"]) if isinstance(r["group_summary"], str) else r["group_summary"],
+        "ls_cumulative": json.loads(r["ls_cumulative"]) if isinstance(r["ls_cumulative"], str) else r["ls_cumulative"],
+        "nav": json.loads(r["nav"]) if isinstance(r["nav"], str) else r["nav"],
+        "signal_stability": json.loads(r["signal_stability"]) if isinstance(r["signal_stability"], str) else r["signal_stability"],
+        "n_groups": int(r["n_groups"]),
+        "stats": {
+            "total_dates": int(r["total_dates"]),
+            "n_groups": int(r["n_groups"]),
+            "ls_annualized": float(r["ls_annualized"]),
+            "ls_sharpe": float(r["ls_sharpe"]),
+            "max_drawdown": float(r["max_drawdown"]),
+            "mean_ls_return": 0,  # derived from ls_cumulative if needed
+            "hit_rate": float(r["hit_rate"]),
+        },
+    }
+
+
+def _load_cached_peer_correlation(factor_name: str, stock_pool: str) -> list[dict] | None:
+    """Load peer correlations from cache if available."""
+    from backend.core.db import query
+
+    rows = query(
+        "SELECT peer_factor, correlation FROM factor_peer_correlation WHERE factor_name = %s AND stock_pool = %s ORDER BY correlation DESC",
+        (factor_name, stock_pool),
+    )
+    if not rows:
+        return None
+    return [{"factor": r["peer_factor"], "correlation": float(r["correlation"])} for r in rows]
 
 
 @router.get("/analysis")
@@ -1638,26 +1887,42 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
         "decay": decay,
         "period_stats": period_stats,
         "peer_correlation": peer_corr,
-        "n_groups": 10,
-        "nav": [],
-        "ls_cumulative": [],
-        "group_summary": [],
+        "n_groups": n_groups,
+        "nav": quintile_nav,
+        "ls_cumulative": ls_cumulative,
+        "group_summary": group_quintile,
         "stats": {
             "total_dates": len(ic_series),
-            "n_groups": 10,
-            "mean_ls_return": 0,
-            "ls_annualized": 0,
+            "n_groups": n_groups,
+            "mean_ls_return": float(np.mean([v for v in ls_returns if not np.isnan(v)])) if ls_returns else 0,
+            "ls_annualized": float(np.mean([v for v in ls_returns if not np.isnan(v)]) * 252) if ls_returns else 0,
             "ls_sharpe": 0,
             "max_drawdown": 0,
         },
-        "signal_stability": {"avg_rank_corr": 0, "avg_turnover": 0, "top10_turnover": 0},
+        "signal_stability": signal_stability,
     }
 
-    # Write computed result to cache for fast future reads
+    # Compute LS sharpe and max drawdown from ls_returns
+    ls_vals = [v for v in ls_returns if not np.isnan(v)] if ls_returns else []
+    if ls_vals:
+        result["stats"]["ls_sharpe"] = round(float(np.mean(ls_vals)) / (float(np.std(ls_vals)) + 1e-8), 2)
+        cum = np.cumprod(1 + np.array(ls_vals)) - 1
+        if len(cum) > 0:
+            result["stats"]["max_drawdown"] = round(float((cum - np.maximum.accumulate(cum)).min()), 4)
+
+    # Write computed result to separate cache tables
     try:
-        _write_analysis_cache(factor_name, effective_pool, result)
+        _write_ic_cache(factor_name, effective_pool, result)
     except Exception:
-        logger.warning(f"Failed to write analysis cache for {factor_name}/{effective_pool}")
+        logger.warning(f"Failed to write IC cache for {factor_name}/{effective_pool}")
+    try:
+        _write_economic_cache(factor_name, effective_pool, result)
+    except Exception:
+        logger.warning(f"Failed to write economic cache for {factor_name}/{effective_pool}")
+    try:
+        _write_peer_correlation(factor_name, effective_pool, result.get("peer_correlation", []))
+    except Exception:
+        logger.warning(f"Failed to write peer correlation for {factor_name}/{effective_pool}")
 
     return _sanitize(result)
 
@@ -1802,7 +2067,9 @@ def compute_factor_analysis(factor_name: str, stock_pool: str = ""):
                 **grp_result,
             }
 
-            _write_analysis_cache(factor_name, stock_pool, result)
+            _write_ic_cache(factor_name, stock_pool, result)
+            _write_economic_cache(factor_name, stock_pool, result)
+            _write_peer_correlation(factor_name, stock_pool, result.get("peer_correlation", []))
             _jobs[state_key] = {"status": "completed", "factor": factor_name, "stock_pool": stock_pool}
 
         except Exception as e:
@@ -2062,11 +2329,85 @@ def _compute_group_returns(pivot, fwd, factor_name, start_date="", end_date=""):
     }
 
 
+# ── Backtest cache helpers ──
+
+def _load_backtest_cache(factor_name: str, stock_pool: str) -> dict | None:
+    """Load cached backtest result. Returns None on miss."""
+    from backend.core.db import query
+    import json
+    rows = query(
+        "SELECT * FROM factor_backtest_cache WHERE factor_name = %s AND stock_pool = %s",
+        (factor_name, stock_pool),
+    )
+    if not rows:
+        return None
+    r = rows[0]
+    def _json(k):
+        v = r.get(k)
+        if v is None:
+            return []
+        return json.loads(v) if isinstance(v, str) else v
+    return {
+        "factor_name": factor_name,
+        "n_groups": int(r["n_groups"]),
+        "nav": _json("nav"),
+        "ls_cumulative": _json("ls_cumulative"),
+        "group_summary": _json("group_summary"),
+        "stats": {
+            "total_dates": int(r.get("total_dates") or 0),
+            "n_groups": int(r.get("n_groups") or 5),
+            "mean_ls_return": 0,
+            "ls_annualized": float(r.get("ls_annualized") or 0),
+            "ls_sharpe": float(r.get("ls_sharpe") or 0),
+            "max_drawdown": float(r.get("max_drawdown") or 0),
+        },
+        "signal_stability": {"avg_rank_corr": 0, "avg_turnover": 0, "top10_turnover": 0},
+    }
+
+
+def _write_backtest_cache(factor_name: str, stock_pool: str, bt_result: dict, score: float = 0):
+    """Write backtest result to cache."""
+    from backend.core.db import execute
+    import json
+    stats = bt_result.get("stats", {})
+    ls_cum = bt_result.get("ls_cumulative", [])
+    grp = bt_result.get("group_summary", [])
+    nav = bt_result.get("nav", [])
+
+    def _j(v):
+        return json.dumps(v) if v else "[]"
+
+    execute(
+        """INSERT INTO factor_backtest_cache
+           (factor_name, stock_pool, ls_cumulative, group_summary, nav, stats,
+            n_groups, total_dates, ls_annualized, ls_sharpe, max_drawdown, hit_rate, score, computed_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+           ON CONFLICT (factor_name, stock_pool) DO UPDATE SET
+               ls_cumulative=EXCLUDED.ls_cumulative, group_summary=EXCLUDED.group_summary,
+               nav=EXCLUDED.nav, stats=EXCLUDED.stats,
+               n_groups=EXCLUDED.n_groups, total_dates=EXCLUDED.total_dates,
+               ls_annualized=EXCLUDED.ls_annualized, ls_sharpe=EXCLUDED.ls_sharpe,
+               max_drawdown=EXCLUDED.max_drawdown, hit_rate=EXCLUDED.hit_rate,
+               score=EXCLUDED.score, computed_at=NOW()""",
+        (factor_name, stock_pool,
+         _j(ls_cum), _j(grp), _j(nav), _j(stats),
+         bt_result.get("n_groups", 5), stats.get("total_dates", 0),
+         stats.get("ls_annualized", 0), stats.get("ls_sharpe", 0),
+         stats.get("max_drawdown", 0), 0, score),
+    )
+
+
 @router.get("/backtest")
 def factor_backtest(factor_name: str, stock_pool: str = "", start_date: str = "", end_date: str = ""):
     """Backtest a factor via daily group-return analysis."""
     from backend.core.db import query
     import json
+
+    # Fast path: serve from cache when no date filter
+    if not start_date and not end_date:
+        cached = _load_backtest_cache(factor_name, stock_pool)
+        if cached:
+            return cached
 
     pool_symbols: list[str] = []
     if stock_pool:
@@ -2112,6 +2453,14 @@ def factor_backtest(factor_name: str, stock_pool: str = "", start_date: str = ""
     fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
 
     result = _compute_group_returns(pivot, fwd, factor_name, start_date, end_date)
+
+    # Cache result when no date filter applied
+    if not start_date and not end_date:
+        try:
+            _write_backtest_cache(factor_name, stock_pool, result)
+        except Exception:
+            logger.warning("Failed to write backtest cache for %s", factor_name)
+
     return result
 
 
@@ -2120,6 +2469,25 @@ def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = "
     """Batch backtest all factors, returning summary metrics for ranking."""
     from backend.core.db import query
     import json
+
+    # Fast path: serve from cache when no date filter
+    if not start_date and not end_date:
+        cache_rows = query(
+            "SELECT factor_name, ls_annualized, ls_sharpe, max_drawdown, hit_rate, score, total_dates, n_groups "
+            "FROM factor_backtest_cache WHERE stock_pool = %s ORDER BY score DESC",
+            (stock_pool,),
+        )
+        if cache_rows:
+            return {"results": [{
+                "factor_name": r["factor_name"],
+                "ls_annualized": float(r["ls_annualized"]),
+                "ls_sharpe": float(r["ls_sharpe"]),
+                "max_drawdown": float(r["max_drawdown"]),
+                "hit_rate": float(r["hit_rate"]),
+                "score": float(r["score"]),
+                "total_dates": int(r["total_dates"]),
+                "n_groups": int(r["n_groups"]),
+            } for r in cache_rows], "cached": True}
 
     pool_symbols: list[str] = []
     if stock_pool:
@@ -2194,6 +2562,14 @@ def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = "
                 "total_dates": stats["total_dates"],
                 "n_groups": bt["n_groups"],
             })
+
+            # Cache individual factor result for single-factor backtest endpoint
+            if not start_date and not end_date:
+                try:
+                    _write_backtest_cache(fname, stock_pool, bt, score)
+                except Exception:
+                    pass
+
         except Exception:
             logger.exception("batch backtest failed for %s", fname)
             continue
@@ -2259,7 +2635,7 @@ def create_mining_job(req: MiningJobCreate):
             else:
                 # Compute for full universe
                 result = pipeline.compute_universe_factors(save=True)
-                factor_count = len(result.columns) if result is not None else 0
+                factor_count = len(result.get("factor_names", [])) if isinstance(result, dict) else (len(result.columns) if result is not None else 0)
 
             job["progress"] = 100
             job["status"] = "completed"
@@ -2435,20 +2811,71 @@ def run_factor_test(req: TestJobCreate):
 
 @router.get("/testing/comparison")
 def compare_factors(stock_pool: str = ""):
-    """Compare factor test results using real data, filtered by stock pool."""
+    """Compare factor test results using cached IC metrics. Falls back to on-the-fly eval if cache is empty."""
+    from backend.core.db import query, execute
+    import json
+
+    # Fast path: dedicated comparison cache
+    cache_rows = query(
+        "SELECT results, n_factors, universe_size, computed_at FROM factor_comparison_cache WHERE stock_pool = %s",
+        (stock_pool,),
+    )
+    if cache_rows:
+        return {
+            "comparison": cache_rows[0]["results"],
+            "stock_pool": stock_pool,
+            "universe_size": cache_rows[0]["universe_size"],
+            "n_factors": cache_rows[0]["n_factors"],
+            "cached": True,
+            "computed_at": str(cache_rows[0]["computed_at"]),
+        }
+
+    # Second fast path: read pre-computed IC stats from factor_analysis_cache
+    cache_sql = "SELECT factor_name, ic_stats FROM factor_analysis_cache WHERE stock_pool = %s"
+    cache_rows = query(cache_sql, (stock_pool,))
+    if cache_rows:
+        all_metrics = []
+        id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
+        id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
+        for r in cache_rows:
+            ic = json.loads(r["ic_stats"]) if isinstance(r["ic_stats"], str) else r["ic_stats"] or {}
+            ic_mean = float(ic.get("ic_mean", 0))
+            ic_ir = float(ic.get("ic_ir", 0))
+            all_metrics.append({
+                "id": id_map.get(r["factor_name"], f"FAC-{r['factor_name']}"),
+                "factor": r["factor_name"],
+                "ic_mean": round(ic_mean, 4),
+                "ic_ir": round(ic_ir, 4),
+                "monotonicity": round(float(ic.get("monotonicity", 0)), 4),
+            })
+        all_metrics.sort(key=lambda x: abs(x["ic_mean"]), reverse=True)
+        pool_symbols: list[str] = []
+        if stock_pool:
+            pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
+            if pool_rows:
+                pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
+        result = {"comparison": all_metrics[:20], "stock_pool": stock_pool, "universe_size": len(pool_symbols) if pool_symbols else "all", "cached": True}
+        # Write to comparison cache
+        execute(
+            "INSERT INTO factor_comparison_cache (stock_pool, results, n_factors, universe_size) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (stock_pool) DO UPDATE SET results = %s, n_factors = %s, universe_size = %s, computed_at = NOW()",
+            (stock_pool, json.dumps(result["comparison"]), len(all_metrics), result["universe_size"],
+             json.dumps(result["comparison"]), len(all_metrics), result["universe_size"]),
+        )
+        return result
+
+    # Cache miss: fall back to full evaluation (original logic)
     from backend.factors.evaluator import FactorEvaluator
-    from backend.core.db import query
     import pandas as pd
 
     # Resolve stock pool → symbols
-    pool_symbols: list[str] = []
+    pool_symbols = []
     if stock_pool:
         pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
         if pool_rows:
             pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
 
-    # Check data sufficiency but don't block on data fetch
-    if pool_symbols:
+    if stock_pool and pool_symbols:
         try:
             from backend.data_sources.fetcher import check_data_sufficiency
             suff = check_data_sufficiency(pool_symbols)
@@ -2457,7 +2884,7 @@ def compare_factors(stock_pool: str = ""):
         except Exception as e:
             logger.warning(f"Data readiness check failed for compare_factors: {e}")
 
-    # Build forward returns — filtered by stock pool
+    # Build forward returns
     bar_sql = "SELECT symbol, date, close FROM daily_bars"
     bar_params: list = []
     if pool_symbols:
@@ -2479,8 +2906,6 @@ def compare_factors(stock_pool: str = ""):
 
     evaluator = FactorEvaluator()
     all_metrics = []
-
-    # Build factor_id mapping
     id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
     id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
 
@@ -2511,7 +2936,19 @@ def compare_factors(stock_pool: str = ""):
             continue
 
     all_metrics.sort(key=lambda x: abs(x["ic_mean"]), reverse=True)
-    return {"comparison": all_metrics[:10], "stock_pool": stock_pool, "universe_size": len(pool_symbols) if pool_symbols else "all"}
+    universe_size = len(pool_symbols) if pool_symbols else "all"
+    result = {"comparison": all_metrics[:10], "stock_pool": stock_pool, "universe_size": universe_size, "cached": False}
+    # Write fallback result to comparison cache
+    try:
+        execute(
+            "INSERT INTO factor_comparison_cache (stock_pool, results, n_factors, universe_size) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (stock_pool) DO UPDATE SET results = %s, n_factors = %s, universe_size = %s, computed_at = NOW()",
+            (stock_pool, json.dumps(all_metrics[:10]), len(all_metrics), universe_size if isinstance(universe_size, int) else 0,
+             json.dumps(all_metrics[:10]), len(all_metrics), universe_size if isinstance(universe_size, int) else 0),
+        )
+    except Exception:
+        pass
+    return result
 
 
 @router.get("/testing/{job_id}")

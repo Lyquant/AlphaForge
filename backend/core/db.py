@@ -324,8 +324,7 @@ CREATE TABLE IF NOT EXISTS factor_library_ic (
 );
 
 -- ═══════════════════════════════════════════════════════════
--- Factor analysis cache (pre-computed, read by analysis UI)
--- ═══════════════════════════════════════════════════════════
+-- Factor analysis cache (IC metrics only — computed during library compute)
 
 CREATE TABLE IF NOT EXISTS factor_analysis_cache (
     factor_name       TEXT NOT NULL,
@@ -334,10 +333,6 @@ CREATE TABLE IF NOT EXISTS factor_analysis_cache (
     ic_histogram      JSONB NOT NULL DEFAULT '[]',
     decay             JSONB NOT NULL DEFAULT '[]',
     period_stats      JSONB NOT NULL DEFAULT '[]',
-    group_summary     JSONB NOT NULL DEFAULT '[]',
-    ls_cumulative     JSONB NOT NULL DEFAULT '[]',
-    signal_stability  JSONB NOT NULL DEFAULT '{}',
-    n_groups          INTEGER DEFAULT 10,
     symbol_count      INTEGER DEFAULT 0,
     date_count        INTEGER DEFAULT 0,
     computed_at       TIMESTAMPTZ DEFAULT NOW(),
@@ -352,6 +347,63 @@ CREATE TABLE IF NOT EXISTS factor_ic_timeseries (
     PRIMARY KEY (factor_name, stock_pool, date)
 );
 CREATE INDEX IF NOT EXISTS idx_ic_ts_factor ON factor_ic_timeseries (factor_name, stock_pool, date);
+
+-- Factor economic cache (group returns, NAV, LS cumulative — computed on-demand)
+
+CREATE TABLE IF NOT EXISTS factor_economic_cache (
+    factor_name       TEXT NOT NULL,
+    stock_pool        TEXT NOT NULL DEFAULT '',
+    group_summary     JSONB NOT NULL DEFAULT '[]',
+    ls_cumulative     JSONB NOT NULL DEFAULT '[]',
+    nav               JSONB NOT NULL DEFAULT '[]',
+    signal_stability  JSONB NOT NULL DEFAULT '{}',
+    n_groups          INTEGER DEFAULT 5,
+    total_dates       INTEGER DEFAULT 0,
+    ls_annualized     DOUBLE PRECISION DEFAULT 0,
+    ls_sharpe         DOUBLE PRECISION DEFAULT 0,
+    max_drawdown      DOUBLE PRECISION DEFAULT 0,
+    hit_rate          DOUBLE PRECISION DEFAULT 0,
+    computed_at       TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (factor_name, stock_pool)
+);
+
+-- Factor peer correlation cache (computed on-demand)
+
+CREATE TABLE IF NOT EXISTS factor_peer_correlation (
+    factor_name    TEXT NOT NULL,
+    stock_pool     TEXT NOT NULL DEFAULT '',
+    peer_factor    TEXT NOT NULL,
+    correlation    DOUBLE PRECISION,
+    computed_at    TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (factor_name, stock_pool, peer_factor)
+);
+
+CREATE TABLE IF NOT EXISTS factor_backtest_cache (
+    factor_name TEXT NOT NULL,
+    stock_pool  TEXT NOT NULL DEFAULT '',
+    ls_cumulative    JSONB,
+    group_summary    JSONB,
+    nav              JSONB,
+    stats            JSONB,
+    n_groups         INTEGER,
+    total_dates      INTEGER,
+    ls_annualized    DOUBLE PRECISION,
+    ls_sharpe        DOUBLE PRECISION,
+    max_drawdown     DOUBLE PRECISION,
+    hit_rate         DOUBLE PRECISION,
+    score            DOUBLE PRECISION,
+    computed_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (factor_name, stock_pool)
+);
+
+CREATE TABLE IF NOT EXISTS factor_comparison_cache (
+    stock_pool   TEXT NOT NULL DEFAULT '',
+    results      JSONB,
+    n_factors    INTEGER,
+    universe_size INTEGER,
+    computed_at  TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (stock_pool)
+);
 
 -- ═══════════════════════════════════════════════════════════
 -- Experiment tracking

@@ -162,16 +162,14 @@ function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x
             <td>{{ getFactorPoolName(lib.factor_pool) }}</td>
             <td>{{ lib.factor_count || (lib.factor_count === 0 ? 0 : '—') }}</td>
             <td class="date-cell">{{ fmtDate(lib.created_at) }}</td>
-            <td class="date-cell" @click="openWorkspace(lib)">
+            <td class="date-cell">
               <template v-if="computingId === lib.id && progressState[lib.id]">
-                <div class="progress-cell">
-                  <div class="progress-bar-track">
+                <span class="progress-link" @click.stop="router.push(`/factor-workspaces/${lib.id}/compute`)">
+                  <div class="progress-bar">
                     <div class="progress-bar-fill" :style="{ width: (progressState[lib.id]?.progress || 0) + '%' }"></div>
                   </div>
                   <span class="progress-text">{{ progressState[lib.id]?.progress?.toFixed(0) || 0 }}%</span>
-                  <span class="progress-count">{{ progressState[lib.id]?.computed || 0 }}/{{ progressState[lib.id]?.total || '?' }}</span>
-                  <span class="progress-status">{{ progressState[lib.id]?.status_msg || '' }}</span>
-                </div>
+                </span>
               </template>
               <template v-else>{{ fmtDate(lib.computed_at) }}</template>
             </td>
@@ -246,12 +244,11 @@ function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x
 .count { font-size: 10px; color: var(--text2); }
 
 /* Progress bar in table cell */
-.progress-cell { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
-.progress-bar-track { flex: 1; height: 6px; background: var(--hover); border-radius: 3px; overflow: hidden; min-width: 40px; }
+.progress-link { display: flex; align-items: center; gap: 6px; cursor: pointer; width: 100%; padding: 2px 0; }
+.progress-link:hover .progress-bar { border-color: var(--primary); }
+.progress-bar { flex: 1; height: 6px; background: var(--hover); border-radius: 3px; overflow: hidden; border: 1px solid transparent; transition: border-color 0.2s; }
 .progress-bar-fill { height: 100%; background: var(--primary); border-radius: 3px; transition: width 0.5s ease; }
 .progress-text { font-size: 10px; font-weight: 600; color: var(--primary); min-width: 28px; }
-.progress-count { font-size: 9px; color: var(--text2); }
-.progress-status { font-size: 9px; color: var(--text2); font-style: italic; }
 
 /* Modal */
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 100; }

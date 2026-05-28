@@ -19,6 +19,7 @@ export const factorsApi = {
   deleteLibrary: (id: string) => api.delete(`/factor/libraries/${id}`),
   computeLibrary: (id: string) => api.post(`/factor/libraries/${id}/compute`),
   computeLibraryProgress: (id: string) => api.get(`/factor/libraries/${id}/compute/progress`),
+  listAllComputeProgress: () => api.get('/factor/compute/progress'),
   listLibraryFactors: (id: string) => api.get(`/factor/libraries/${id}/factors`),
 
   // Factor Pools
