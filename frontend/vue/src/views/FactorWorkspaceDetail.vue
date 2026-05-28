@@ -113,7 +113,6 @@ function scoreClass(v: number) { if (v >= 70) return 'positive'; if (v >= 40) re
 function copyToClipboard(name: string) { navigator.clipboard.writeText(name) }
 function openAnalysis(factor: string) { router.push(`/factor-workspaces/${libId.value}/factor/${encodeURIComponent(factor)}`) }
 function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16).replace('T', ' ') }
-function goCompute() { router.push(`/factor-workspaces/${libId.value}/compute`) }
 </script>
 
 <template>
@@ -126,7 +125,6 @@ function goCompute() { router.push(`/factor-workspaces/${libId.value}/compute`) 
       <div class="header-right">
         <span v-if="stockPool" class="meta-tag">Stocks: {{ stockPool }}</span>
         <span v-if="factorPool" class="meta-tag">Factors: {{ factorPool }}</span>
-        <button class="btn btn-primary btn-sm" @click="goCompute">⚡ Compute</button>
       </div>
     </div>
 
@@ -159,8 +157,7 @@ function goCompute() { router.push(`/factor-workspaces/${libId.value}/compute`) 
           <span class="config-value">{{ stats.computed ? fmtDate(factors.find(f => f.computed_at)?.computed_at) : 'Never' }}</span>
         </div>
         <div class="config-actions">
-          <button class="btn btn-primary" @click="goCompute">Start Compute</button>
-          <button class="btn btn-sm" @click="router.push('/factor-workspaces')">Edit Workspace</button>
+          <button class="btn btn-sm" @click="router.push('/factor-workspaces')">Back</button>
         </div>
       </div>
     </div>
@@ -241,8 +238,7 @@ function goCompute() { router.push(`/factor-workspaces/${libId.value}/compute`) 
       </div>
 
       <div v-if="!loading && !factors.length" class="empty">
-        <p>No results yet. Start a compute to generate factor metrics.</p>
-        <button class="btn btn-primary btn-sm" @click="goCompute">Start Compute</button>
+        <p>No results yet. Use Factor page to compute all factors.</p>
       </div>
     </div>
   </div>
