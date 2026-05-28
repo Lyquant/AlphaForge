@@ -253,7 +253,7 @@ class FactorPipeline:
                     execute_values(
                         cur,
                         "INSERT INTO factor_values (instrument, date, factor_name, factor_value) "
-                        "VALUES (%s,%s,%s,%s) ON CONFLICT (instrument, date, factor_name) "
+                        "VALUES %s ON CONFLICT (instrument, date, factor_name) "
                         "DO UPDATE SET factor_value=EXCLUDED.factor_value",
                         batch,
                         page_size=10000,
