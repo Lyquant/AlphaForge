@@ -23,6 +23,10 @@ export const factorsApi = {
   listAllComputeProgress: () => api.get('/factor/compute/progress'),
   listLibraryFactors: (id: string) => api.get(`/factor/libraries/${id}/factors`),
 
+  // Portfolio
+  buildPortfolio: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; initial_capital?: number; start_date?: string; end_date?: string }) =>
+    api.post('/factor/portfolio', data),
+
   // Factor Pools
   listFactorPools: () => api.get('/factor/factor-pools'),
   createFactorPool: (data: { name: string; description?: string; factor_names?: string[] }) =>

@@ -113,13 +113,45 @@ function scoreClass(v: number) { if (v >= 70) return 'positive'; if (v >= 40) re
 function copyToClipboard(name: string) { navigator.clipboard.writeText(name) }
 function openAnalysis(factor: string) { router.push(`/factor-workspaces/${libId.value}/factor/${encodeURIComponent(factor)}`) }
 function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16).replace('T', ' ') }
+
+// Portfolio builder
+const selectedFactors = ref<string[]>([])
+const portfolioMethod = ref('equal_weight')
+const portfolioTopN = ref(3)
+const portfolioResult = ref<any>(null)
+const portfolioLoading = ref(false)
+
+function toggleFactor(fname: string) {
+  const idx = selectedFactors.value.indexOf(fname)
+  if (idx >= 0) selectedFactors.value.splice(idx, 1)
+  else selectedFactors.value.push(fname)
+}
+
+async function buildPortfolio() {
+  if (!selectedFactors.value.length) return
+  portfolioLoading.value = true
+  portfolioResult.value = null
+  try {
+    const resp = await factorsApi.buildPortfolio({
+      factors: selectedFactors.value,
+      stock_pool: stockPool.value,
+      method: portfolioMethod.value,
+      top_n: portfolioTopN.value,
+    })
+    portfolioResult.value = resp as any
+  } catch (e: any) {
+    alert('Portfolio failed: ' + (e?.response?.data?.detail || e.message))
+  } finally {
+    portfolioLoading.value = false
+  }
+}
 </script>
 
 <template>
   <div>
     <div class="page-header">
       <div class="header-left">
-        <button class="btn btn-sm" @click="router.push('/factor-workspaces')">←</button>
+        <button class="btn btn-sm" @click="router.push('/factor-research')">←</button>
         <h2>{{ libName || libId }}</h2>
       </div>
       <div class="header-right">
@@ -202,8 +234,8 @@ function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16)
         <table class="af factor-table">
           <thead>
             <tr>
+              <th style="width:30px"><input type="checkbox" :checked="selectedFactors.length === filteredFactors.length && filteredFactors.length > 0" @change="selectedFactors = $event.target.checked ? filteredFactors.map(f => f.factor) : []" /></th>
               <th style="width:120px">ID</th>
-              <th>Analysis ID</th>
               <th>Factor Name</th>
               <th>Category</th>
               <th>Description</th>
@@ -212,13 +244,12 @@ function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16)
               <th>Hit Rate</th>
               <th>IC Score</th>
               <th>Computed</th>
-              <th style="width:60px">Actions</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(f, idx) in filteredFactors" :key="f.factor">
+              <td><input type="checkbox" :checked="selectedFactors.includes(f.factor)" @change="toggleFactor(f.factor)" /></td>
               <td class="id-cell">{{ f.id }}</td>
-              <td class="id-cell mono">{{ f.analysis_id || '—' }}</td>
               <td class="name-cell">
                 <span class="factor-name" @click="openAnalysis(f.factor)">{{ f.factor }}</span>
               </td>
@@ -229,12 +260,51 @@ function fmtDate(d: string | null) { if (!d) return '—'; return d.slice(5, 16)
               <td>{{ f.ic_positive_ratio ? (f.ic_positive_ratio * 100).toFixed(1) + '%' : '—' }}</td>
               <td :class="scoreClass(computeScore(f))">{{ f.computed_at ? computeScore(f) : '—' }}</td>
               <td class="date-cell">{{ fmtDate(f.computed_at) }}</td>
-              <td class="actions-cell" @click.stop>
-                <button class="btn btn-xs" @click="copyToClipboard(f.factor)" title="Copy">Copy</button>
-              </td>
             </tr>
           </tbody>
         </table>
+
+        <!-- Portfolio builder -->
+        <div v-if="selectedFactors.length" class="portfolio-bar">
+          <span class="pf-label">{{ selectedFactors.length }} factor(s) selected</span>
+          <select v-model="portfolioMethod" class="select-sm">
+            <option value="equal_weight">Equal Weight</option>
+            <option value="ic_weight">IC Weight</option>
+            <option value="ir_weight">IR Weight</option>
+          </select>
+          <select v-model="portfolioTopN" class="select-sm" style="width:70px">
+            <option :value="3">Top 3</option>
+            <option :value="5">Top 5</option>
+            <option :value="10">Top 10</option>
+            <option :value="20">Top 20</option>
+          </select>
+          <button class="btn btn-primary btn-sm" @click="buildPortfolio" :disabled="portfolioLoading">
+            {{ portfolioLoading ? 'Computing...' : '▶ Build Portfolio' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Portfolio results -->
+      <div v-if="portfolioResult" class="portfolio-results">
+        <div class="section-title">Portfolio Performance</div>
+        <div class="stats-row">
+          <div class="stat-card stat-blue">
+            <span class="stat-label">Cumulative Return</span>
+            <span class="stat-value">{{ (portfolioResult.cumulative_return * 100).toFixed(2) }}%</span>
+          </div>
+          <div class="stat-card stat-green">
+            <span class="stat-label">Annualized Return</span>
+            <span class="stat-value">{{ (portfolioResult.annualized_return * 100).toFixed(2) }}%</span>
+          </div>
+          <div class="stat-card stat-purple">
+            <span class="stat-label">Sharpe</span>
+            <span class="stat-value">{{ portfolioResult.sharpe?.toFixed(2) }}</span>
+          </div>
+          <div class="stat-card stat-orange">
+            <span class="stat-label">Max Drawdown</span>
+            <span class="stat-value neg">{{ (portfolioResult.max_drawdown * 100).toFixed(2) }}%</span>
+          </div>
+        </div>
       </div>
 
       <div v-if="!loading && !factors.length" class="empty">

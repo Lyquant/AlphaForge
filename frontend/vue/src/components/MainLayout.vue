@@ -43,10 +43,9 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
   '/factor': [
     { title: '', items: [
       { key: 'FactorRegistry', label: 'Factor', path: '/factor-registry', icon: 'factors' },
-      { key: 'FactorWorkspaces', label: 'Analysis', path: '/factor-workspaces', icon: 'workspace' },
+      { key: 'FactorResearch', label: 'Research', path: '/factor-research', icon: 'workspace' },
       { key: 'FactorMining', label: 'Mining', path: '/factor-mining', icon: 'mining' },
       { key: 'FactorPools', label: 'Pools', path: '/factor-pools', icon: 'compare' },
-      { key: 'FactorBacktest', label: 'Backtest', path: '/factor-backtest', icon: 'backtest' },
     ] },
   ],
   '/ml': [
@@ -103,10 +102,11 @@ const activeKey = computed(() => {
   if (route.path.startsWith('/factor-mining')) return 'FactorMining'
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path === '/factor-pools') return 'FactorPools'
-  if (route.path === '/factor-workspaces') return 'FactorWorkspaces'
-  if (route.path.startsWith('/factor-workspaces/')) return 'FactorWorkspaceDetail'
-  if (route.path === '/factor-backtest') return 'FactorBacktest'
-  if (route.path.startsWith('/factor-backtest/')) return 'FactorBacktestDetail'
+  if (route.path === '/factor-research') return 'FactorResearch'
+  if (route.path === '/factor-workspaces') return 'FactorResearch'
+  if (route.path.startsWith('/factor-workspaces/')) return 'FactorResearch'
+  if (route.path === '/factor-backtest') return 'FactorResearch'
+  if (route.path.startsWith('/factor-backtest/')) return 'FactorResearch'
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
   if (route.path === '/data-update') return 'DataUpdate'
   if (route.path === '/data-catalog') return 'DataCatalog'

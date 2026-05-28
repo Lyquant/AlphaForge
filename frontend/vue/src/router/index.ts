@@ -10,6 +10,7 @@ const routes = [
   { path: '/factor-registry', name: 'FactorRegistry', component: () => import('../views/FactorRegistry.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor/:factor', name: 'FactorDetail', component: () => import('../views/FactorDetail.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-workspaces', name: 'FactorWorkspaces', component: () => import('../views/FactorWorkspaces.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-research', name: 'FactorResearch', component: () => import('../views/FactorResearch.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-workspaces/:id', name: 'FactorWorkspaceDetail', component: () => import('../views/FactorWorkspaceDetail.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-workspaces/:id/factor/:factor', name: 'FactorWorkspaceAnalysis', component: () => import('../views/FactorWorkspaceAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-mining', name: 'FactorMining', component: () => import('../views/FactorMining.vue'), meta: { topMenu: '/factor' } },
