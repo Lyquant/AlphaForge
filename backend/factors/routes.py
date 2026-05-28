@@ -29,15 +29,15 @@ except Exception:
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) FROM factor_registry")
             if cur.fetchone()[0] == 0:
-                cur.execute("SELECT factor_name, category, description, status, source, computed_at FROM factor_metrics")
+                cur.execute("SELECT factor_name FROM factor_registry")
                 for i, r in enumerate(cur.fetchall(), 1):
                     fid = f"FAC-{i:06d}"
+                    fname = r["factor_name"]
                     cur.execute(
-                        "INSERT INTO factor_registry (factor_id, factor_name, category, description, status, source, created_at) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                        (fid, r["factor_name"], r.get("category") or _infer_category(r["factor_name"]),
-                         r.get("description") or _describe_factor(r["factor_name"]),
-                         r.get("status") or "active", r.get("source") or "manual", r.get("computed_at"))
+                        "INSERT INTO factor_registry (factor_id, factor_name, category, description, status, source) "
+                        "VALUES (%s, %s, %s, %s, %s, %s) "
+                        "ON CONFLICT (factor_name) DO NOTHING",
+                        (fid, fname, _infer_category(fname), _describe_factor(fname), "active", "manual")
                     )
             conn.commit()
             cur.close()
@@ -265,14 +265,14 @@ def compute_factor_metrics_pool(stock_pool: str = ""):
                 )
                 execute(
                     "INSERT INTO factor_metrics (factor_id, factor_name, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
-                    "t_stat, status, symbol_count, date_count, category, description, source, computed_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s, %s, %s, 'pipeline', NOW()) "
+                    "t_stat, symbol_count, date_count, computed_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
                     "ON CONFLICT (factor_name) DO UPDATE SET "
                     "factor_id=EXCLUDED.factor_id, "
                     "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
                     "ic_positive_ratio=EXCLUDED.ic_positive_ratio, t_stat=EXCLUDED.t_stat, "
                     "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, computed_at=NOW()",
-                    (factor_id, fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates, category, desc),
+                    (factor_id, fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates),
                 )
 
                 # Also write IC timeseries and basic stats to analysis cache
@@ -411,14 +411,14 @@ def compute_factor_metrics():
                 )
                 execute(
                     "INSERT INTO factor_metrics (factor_id, factor_name, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
-                    "t_stat, status, symbol_count, date_count, category, description, source, computed_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s, %s, %s, 'pipeline', NOW()) "
+                    "t_stat, symbol_count, date_count, computed_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
                     "ON CONFLICT (factor_name) DO UPDATE SET "
                     "factor_id=EXCLUDED.factor_id, "
                     "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
                     "ic_positive_ratio=EXCLUDED.ic_positive_ratio, t_stat=EXCLUDED.t_stat, "
                     "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, computed_at=NOW()",
-                    (factor_id, fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates, category, desc),
+                    (factor_id, fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates),
                 )
 
                 # Also write IC timeseries and basic stats to analysis cache

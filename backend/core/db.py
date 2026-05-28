@@ -828,6 +828,27 @@ CREATE TABLE IF NOT EXISTS fundamental_data_updates (
     status          TEXT DEFAULT 'completed',
     PRIMARY KEY (data_type, symbol)
 );
+
+-- ═══════════════════════════════════════════════════════════
+-- Factor schema migrations (idempotent, safe to re-run)
+-- ═══════════════════════════════════════════════════════════
+ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS group_summary;
+ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS ls_cumulative;
+ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS nav;
+ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS signal_stability;
+ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS n_groups;
+
+ALTER TABLE factor_metrics DROP COLUMN IF EXISTS status;
+ALTER TABLE factor_metrics DROP COLUMN IF EXISTS source;
+ALTER TABLE factor_metrics DROP COLUMN IF EXISTS category;
+ALTER TABLE factor_metrics DROP COLUMN IF EXISTS description;
+ALTER TABLE factor_metrics DROP COLUMN IF EXISTS factor_id;
+
+DO $$BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'factor_values_pkey') THEN
+    ALTER TABLE factor_values ADD PRIMARY KEY (instrument, date, factor_name);
+  END IF;
+END$$;
 """
 
 _HYPERTABLE_SQL = """
