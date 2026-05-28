@@ -717,7 +717,7 @@ def compute_library(lib_id: str):
             if pool_detail:
                 _log(pool_detail)
 
-            _log(f"Computing factors for {len(pool_symbols)} stocks...")
+            _log(f"Computing factors for {len(pool_symbols) if pool_symbols else 'all'} stocks...")
             phase_start = time.time()
 
             # Compute factors from daily_bars via pipeline
@@ -927,7 +927,7 @@ def compute_library(lib_id: str):
                     # Compute peer correlation (top 10 peers by |IC|)
                     try:
                         peer_corr = _compute_peer_correlation(factor_name=fname, stock_pool=pool_name,
-                                                               factor_values_symbols=actual_instruments)
+                                                               symbols=actual_instruments)
                         _write_peer_correlation(fname, pool_name, peer_corr)
                     except Exception:
                         logger.warning(f"Failed to write peer correlation for {fname}/{pool_name}")
