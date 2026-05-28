@@ -626,6 +626,25 @@ def delete_library(lib_id: str):
 _lib_compute_state: dict[str, dict] = {}
 
 
+@router.post("/compute")
+def compute_all_factors():
+    """Compute all factors for all stocks — find/create system library and run."""
+    from backend.core.db import query, execute
+
+    # Find or create "System: All Stocks" library
+    sys_libs = query("SELECT id FROM factor_libraries WHERE name = 'System: All Stocks' LIMIT 1")
+    if sys_libs:
+        lib_id = sys_libs[0]["id"]
+    else:
+        lib_id = f"lib-{uuid.uuid4().hex[:6]}"
+        execute(
+            "INSERT INTO factor_libraries (id, name, description, stock_pool, factor_pool) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (lib_id, "System: All Stocks", "Auto-created for full compute", "", ""),
+        )
+    return compute_library(lib_id)
+
+
 @router.post("/libraries/{lib_id}/compute")
 def compute_library(lib_id: str):
     """Compute IC metrics for a library (stock_pool × factor_pool)."""
@@ -697,20 +716,6 @@ def compute_library(lib_id: str):
                 _log("Using all stocks (no pool filter)")
             if pool_detail:
                 _log(pool_detail)
-
-            _log("Checking data availability...")
-
-            # Check data sufficiency but don't block compute on data fetch.
-            if pool_symbols:
-                try:
-                    from backend.data_sources.fetcher import check_data_sufficiency
-                    suff = check_data_sufficiency(pool_symbols)
-                    if not suff["sufficient"]:
-                        _log(f"Data insufficient: {suff['reason']}")
-                    else:
-                        _log(f"Data OK: {len(pool_symbols)} stocks, date range OK")
-                except Exception as e:
-                    _log(f"Data check skipped: {e}")
 
             _log(f"Computing factors for {len(pool_symbols)} stocks...")
             phase_start = time.time()
@@ -866,7 +871,7 @@ def compute_library(lib_id: str):
                             ps = float(ic_sub.std())
                             period_stats.append({"period": period, "ic": round(pm, 4), "ir": round(pm / (ps + 1e-8), 2), "rankIC": round(pm, 4)})
 
-                    # IC metrics only — Economic Value is computed on-demand by analyze_factor
+                    # Write IC cache (fast)
                     _write_ic_cache(fname, pool_name, {
                         "factor_name": fname,
                         "symbol_count": symbols,
@@ -882,6 +887,50 @@ def compute_library(lib_id: str):
                         "decay": decay,
                         "period_stats": period_stats,
                     })
+
+                    # Compute Economic Value — load factor from DB, compute group returns
+                    try:
+                        fac_rows = query(
+                            "SELECT instrument, date, factor_value FROM factor_values "
+                            "WHERE factor_name = %s AND instrument = ANY(%s)",
+                            (fname, actual_instruments),
+                        )
+                        if fac_rows:
+                            fac_df = pd.DataFrame(fac_rows)
+                            fac_df["date"] = pd.to_datetime(fac_df["date"])
+                            fac_pivot = fac_df.set_index(["date", "instrument"])[["factor_value"]].rename(columns={"factor_value": fname})
+                            grp = _compute_group_returns(fac_pivot, fwd, fname)
+                            del fac_df, fac_pivot
+                        else:
+                            grp = {"group_summary": [], "ls_cumulative": [], "nav": [], "n_groups": 5, "signal_stability": {}}
+
+                        stats = {
+                            "total_dates": dates,
+                            "n_groups": grp.get("n_groups", 5),
+                            "ls_annualized": float(grp.get("stats", {}).get("ls_annualized", 0)),
+                            "ls_sharpe": float(grp.get("stats", {}).get("ls_sharpe", 0)),
+                            "max_drawdown": float(grp.get("stats", {}).get("max_drawdown", 0)),
+                            "mean_ls_return": float(grp.get("stats", {}).get("mean_ls_return", 0)),
+                            "hit_rate": float(grp.get("stats", {}).get("hit_rate", 0)),
+                        }
+                        _write_economic_cache(fname, pool_name, {
+                            "group_summary": grp.get("group_summary", []),
+                            "ls_cumulative": grp.get("ls_cumulative", []),
+                            "nav": grp.get("nav", []),
+                            "signal_stability": grp.get("signal_stability", {}),
+                            "n_groups": grp.get("n_groups", 5),
+                            "stats": stats,
+                        })
+                    except Exception:
+                        logger.warning(f"Failed to write economic cache for {fname}/{pool_name}")
+
+                    # Compute peer correlation (top 10 peers by |IC|)
+                    try:
+                        peer_corr = _compute_peer_correlation(factor_name=fname, stock_pool=pool_name,
+                                                               factor_values_symbols=actual_instruments)
+                        _write_peer_correlation(fname, pool_name, peer_corr)
+                    except Exception:
+                        logger.warning(f"Failed to write peer correlation for {fname}/{pool_name}")
                 except Exception:
                     logger.warning(f"Failed to write analysis cache for {fname}/{pool_name}")
 
@@ -1410,6 +1459,85 @@ def _load_cached_peer_correlation(factor_name: str, stock_pool: str) -> list[dic
     return [{"factor": r["peer_factor"], "correlation": float(r["correlation"])} for r in rows]
 
 
+
+def _compute_peer_correlation(factor_name: str, stock_pool: str, symbols: list[str] = None) -> list[dict]:
+    """Compute correlation between this factor and other top factors by |IC|."""
+    from backend.core.db import query
+    from scipy.stats import spearmanr
+
+    # Get top 20 factors by |IC|
+    top_factors = query(
+        "SELECT factor_name, ABS(ic_mean) as abs_ic FROM factor_metrics ORDER BY abs_ic DESC LIMIT 20"
+    )
+    if not top_factors:
+        return []
+
+    target_factors = [r["factor_name"] for r in top_factors if r["factor_name"] != factor_name]
+    if not target_factors:
+        return []
+
+    # Load this factor's values
+    if symbols:
+        target_rows = query(
+            "SELECT instrument, date, factor_value FROM factor_values WHERE factor_name = %s AND instrument = ANY(%s)",
+            (factor_name, symbols),
+        )
+    else:
+        target_rows = query(
+            "SELECT fv.instrument, fv.date, fv.factor_value FROM factor_values fv "
+            "WHERE fv.factor_name = %s AND fv.instrument IN ("
+            "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT 100"
+            ")",
+            (factor_name, factor_name),
+        )
+    if not target_rows:
+        return []
+    target_df = pd.DataFrame(target_rows)
+    target_df["date"] = pd.to_datetime(target_df["date"])
+    target_pivot = target_df.set_index(["date", "instrument"])[["factor_value"]].rename(columns={"factor_value": factor_name})
+
+    result = []
+    for other in target_factors[:10]:
+        try:
+            if symbols:
+                other_rows = query(
+                    "SELECT instrument, date, factor_value FROM factor_values WHERE factor_name = %s AND instrument = ANY(%s)",
+                    (other, symbols),
+                )
+            else:
+                other_rows = query(
+                    "SELECT fv.instrument, fv.date, fv.factor_value FROM factor_values fv "
+                    "WHERE fv.factor_name = %s AND fv.instrument IN ("
+                    "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT 100"
+                    ")",
+                    (other, other),
+                )
+            if not other_rows:
+                continue
+            other_df = pd.DataFrame(other_rows)
+            other_df["date"] = pd.to_datetime(other_df["date"])
+            other_pivot = other_df.set_index(["date", "instrument"])[["factor_value"]].rename(columns={"factor_value": other})
+
+            # Find common indices
+            common = target_pivot.index.intersection(other_pivot.index)
+            if len(common) < 10:
+                continue
+
+            t_vals = target_pivot.loc[common, factor_name].dropna().values
+            o_vals = other_pivot.loc[common, other].dropna().values
+            if len(t_vals) < 10 or len(o_vals) < 10:
+                continue
+
+            corr, _ = spearmanr(t_vals, o_vals)
+            if not np.isnan(corr):
+                result.append({"factor": other, "correlation": round(float(corr), 3)})
+        except Exception:
+            continue
+
+    result.sort(key=lambda x: abs(x["correlation"]), reverse=True)
+    return result[:10]
+
+
 @router.get("/analysis")
 def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "", periods: str = "1M,3M,6M,1Y", recompute: bool = False):
     """Deep analysis for a single factor: IC stats, time series, decay, period breakdown."""
@@ -1440,7 +1568,7 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
             # Limit to 50 symbols for fast interactive analysis
             pool_symbols = all_symbols[:50] if len(all_symbols) > 50 else all_symbols
 
-    # Fast path: serve from pre-computed cache
+    # Fast path: serve from pre-computed cache (IC + Economic + Robustness)
     if not recompute:
         cached = _load_analysis_cache(factor_name, effective_pool, periods)
         if cached:
@@ -1454,16 +1582,6 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
                 if ic_rows:
                     cached["analysis_id"] = ic_rows[0]["id"]
             return cached
-
-    # Check data sufficiency but don't block on data fetch
-    if pool_symbols:
-        try:
-            from backend.data_sources.fetcher import check_data_sufficiency
-            suff = check_data_sufficiency(pool_symbols)
-            if not suff["sufficient"]:
-                logger.warning(f"Data insufficient for {factor_name}: {suff['reason']}. Proceeding with existing data.")
-        except Exception as e:
-            logger.warning(f"Data readiness check failed for {factor_name}: {e}")
 
     # Load factor values — if no pool specified, limit to a reasonable number of instruments
     factor_sql = "SELECT instrument, date, factor_value FROM factor_values WHERE factor_name = %s"
@@ -2415,16 +2533,6 @@ def factor_backtest(factor_name: str, stock_pool: str = "", start_date: str = ""
         if pool_rows:
             pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
 
-    # Check data sufficiency but don't block on data fetch
-    if pool_symbols:
-        try:
-            from backend.data_sources.fetcher import check_data_sufficiency
-            suff = check_data_sufficiency(pool_symbols)
-            if not suff["sufficient"]:
-                logger.warning(f"Data insufficient for {factor_name} backtest: {suff['reason']}. Proceeding with existing data.")
-        except Exception as e:
-            logger.warning(f"Data readiness check failed for {factor_name} backtest: {e}")
-
     factor_sql = "SELECT instrument, date, factor_value FROM factor_values WHERE factor_name = %s"
     factor_params: list = [factor_name]
     if pool_symbols:
@@ -2494,16 +2602,6 @@ def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = "
         pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
         if pool_rows:
             pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
-
-    # Check data sufficiency but don't block on data fetch
-    if pool_symbols:
-        try:
-            from backend.data_sources.fetcher import check_data_sufficiency
-            suff = check_data_sufficiency(pool_symbols)
-            if not suff["sufficient"]:
-                logger.warning(f"Data insufficient for batch backtest: {suff['reason']}. Proceeding with existing data.")
-        except Exception as e:
-            logger.warning(f"Data readiness check failed for batch backtest: {e}")
 
     # Get all distinct factor names
     factor_sql = "SELECT DISTINCT factor_name FROM factor_values"
@@ -2875,15 +2973,6 @@ def compare_factors(stock_pool: str = ""):
         if pool_rows:
             pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
 
-    if stock_pool and pool_symbols:
-        try:
-            from backend.data_sources.fetcher import check_data_sufficiency
-            suff = check_data_sufficiency(pool_symbols)
-            if not suff["sufficient"]:
-                logger.warning(f"Data insufficient for compare_factors: {suff['reason']}. Proceeding with existing data.")
-        except Exception as e:
-            logger.warning(f"Data readiness check failed for compare_factors: {e}")
-
     # Build forward returns
     bar_sql = "SELECT symbol, date, close FROM daily_bars"
     bar_params: list = []
@@ -3158,28 +3247,13 @@ def get_factor_detail(factor_name: str):
     """Get factor metadata + per-Library IC results. Must be last route — catch-all."""
     from backend.core.db import query
 
+    # 1. Try factor_metrics (has IC results)
     rows = query(
         "SELECT factor_name, factor_id, category, description, status, source, created_at, computed_at "
         "FROM factor_metrics WHERE factor_name = %s",
         (factor_name,),
     )
-    if not rows:
-        has_data = query("SELECT 1 FROM factor_values WHERE factor_name = %s LIMIT 1", (factor_name,))
-        if not has_data:
-            raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
-        fid = f"FAC-{factor_name}"
-        detail = {
-            "id": fid,
-            "factor": factor_name,
-            "category": _infer_category(factor_name),
-            "description": _describe_factor(factor_name),
-            "formula": _resolve_factor_formula(factor_name),
-            "status": "active",
-            "source": "pipeline",
-            "created_at": None,
-            "computed_at": None,
-        }
-    else:
+    if rows:
         r = rows[0]
         detail = {
             "id": r.get("factor_id") or f"FAC-{r['factor_name']}",
@@ -3192,6 +3266,28 @@ def get_factor_detail(factor_name: str):
             "created_at": str(r["created_at"]) if r.get("created_at") else None,
             "computed_at": str(r["computed_at"]) if r.get("computed_at") else None,
         }
+    else:
+        # 2. Fallback to factor_registry (metadata only, no IC results yet)
+        reg_rows = query(
+            "SELECT factor_id, category, description, status, source, created_at "
+            "FROM factor_registry WHERE factor_name = %s",
+            (factor_name,),
+        )
+        if reg_rows:
+            r = reg_rows[0]
+            detail = {
+                "id": r.get("factor_id") or f"FAC-{factor_name}",
+                "factor": factor_name,
+                "category": r.get("category") or _infer_category(factor_name),
+                "description": r.get("description") or _describe_factor(factor_name),
+                "formula": _resolve_factor_formula(factor_name),
+                "status": r.get("status", "active"),
+                "source": r.get("source", "pipeline"),
+                "created_at": str(r["created_at"]) if r.get("created_at") else None,
+                "computed_at": None,
+            }
+        else:
+            raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
 
     lib_rows = query(
         "SELECT fl.id, fl.name, fl.stock_pool, fl.factor_pool, "
@@ -3209,7 +3305,12 @@ def get_factor_detail(factor_name: str):
     id_map = {r["factor_name"]: r["factor_id"] for r in all_id_rows if r.get("factor_id")}
 
     libraries = []
+    total_ic_symbols = 0
+    total_ic_sum = 0
+    total_weight = 0
     for lr in (lib_rows or []):
+        ic_mean = float(lr["ic_mean"])
+        n = int(lr["symbol_count"])
         libraries.append({
             "library_id": lr["id"],
             "factor_id": id_map.get(factor_name, f"FAC-{factor_name}"),
@@ -3217,12 +3318,118 @@ def get_factor_detail(factor_name: str):
             "name": lr["name"],
             "stock_pool": lr["stock_pool"] or "",
             "factor_pool": lr["factor_pool"] or "",
-            "ic_mean": round(float(lr["ic_mean"]), 4),
+            "ic_mean": round(ic_mean, 4),
             "ic_ir": round(float(lr["ic_ir"]), 2),
             "ic_positive_ratio": round(float(lr["ic_positive_ratio"]), 4),
-            "symbol_count": int(lr["symbol_count"]),
+            "symbol_count": n,
             "date_count": int(lr["date_count"]),
             "computed_at": str(lr["computed_at"]) if lr["computed_at"] else None,
         })
+        # Accumulate for weighted average
+        total_ic_sum += ic_mean * n
+        total_ic_symbols += n
+        total_weight += n
 
-    return {"factor": detail, "libraries": libraries}
+    # ── Cross-library IC summary ──
+    ic_summary = None
+    if libraries:
+        weighted_ic = round(total_ic_sum / (total_ic_symbols + 1e-8), 4)
+        all_ics = [lr["ic_mean"] for lr in libraries if lr["symbol_count"] > 0]
+        all_irs = [lr["ic_ir"] for lr in libraries if lr["symbol_count"] > 0]
+        all_hits = [lr["ic_positive_ratio"] for lr in libraries if lr["symbol_count"] > 0]
+        ic_summary = {
+            "ic_mean": weighted_ic,
+            "ic_ir": round(float(np.mean(all_irs)) if all_irs else 0, 2),
+            "hit_rate": round(float(np.mean(all_hits)) if all_hits else 0, 4),
+            "n_libraries": len(libraries),
+            "best_ic": round(max(all_ics, key=abs) if all_ics else 0, 4),
+        }
+
+    # ── Factor rank (among all factors with IC data) ──
+    rank = None
+    all_factors_ic = query(
+        "SELECT factor_name, ABS(ic_mean) as abs_ic FROM factor_metrics ORDER BY abs_ic DESC"
+    )
+    if all_factors_ic:
+        for idx, r in enumerate(all_factors_ic):
+            if r["factor_name"] == factor_name:
+                rank = idx + 1
+                break
+    if rank is None and libraries:
+        # Fallback: rank from factor_library_ic
+        lib_rank_rows = query(
+            "SELECT DISTINCT ON (factor_name) factor_name, ABS(ic_mean) as abs_ic "
+            "FROM factor_library_ic ORDER BY factor_name, abs_ic DESC"
+        )
+        if lib_rank_rows:
+            sorted_lib = sorted(lib_rank_rows, key=lambda x: float(x["abs_ic"]), reverse=True)
+            for idx, r in enumerate(sorted_lib):
+                if r["factor_name"] == factor_name:
+                    rank = idx + 1
+                    break
+
+    # ── Coverage from factor_values ──
+    coverage = None
+    cv_rows = query(
+        "SELECT COUNT(*) as total, "
+        "COUNT(DISTINCT instrument) as instruments, "
+        "COUNT(DISTINCT date) as dates "
+        "FROM factor_values WHERE factor_name = %s",
+        (factor_name,),
+    )
+    if cv_rows and int(cv_rows[0]["total"]) > 0:
+        cv = cv_rows[0]
+        total_cells = int(cv["total"])
+        n_inst = int(cv["instruments"])
+        n_dates = int(cv["dates"])
+        # Estimate full grid size
+        max_dates_row = query("SELECT COUNT(DISTINCT date) as cnt FROM daily_bars")
+        max_dates = int(max_dates_row[0]["cnt"]) if max_dates_row else n_dates
+        full_grid = n_inst * n_dates
+        coverage = {
+            "instruments": n_inst,
+            "dates": n_dates,
+            "total_values": total_cells,
+            "completeness": round(float(total_cells) / (full_grid + 1e-8), 4),
+            "sparsity": round(1.0 - float(total_cells) / (full_grid + 1e-8), 4),
+        }
+
+    # ── Peer correlation (top 5) ──
+    peer_corr = []
+    corr_rows = query(
+        "SELECT peer_factor, correlation FROM factor_peer_correlation "
+        "WHERE factor_name = %s AND stock_pool = '' "
+        "ORDER BY ABS(correlation) DESC LIMIT 5",
+        (factor_name,),
+    )
+    if corr_rows:
+        peer_corr = [{"factor": r["peer_factor"], "correlation": round(float(r["correlation"]), 3)} for r in corr_rows]
+
+    # ── Long-Short summary ──
+    ls_summary = None
+    econ_rows = query(
+        "SELECT ls_annualized, ls_sharpe, max_drawdown, total_dates "
+        "FROM factor_economic_cache WHERE factor_name = %s LIMIT 5",
+        (factor_name,),
+    )
+    if econ_rows:
+        vals = [r for r in econ_rows if r.get("ls_sharpe") is not None and r["ls_sharpe"] != 0]
+        if vals:
+            best = max(vals, key=lambda x: abs(float(x["ls_sharpe"] or 0)))
+            ls_summary = {
+                "ls_annualized": round(float(best.get("ls_annualized", 0)), 4),
+                "ls_sharpe": round(float(best.get("ls_sharpe", 0)), 2),
+                "max_drawdown": round(float(best.get("max_drawdown", 0)), 4),
+                "n_economic_runs": len(econ_rows),
+            }
+
+    return {
+        "factor": detail,
+        "libraries": libraries,
+        "ic_summary": ic_summary,
+        "rank": rank,
+        "total_factors": len(all_factors_ic) if all_factors_ic else 0,
+        "coverage": coverage,
+        "peer_correlation": peer_corr,
+        "ls_summary": ls_summary,
+    }

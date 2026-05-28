@@ -3,7 +3,6 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { factorsApi } from '../services/factors'
 import { poolsApi } from '../services/data'
-import { computingId, progressState, startPolling, resumePolling, onUnmount as onComputeUnmount } from '../composables/useWorkspaceCompute'
 
 const router = useRouter()
 
@@ -32,12 +31,9 @@ const editingId = ref<string | null>(null)
 const formName = ref('')
 const formDesc = ref('')
 const formStockPool = ref('')
-const formFactorPool = ref('')
 
 onMounted(async () => {
   await loadLibraries()
-  // Recover running compute tasks from previous navigation
-  await resumePolling(libraries.value, loadLibraries)
   try {
     const sp = await poolsApi.list()
     stockPools.value = (sp as any).pools || []
@@ -70,7 +66,6 @@ function openEdit(lib: Library) {
   formName.value = lib.name
   formDesc.value = lib.description
   formStockPool.value = lib.stock_pool
-  formFactorPool.value = lib.factor_pool
 }
 
 async function saveLibrary() {
@@ -79,12 +74,12 @@ async function saveLibrary() {
     if (editingId.value) {
       await factorsApi.updateLibrary(editingId.value, {
         name: formName.value, description: formDesc.value,
-        stock_pool: formStockPool.value, factor_pool: formFactorPool.value,
+        stock_pool: formStockPool.value,
       })
     } else {
       await factorsApi.createLibrary({
         name: formName.value, description: formDesc.value,
-        stock_pool: formStockPool.value, factor_pool: formFactorPool.value,
+        stock_pool: formStockPool.value,
       })
     }
     showCreate.value = false
@@ -104,20 +99,6 @@ async function deleteLibrary(lib: Library) {
   }
 }
 
-async function computeLibrary(lib: Library) {
-  if (computingId.value) return
-  try {
-    const resp = await factorsApi.computeLibrary(lib.id)
-    const result = resp as any
-    const done = () => { loadLibraries(); alert('Compute completed for: ' + lib.name) }
-    if (result.status === 'already_running') { startPolling(lib.id, done); return }
-    if (result.status !== 'started') return
-    startPolling(lib.id, done)
-  } catch (e: any) {
-    alert('Failed to start compute: ' + (e?.response?.data?.detail || e.message))
-  }
-}
-
 function openWorkspace(lib: Library) { router.push(`/factor-workspaces/${lib.id}`) }
 
 function fmtDate(d: string | null) {
@@ -126,14 +107,13 @@ function fmtDate(d: string | null) {
 }
 
 function getStockPoolName(id: string) { const p = stockPools.value.find(x => x.id === id || x.name === id); return p ? p.name : id || 'All' }
-function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x.id === id || x.name === id); return p ? p.name : id || 'All' }
 </script>
 
 <template>
   <div>
     <div class="page-header">
-      <h2>Factor Workspaces</h2>
-      <button class="btn btn-primary btn-sm" @click="openCreate">+ New Workspace</button>
+      <h2>Factor Analysis</h2>
+      <button class="btn btn-primary btn-sm" @click="openCreate">+ New Analysis</button>
     </div>
 
     <div class="card table-card">
@@ -145,11 +125,9 @@ function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x
             <th>Description</th>
             <th>Stock Pool</th>
             <th>Stocks</th>
-            <th>Factor Pool</th>
             <th>Factors</th>
             <th>Created</th>
             <th>Computed</th>
-            <th style="width:120px">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -159,30 +137,9 @@ function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x
             <td class="desc-cell" :title="lib.description">{{ lib.description || '—' }}</td>
             <td>{{ getStockPoolName(lib.stock_pool) }}</td>
             <td>{{ lib.stock_count || (lib.stock_count === 0 ? 0 : '—') }}</td>
-            <td>{{ getFactorPoolName(lib.factor_pool) }}</td>
             <td>{{ lib.factor_count || (lib.factor_count === 0 ? 0 : '—') }}</td>
             <td class="date-cell">{{ fmtDate(lib.created_at) }}</td>
-            <td class="date-cell">
-              <template v-if="computingId === lib.id && progressState[lib.id]">
-                <span class="progress-link" @click.stop="router.push(`/factor-workspaces/${lib.id}/compute`)">
-                  <div class="progress-bar">
-                    <div class="progress-bar-fill" :style="{ width: (progressState[lib.id]?.progress || 0) + '%' }"></div>
-                  </div>
-                  <span class="progress-text">{{ progressState[lib.id]?.progress?.toFixed(0) || 0 }}%</span>
-                </span>
-              </template>
-              <template v-else>{{ fmtDate(lib.computed_at) }}</template>
-            </td>
-            <td class="actions-cell" @click.stop>
-              <button class="btn btn-xs" :disabled="computingId !== null && computingId !== lib.id"
-                      :class="computingId === lib.id ? 'btn-disabled' : ''"
-                      @click="computeLibrary(lib)">
-                <template v-if="computingId === lib.id">...</template>
-                <template v-else>Compute</template>
-              </button>
-              <button class="btn btn-xs" @click="openEdit(lib)" title="Edit">Edit</button>
-              <button class="btn btn-xs btn-danger" @click="deleteLibrary(lib)" title="Delete">Del</button>
-            </td>
+            <td class="date-cell">{{ fmtDate(lib.computed_at) }}</td>
           </tr>
         </tbody>
       </table>
@@ -191,7 +148,7 @@ function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x
     <!-- Create/Edit modal -->
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate = false">
       <div class="modal">
-        <h3>{{ editingId ? 'Edit Workspace' : 'New Workspace' }}</h3>
+        <h3>{{ editingId ? 'Edit Analysis' : 'New Analysis' }}</h3>
         <div class="form-group">
           <label>Name</label>
           <input v-model="formName" class="af-input" placeholder="e.g. CSI 300 Core" />
@@ -205,13 +162,6 @@ function getFactorPoolName(id: string) { const p = factorPools.value.find(x => x
           <select v-model="formStockPool" class="af-select full">
             <option value="">All stocks (universe)</option>
             <option v-for="p in stockPools" :key="p.id" :value="p.name">{{ p.name }}</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>Factor Pool</label>
-          <select v-model="formFactorPool" class="af-select full">
-            <option value="">All factors</option>
-            <option v-for="p in factorPools" :key="p.id" :value="p.name">{{ p.name }} ({{ p.factor_names.length }} factors)</option>
           </select>
         </div>
         <div class="modal-actions">

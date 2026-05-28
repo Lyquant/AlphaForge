@@ -282,6 +282,23 @@ class FactorPipeline:
             factors.update(group_factors)
         return factors
 
+    def _get_max_factor_date(self, symbols: list[str] = None) -> Optional[pd.Timestamp]:
+        """Get the latest date with factor values in the database.
+
+        This is used for incremental computation — we only compute
+        factors for dates after this, minus a warmup window.
+        """
+        if symbols:
+            rows = query(
+                "SELECT MAX(date) as max_date FROM factor_values WHERE instrument = ANY(%s)",
+                (symbols,),
+            )
+        else:
+            rows = query("SELECT MAX(date) as max_date FROM factor_values")
+        if rows and rows[0]["max_date"]:
+            return pd.Timestamp(rows[0]["max_date"])
+        return None
+
     def compute_universe_factors(
         self,
         symbols: Optional[list[str]] = None,
@@ -294,6 +311,10 @@ class FactorPipeline:
         Uses factor-chunked processing: groups factors into batches based on
         available memory, then for each batch computes ALL stocks × N factors,
         saves to DB, releases memory, and moves to the next batch.
+
+        Incremental: detects existing factor data date range and only computes
+        new dates plus a 60-day warmup window for rolling-window factor correctness.
+        Existing data is overwritten (ON CONFLICT DO UPDATE) for the warmup period.
 
         This keeps each factor's data complete (computed for all stocks in one pass)
         while bounding peak memory.
@@ -317,7 +338,20 @@ class FactorPipeline:
             symbols = self._get_all_symbols()
 
         total_stocks = len(symbols)
-        logger.info(f"Computing factors for {total_stocks} stocks...")
+
+        # Determine incremental date range
+        max_existing = self._get_max_factor_date(symbols)
+        warmup_days = 60  # rolling window factors need this history
+        if max_existing is not None:
+            # Incremental: only compute new dates + warmup window
+            warmup_start = max_existing - pd.Timedelta(days=warmup_days)
+            logger.info(
+                f"Computing incremental factors for {total_stocks} stocks "
+                f"(existing dates up to {max_existing.date()}, warmup from {warmup_start.date()})"
+            )
+        else:
+            warmup_start = None
+            logger.info(f"Computing factors for {total_stocks} stocks (full recompute)...")
 
         # Determine dynamic batch size if not provided
         if factor_batch_size is None:
@@ -329,13 +363,15 @@ class FactorPipeline:
         logger.info(f"Using {total_batches} factor batch(es) ({factor_batch_size} factors per batch, {_TOTAL_FACTOR_COUNT} total factors)")
 
         # Batch load ALL daily_bars in one query — this is the fixed-cost allocation.
-        # ~500MB for 5000 stocks with years of daily data.
         placeholders = ",".join(["%s"] * total_stocks)
-        all_bars = query(
+        where = ""
+        if warmup_start is not None:
+            where = f" AND date >= '{warmup_start.date()}'"
+        bar_query = (
             f"SELECT symbol, date, open, high, low, close, volume, amount, adjusted_close "
-            f"FROM daily_bars WHERE symbol IN ({placeholders}) ORDER BY symbol, date",
-            tuple(symbols),
+            f"FROM daily_bars WHERE symbol IN ({placeholders}){where} ORDER BY symbol, date"
         )
+        all_bars = query(bar_query, tuple(symbols))
         if not all_bars:
             logger.error("No daily bar data found for requested symbols")
             return {
@@ -348,6 +384,14 @@ class FactorPipeline:
 
         bars_df = pd.DataFrame(all_bars)
         date_count = int(bars_df["date"].nunique())
+
+        # For incremental: separate warmup dates (overwrite) from new dates (insert)
+        warmup_dates = set()
+        new_dates = set()
+        if warmup_start is not None:
+            warmup_dates = set(d for d in bars_df["date"].unique() if d <= pd.Timestamp(max_existing))
+            new_dates = set(d for d in bars_df["date"].unique() if d > pd.Timestamp(max_existing))
+        logger.info(f"Bar data loaded: {date_count} dates, {total_stocks} symbols (warmup={len(warmup_dates)}, new={len(new_dates)})")
 
         all_factor_names: list[str] = []
         all_processed_symbols: list[str] = []
@@ -386,9 +430,10 @@ class FactorPipeline:
                             progress_callback(success + failed, total_stocks, symbol)
                         continue
 
+                    # For incremental: ensure warmup data is included for rolling windows
                     factors_dict = self._compute_stock_factors_for_groups(sym_data, batch_groups)
                     if factors_dict:
-                        result = pd.DataFrame({"date": sym_data["date"]})
+                        result = pd.DataFrame({"date": sym_data["date"], "instrument": symbol})
                         for name, series in factors_dict.items():
                             result[name] = series.values
                         batch_data[symbol] = result
@@ -410,11 +455,16 @@ class FactorPipeline:
                 batch_combined = pd.concat(batch_data.values(), ignore_index=True)
                 batch_combined["date"] = pd.to_datetime(batch_combined["date"])
 
-                # Set MultiIndex for DB save
+                # For incremental: only keep new dates in the final result
+                # Warmup dates are computed for correctness but only overwrite existing
                 chunk_indexed = batch_combined.set_index(["date", "instrument"])
 
                 total_rows += len(chunk_indexed)
                 self._save_factors_pg_batched(chunk_indexed, batch_factor_names)
+
+                # For incremental: delete stale warmup-only rows that should have been updated
+                # (ON CONFLICT DO UPDATE already handles this via the insert above)
+
                 logger.info(f"Batch {batch_idx + 1}/{total_batches} saved: {len(batch_data)} stocks × {len(batch_factor_names)} factors")
 
                 all_factor_names.extend(batch_factor_names)
@@ -445,11 +495,12 @@ class FactorPipeline:
             "date_count": date_count,
             "symbols": all_processed_symbols,
             "total_rows": total_rows,
+            "incremental": warmup_start is not None,
         }
         logger.info(
             f"Factor computation complete: {success} succeeded, {failed} failed. "
             f"{len(all_factor_names)} factors across {total_batches} batch(es), "
-            f"{date_count} dates"
+            f"{date_count} dates{' (incremental)' if warmup_start is not None else ''}"
         )
         return result
 

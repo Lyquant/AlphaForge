@@ -42,9 +42,8 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
   ],
   '/factor': [
     { title: '', items: [
-      { key: 'FactorRegistry', label: 'Registry', path: '/factor-registry', icon: 'factors' },
-      { key: 'FactorWorkspaces', label: 'Workspaces', path: '/factor-workspaces', icon: 'workspace' },
-      { key: 'ComputeMonitor', label: 'Compute Monitor', path: '/factor-workspaces/compute', icon: 'pipeline' },
+      { key: 'FactorRegistry', label: 'Factor', path: '/factor-registry', icon: 'factors' },
+      { key: 'FactorWorkspaces', label: 'Analysis', path: '/factor-workspaces', icon: 'workspace' },
       { key: 'FactorMining', label: 'Mining', path: '/factor-mining', icon: 'mining' },
       { key: 'FactorPools', label: 'Pools', path: '/factor-pools', icon: 'compare' },
       { key: 'FactorBacktest', label: 'Backtest', path: '/factor-backtest', icon: 'backtest' },
@@ -105,8 +104,6 @@ const activeKey = computed(() => {
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path === '/factor-pools') return 'FactorPools'
   if (route.path === '/factor-workspaces') return 'FactorWorkspaces'
-  if (route.path === '/factor-workspaces/compute') return 'ComputeMonitor'
-  if (route.path.match(/^\/factor-workspaces\/[^/]+\/compute$/)) return 'WorkspaceComputeMonitor'
   if (route.path.startsWith('/factor-workspaces/')) return 'FactorWorkspaceDetail'
   if (route.path === '/factor-backtest') return 'FactorBacktest'
   if (route.path.startsWith('/factor-backtest/')) return 'FactorBacktestDetail'

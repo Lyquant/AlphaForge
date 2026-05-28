@@ -29,7 +29,11 @@ interface Factor {
   computed_at: string | null
 }
 
+interface FactorPoolOption { id: string; name: string; factor_names: string[] }
+
 const factors = ref<Factor[]>([])
+const factorPools = ref<FactorPoolOption[]>([])
+const selectedPool = ref('')
 const searchQuery = ref('')
 const sortBy = ref('ic')
 
@@ -37,6 +41,7 @@ onMounted(async () => {
   const searchParam = route.query.search as string
   if (searchParam) searchQuery.value = searchParam
   await loadFactors()
+  await loadFactorPools()
 })
 
 async function loadFactors() {
@@ -47,11 +52,40 @@ async function loadFactors() {
     stockPool.value = (resp as any).stock_pool || ''
     factorPool.value = (resp as any).factor_pool || ''
     factors.value = ((resp as any).factors || []) as Factor[]
-    // Auto-select results tab if factors exist
     if (factors.value.length) activeTab.value = 'results'
   } catch (e) { console.error('Failed to load library factors:', e) }
   finally { loading.value = false }
 }
+
+async function loadFactorPools() {
+  try {
+    const resp = await factorsApi.listFactorPools() as any
+    factorPools.value = (resp.pools || []) as FactorPoolOption[]
+  } catch { /* ignore */ }
+}
+
+const filteredFactors = computed(() => {
+  let result = factors.value
+  // Apply factor pool filter
+  if (selectedPool.value) {
+    const pool = factorPools.value.find(p => p.id === selectedPool.value || p.name === selectedPool.value)
+    if (pool && pool.factor_names.length) {
+      result = result.filter(f => pool.factor_names.includes(f.factor))
+    }
+  }
+  // Apply search
+  if (searchQuery.value) {
+    const q = searchQuery.value.toLowerCase()
+    result = result.filter(f => f.factor.toLowerCase().includes(q) || f.category.toLowerCase().includes(q))
+  }
+  // Sort
+  result.sort((a, b) => {
+    if (sortBy.value === 'ic') return Math.abs(b.ic_mean) - Math.abs(a.ic_mean)
+    if (sortBy.value === 'ir') return Math.abs(b.ic_ir) - Math.abs(a.ic_ir)
+    return 0
+  })
+  return result
+})
 
 function computeScore(f: Factor): number {
   const ic = Math.min(Math.abs(f.ic_mean) / 0.1, 1) * 30
@@ -60,20 +94,6 @@ function computeScore(f: Factor): number {
   const cov = Math.min((f.symbol_count * f.date_count) / 50000, 1) * 15
   return Math.round(ic + ir + hit + cov)
 }
-
-const filteredFactors = computed(() => {
-  let result = [...factors.value]
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    result = result.filter(f => f.factor.toLowerCase().includes(q) || f.category.toLowerCase().includes(q))
-  }
-  result.sort((a, b) => {
-    if (sortBy.value === 'ic') return Math.abs(b.ic_mean) - Math.abs(a.ic_mean)
-    if (sortBy.value === 'ir') return Math.abs(b.ic_ir) - Math.abs(a.ic_ir)
-    return 0
-  })
-  return result
-})
 
 const stats = computed(() => {
   const all = factors.value.filter(f => f.computed_at)
@@ -169,6 +189,10 @@ function goCompute() { router.push(`/factor-workspaces/${libId.value}/compute`) 
       <div class="toolbar">
         <div class="toolbar-left">
           <input v-model="searchQuery" type="text" class="search-input" placeholder="Search factors..." />
+          <select v-model="selectedPool" class="select-sm">
+            <option value="">All Factors</option>
+            <option v-for="p in factorPools" :key="p.id" :value="p.id">{{ p.name }} ({{ p.factor_names.length }})</option>
+          </select>
           <select v-model="sortBy" class="select-sm">
             <option value="ic">Sort by |IC|</option>
             <option value="ir">Sort by |IR|</option>

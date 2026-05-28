@@ -5,6 +5,7 @@ export const factorsApi = {
   detail: (factorName: string) => api.get(`/factor/${encodeURIComponent(factorName)}`),
   analysis: (factorName: string, stockPool?: string, libraryId?: string) =>
     api.get('/factor/analysis', { params: { factor_name: factorName, stock_pool: stockPool, library_id: libraryId } }),
+  computeAll: () => api.post('/factor/compute'),
   computeMetrics: () => api.post('/factor/compute-metrics'),
   computeMetricsProgress: () => api.get('/factor/compute-metrics/progress'),
   updateStatus: (factorName: string, status: string) =>
