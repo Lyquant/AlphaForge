@@ -1,0 +1,15 @@
+__pycache__
+*.pyc
+*.pyo
+.git
+.gitignore
+.env
+.env.*
+data/
+*.parquet
+.venv
+venv
+.ruff_cache
+.pytest_cache
+.mypy_cache
+.DS_Store

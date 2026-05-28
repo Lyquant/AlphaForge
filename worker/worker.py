@@ -1,0 +1,503 @@
+"""Standalone training worker — runs on GPU machines, polls main server for tasks.
+
+Deploy this directory to a GPU machine alongside the full AlphaForge repo.
+The worker:
+1. Registers itself with the main server (GPU info, available envs)
+2. Polls for queued tasks via HTTP
+3. Executes them locally using the worker's training environments
+4. Reports progress and results back to the server
+
+Usage:
+    cd worker && pip install -e ..
+    SERVER_URL=http://192.168.1.100:8200 WORKER_SECRET=<secret> python -m worker
+
+Environment variables:
+    SERVER_URL         Main server URL (required)
+    WORKER_SECRET      Shared secret for X-Worker-Token auth (required)
+    NODE_NAME          Worker display name (auto-generated if not set)
+    POLL_INTERVAL      Seconds between task polls (default: 3)
+    HEARTBEAT_INTERVAL Seconds between heartbeats (default: 30)
+    TASK_TIMEOUT       Max seconds per task (default: 1800 = 30 min)
+    LOG_LEVEL          Logging level (default: INFO)
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import os
+import platform
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+import httpx
+
+logger = logging.getLogger("worker")
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+SERVER_URL = os.environ.get("SERVER_URL", "").rstrip("/")
+WORKER_SECRET = os.environ.get("WORKER_SECRET", "")
+NODE_NAME = os.environ.get("NODE_NAME", f"worker-{uuid.uuid4().hex[:6]}")
+POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "3"))
+HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", "30"))
+TASK_TIMEOUT = int(os.environ.get("TASK_TIMEOUT", "1800"))  # 30 minutes default
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
+
+running = True
+_current_task_id: str | None = None  # tracked for graceful shutdown
+
+
+def _handle_signal(signum, frame):
+    global running
+    running = False
+
+
+signal.signal(signal.SIGINT, _handle_signal)
+signal.signal(signal.SIGTERM, _handle_signal)
+
+# ---------------------------------------------------------------------------
+# GPU detection
+# ---------------------------------------------------------------------------
+
+
+def detect_gpu_info() -> dict:
+    """Detect GPU info (NVIDIA only for now)."""
+    result = {"gpu_count": 0, "gpu_name": "", "vram_mb": 0, "cuda_version": ""}
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            text=True, timeout=10,
+        )
+        lines = [l.strip() for l in out.strip().split("\n") if l.strip()]
+        if lines:
+            parts = lines[0].split(", ")
+            if len(parts) >= 2:
+                result["gpu_name"] = parts[0].strip()
+                result["vram_mb"] = int(float(parts[1].replace(" MiB", "").replace(" MB", "")))
+                result["gpu_count"] = len(lines)
+    except Exception:
+        pass
+
+    try:
+        import torch
+        result["cuda_version"] = torch.version.cuda or ""
+    except Exception:
+        pass
+
+    return result
+
+
+def detect_system_info() -> dict:
+    """Collect system resources for health monitoring."""
+    info = {
+        "hostname": platform.node(),
+        "os": f"{platform.system()} {platform.release()}",
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    }
+    try:
+        import psutil
+        import shutil
+        disk = shutil.disk_usage("/")
+        info["disk_used_pct"] = round(disk.used / disk.total * 100, 1)
+        info["disk_total_gb"] = round(disk.total / 1024**3, 1)
+        mem = psutil.virtual_memory()
+        info["memory"] = {
+            "total_gb": round(mem.total / 1024**3, 1),
+            "used_gb": round(mem.used / 1024**3, 1),
+            "used_pct": mem.percent,
+        }
+        info["cpu"] = {
+            "cpu_count": psutil.cpu_count(),
+            "cpu_pct": psutil.cpu_percent(interval=0),
+        }
+    except ImportError:
+        pass
+    return info
+
+
+def detect_available_envs() -> list[str]:
+    """Check which training environments have their dependencies installed."""
+    envs = []
+    candidates = {
+        "rl": ["stable_baselines3", "gymnasium"],
+        "qlib": ["qlib"],
+        "optuna": ["optuna"],
+        "factor": [],
+    }
+    for name, deps in candidates.items():
+        ok = True
+        for dep in deps:
+            try:
+                importlib.import_module(dep)
+            except ImportError:
+                ok = False
+                break
+        if ok:
+            envs.append(name)
+    return envs
+
+
+# ---------------------------------------------------------------------------
+# Server communication
+# ---------------------------------------------------------------------------
+
+
+class WorkerClient:
+    """HTTP client for communicating with the main server."""
+
+    def __init__(self, server_url: str, worker_secret: str):
+        self.base = server_url
+        self.node_id: str | None = None
+        self.secret = worker_secret
+        self.client = httpx.Client(timeout=30)
+        if self.secret:
+            self.client.headers["X-Worker-Token"] = self.secret
+
+    def _retry(self, fn, max_retries=5, base_delay=2.0):
+        """Execute fn() with exponential backoff + jitter on failure."""
+        import random
+        for attempt in range(max_retries):
+            try:
+                return fn()
+            except Exception:
+                if attempt == max_retries - 1:
+                    raise
+                delay = base_delay * (2 ** attempt) + random.uniform(0, 1)
+                logger.warning("Request failed, retry %d/%d in %.1fs", attempt + 1, max_retries, delay)
+                time.sleep(delay)
+
+    def register(self) -> str:
+        gpu_info = detect_gpu_info()
+        envs = detect_available_envs()
+        system_info = detect_system_info()
+
+        resp = self.client.post(
+            f"{self.base}/api/training/nodes/register",
+            json={
+                "name": NODE_NAME,
+                "hostname": platform.node(),
+                "gpu_info": gpu_info,
+                "envs": envs,
+                "system_info": system_info,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        self.node_id = data["node_id"]
+        logger.info(
+            "Registered as %s (%s) — GPUs: %s, Envs: %s",
+            self.node_id, data["name"], gpu_info.get("gpu_name", "none"), envs,
+        )
+        return self.node_id
+
+    def unregister(self) -> None:
+        if not self.node_id:
+            return
+        try:
+            self.client.post(f"{self.base}/api/training/nodes/{self.node_id}/unregister")
+        except Exception:
+            pass
+        logger.info("Unregistered %s", self.node_id)
+
+    def heartbeat(self) -> bool:
+        if not self.node_id:
+            return False
+        try:
+            system_info = detect_system_info()
+            self._retry(
+                lambda: self.client.post(
+                    f"{self.base}/api/training/nodes/{self.node_id}/heartbeat",
+                    json={"system_info": system_info},
+                ).raise_for_status(),
+                max_retries=3,
+                base_delay=1.0,
+            )
+            return True
+        except Exception:
+            return False
+
+    def poll_task(self) -> dict | None:
+        if not self.node_id:
+            return None
+        resp = self.client.get(f"{self.base}/api/training/nodes/{self.node_id}/poll")
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("task")
+
+    def report_progress(self, task_id: str, progress: float) -> bool:
+        if not self.node_id:
+            return False
+        try:
+            self._retry(
+                lambda: self.client.post(
+                    f"{self.base}/api/training/nodes/{self.node_id}/progress",
+                    json={"task_id": task_id, "progress": progress},
+                ).raise_for_status(),
+                max_retries=3,
+                base_delay=1.0,
+            )
+            return True
+        except Exception:
+            return False
+
+    def report_result(self, task_id: str, status: str, metrics: dict, error: str, duration: float,
+                      artifact_path: str = "") -> bool:
+        if not self.node_id:
+            return False
+        try:
+            payload = {
+                "task_id": task_id,
+                "status": status,
+                "metrics": metrics,
+                "error": error,
+                "duration_seconds": duration,
+            }
+            if artifact_path:
+                payload["artifact_path"] = artifact_path
+            self._retry(
+                lambda: self.client.post(
+                    f"{self.base}/api/training/nodes/{self.node_id}/result",
+                    json=payload,
+                ).raise_for_status(),
+                max_retries=5,
+                base_delay=2.0,
+            )
+            return True
+        except Exception:
+            logger.error("Failed to report result for task %s after retries", task_id)
+            return False
+
+
+# ---------------------------------------------------------------------------
+# Local task executor — loads training envs from this directory only
+# ---------------------------------------------------------------------------
+
+
+class LocalExecutor:
+    """Loads training environments from local envs/ directory."""
+
+    def __init__(self):
+        self._envs: dict = {}
+        self._init_envs()
+
+    def _init_envs(self):
+        env_imports = {
+            "rl": ("envs.rl_env", "RLEnv"),
+            "qlib": ("envs.qlib_env", "QlibEnv"),
+            "optuna": ("envs.optuna_env", "OptunaEnv"),
+            "factor": ("envs.factor_env", "FactorEnv"),
+        }
+        for name, (module_path, class_name) in env_imports.items():
+            try:
+                mod = importlib.import_module(module_path)
+                cls = getattr(mod, class_name)
+                self._envs[name] = cls()
+                logger.info("Environment '%s' loaded", name)
+            except Exception as e:
+                logger.info("Environment '%s' skipped: %s", name, e)
+
+    def execute(self, task_id: str, env_name: str, params: dict, timeout: int = 1800) -> dict:
+        """Execute task in a thread with timeout. Raises TimeoutError if exceeded."""
+        if env_name not in self._envs:
+            raise RuntimeError(f"Unknown training environment: {env_name}")
+
+        # Re-create env with task_id as run_id so model file is unique per task
+        module_path, class_name = {
+            "rl": ("envs.rl_env", "RLEnv"),
+            "qlib": ("envs.qlib_env", "QlibEnv"),
+            "optuna": ("envs.optuna_env", "OptunaEnv"),
+            "factor": ("envs.factor_env", "FactorEnv"),
+        }.get(env_name, (None, None))
+        if module_path is None:
+            raise RuntimeError(f"Unknown environment: {env_name}")
+
+        mod = importlib.import_module(module_path)
+        cls = getattr(mod, class_name)
+        env = cls(run_id=task_id)
+        result_holder: list = []
+        error_holder: list = []
+
+        def _run():
+            try:
+                start = time.time()
+                data_path = params.pop("data_path", None)
+                metrics, artifacts = env.run(params, data_path=data_path)
+                duration = time.time() - start
+                result_holder.append({"metrics": metrics, "artifacts": artifacts, "duration_seconds": duration})
+            except Exception as e:
+                error_holder.append(e)
+
+        thread = threading.Thread(target=_run, daemon=True, name=f"task-{task_id}")
+        thread.start()
+        thread.join(timeout=timeout)
+
+        if thread.is_alive():
+            raise TimeoutError(f"Task {task_id} exceeded {timeout}s timeout — killed")
+
+        if error_holder:
+            raise error_holder[0]
+
+        if not result_holder:
+            raise RuntimeError(f"Task {task_id} completed but produced no result")
+
+        return result_holder[0]
+
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
+
+client = WorkerClient(SERVER_URL, WORKER_SECRET) if SERVER_URL else None
+
+
+def execute_task(task: dict, executor, client: WorkerClient) -> None:
+    """Execute a single training task and report the result.
+
+    A background thread sends heartbeats during execution so the node
+    doesn't appear stale to the server while a long-running task is active.
+    """
+    global _current_task_id
+    task_id = task["id"]
+    env_name = task.get("env", "rl")
+    params = task.get("params", {})
+    _current_task_id = task_id
+
+    logger.info("Starting task %s (env=%s, params=%s)", task_id, env_name, params)
+
+    # Background heartbeat thread — fires every HEARTBEAT_INTERVAL
+    heartbeat_stop = threading.Event()
+
+    def _bg_heartbeat():
+        while not heartbeat_stop.is_set():
+            heartbeat_stop.wait(HEARTBEAT_INTERVAL)
+            if heartbeat_stop.is_set():
+                break
+            if not client.heartbeat():
+                logger.warning("Background heartbeat failed")
+
+    hb_thread = threading.Thread(target=_bg_heartbeat, daemon=True, name="heartbeat-bg")
+    hb_thread.start()
+
+    try:
+        start_time = time.time()
+        result = executor.execute(task_id, env_name, params, timeout=TASK_TIMEOUT)
+        duration = result["duration_seconds"]
+        metrics = result.get("metrics", {})
+        artifacts = result.get("artifacts", [])
+        artifact_path = artifacts[0] if artifacts else ""
+        logger.info("Task %s completed in %.1fs", task_id, duration)
+        client.report_result(task_id, "completed", metrics, "", duration, artifact_path)
+    except TimeoutError as e:
+        duration = time.time() - start_time
+        logger.error("Task %s timed out: %s", task_id, e)
+        client.report_result(task_id, "failed", {}, str(e), duration)
+    except Exception as e:
+        duration = time.time() - start_time
+        logger.exception("Task %s failed: %s", task_id, e)
+        client.report_result(task_id, "failed", {}, str(e), duration)
+    finally:
+        heartbeat_stop.set()
+        hb_thread.join(timeout=5)
+        _current_task_id = None
+
+
+def run():
+    global running
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL, logging.INFO),
+        format="%(asctime)s [worker] %(levelname)s %(message)s",
+    )
+
+    if not SERVER_URL:
+        logger.error("SERVER_URL environment variable is required")
+        logger.info("Usage: SERVER_URL=http://192.168.1.100:8200 python worker.py")
+        sys.exit(1)
+
+    if not WORKER_SECRET:
+        logger.error("WORKER_SECRET environment variable is required")
+        logger.info("Generate one: python -c \"import secrets; print(secrets.token_hex(32))\"")
+        sys.exit(1)
+
+    # Register with main server — retry on failure instead of exiting
+    max_reg_retries = 10
+    for attempt in range(max_reg_retries):
+        try:
+            client.register()
+            break
+        except Exception as e:
+            if attempt == max_reg_retries - 1:
+                logger.error("Failed to register with server at %s after %d attempts: %s", SERVER_URL, max_reg_retries, e)
+                sys.exit(1)
+            delay = 5 * (2 ** attempt)
+            logger.warning("Registration failed (attempt %d/%d), retrying in %ds: %s", attempt + 1, max_reg_retries, delay, e)
+            time.sleep(delay)
+
+    # Create local task executor (no server dependency)
+    executor = LocalExecutor()
+    logger.info("Loaded %d environments: %s", len(executor._envs), list(executor._envs.keys()))
+
+    last_heartbeat = time.time()
+    last_task_time = time.time()
+    poll_errors = 0
+    max_poll_errors = 20
+
+    logger.info("Worker started — polling every %ds, heartbeat every %ds", POLL_INTERVAL, HEARTBEAT_INTERVAL)
+
+    while running:
+        now = time.time()
+
+        # Heartbeat
+        if now - last_heartbeat >= HEARTBEAT_INTERVAL:
+            ok = client.heartbeat()
+            if not ok:
+                logger.warning("Heartbeat failed")
+            last_heartbeat = now
+
+        # Poll for task
+        if now - last_task_time >= POLL_INTERVAL:
+            try:
+                task = client.poll_task()
+                poll_errors = 0  # reset on success
+                if task:
+                    last_task_time = now
+                    execute_task(task, executor, client)
+                    time.sleep(1)  # cooldown after task
+                else:
+                    time.sleep(POLL_INTERVAL)
+            except Exception as e:
+                poll_errors += 1
+                if poll_errors >= max_poll_errors:
+                    logger.error("Too many consecutive poll errors (%d), shutting down", poll_errors)
+                    running = False
+                    break
+                # Exponential backoff with jitter
+                import random
+                backoff = min(POLL_INTERVAL * (2 ** poll_errors), 60) + random.uniform(0, 2)
+                logger.warning("Poll error %d/%d: %s, backing off %.1fs", poll_errors, max_poll_errors, e, backoff)
+                time.sleep(backoff)
+        else:
+            time.sleep(0.5)
+
+    # Graceful shutdown — report in-progress task as failed
+    global _current_task_id
+    if _current_task_id:
+        logger.warning("Worker shutting down — marking task %s as failed", _current_task_id)
+        try:
+            client.report_result(_current_task_id, "failed", {}, "Worker shut down", 0)
+        except Exception:
+            pass
+
+    # Cleanup
+    logger.info("Worker shutting down...")
+    client.unregister()
+
+
+if __name__ == "__main__":
+    run()

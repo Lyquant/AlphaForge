@@ -1,0 +1,10 @@
+test: alter
+test: alternate_users
+test: chunk_utils
+test: index
+test: pg_dump_unprivileged
+test: tablespace
+test: agg_bookends-18 append-18 baserel_cache catalog_corruption chunk_adaptive chunk_publication chunks cluster constraint copy copy_where create_chunks create_hypertable create_table create_table_with cursor custom_type ddl ddl_errors ddl_extra debug_utils 
+test: delete dml_system_columns drop_extension drop_hypertable drop_owned-18 drop_rename_hypertable drop_schema dump_meta expand_hypertable_target extension_scripts generated_as_identity grant_hypertable-18 hash histogram_test-18 information_views insert-18 insert_many insert_returning insert_returning_old_new insert_single lateral 
+test: license merge null_exclusion-18 parallel-18 partition partition_coercion partitioning partitionwise-18 pg_join plain plan_expand_hypertable-18 plan_hashagg-18 plan_hypertable_inline plan_ordered_append-18 qual_filtering query relocate_extension reloptions rowsecurity-18 size_utils sort_optimization 
+test: sql_query tableam tableam_alter tableam_alter_defaults timestamp-18 triggers truncate trusted_extension ts_merge-18 update upsert util uuid vacuum vacuum_parallel version 

@@ -1,0 +1,80 @@
+[project]
+name = "alphaforge"
+version = "2.0.0"
+description = "ML-driven quantitative strategy research platform — experiment management + factor mining"
+requires-python = ">=3.11"
+dependencies = [
+    # Core
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "pydantic>=2.0.0",
+    "python-dateutil>=2.8.0",
+    "python-dotenv>=1.0.0",
+    "tqdm>=4.66.0",
+    # Database
+    "psycopg2-binary>=2.9.0",
+    # Auth
+    "bcrypt>=4.0.0",
+    "itsdangerous>=2.1.0",
+    # Data
+    "pandas>=2.0.0",
+    "numpy>=1.24.0",
+    "pyarrow>=14.0.0",
+    "akshare>=1.12.0",
+    "baostock>=0.8.8",
+    # Monitoring
+    "httpx>=0.25.0",
+    # Scheduling
+    "schedule>=1.2.0",
+    "APScheduler>=3.10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.1.0",
+    "mypy>=1.5.0",
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+    "pre-commit>=3.5.0",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",   # line-length
+    "F841",   # unused variable (common in ML code)
+    "E722",   # bare except
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["backend"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
+mypy_path = "."
+exclude = ["__pycache__/"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend"]
+python_files = "test_*.py"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
+
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]

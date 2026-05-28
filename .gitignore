@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual env
+.venv/
+venv/
+.venvs/
+
+# Caches
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.hypothesis/
+.vite/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data (large, not tracked in git)
+backend/data/runtime/
+*.parquet
+
+# Environment
+.env
+.env.local
+
+# Auth secrets
+backend/data/metadata/.auth_secret
+backend/data/metadata/.trading_token
+
+# Docker
+.docker/
+
+# Logs
+*.log
+
+# CMake build artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+src/
+timescaledb.control
+tsl/

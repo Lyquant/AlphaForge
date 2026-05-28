@@ -1,0 +1,382 @@
+"""Training node management — register GPU workers and dispatch tasks.
+
+Training workers poll this server for tasks via HTTP. No public IP needed
+on the worker side — all communication is outbound from worker to server.
+
+API:
+    POST /api/training/nodes/register        Register a new worker
+    POST /api/training/nodes/{node_id}/unregister
+    GET  /api/training/nodes                  List all workers
+    POST /api/training/nodes/{node_id}/heartbeat
+    GET  /api/training/nodes/{node_id}/poll   Worker pulls next task
+    POST /api/training/nodes/{node_id}/progress  Worker reports progress
+    POST /api/training/nodes/{node_id}/result    Worker reports completion
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from backend.core.db import _connection, execute, execute_one, query, transaction
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/training/nodes", tags=["training-nodes"])
+
+# ---------------------------------------------------------------------------
+# Pydantic models
+# ---------------------------------------------------------------------------
+
+class NodeRegister(BaseModel):
+    name: str
+    hostname: str = ""
+    gpu_info: dict = Field(default_factory=dict)
+    envs: list[str] = Field(default_factory=list)
+    system_info: dict = Field(default_factory=dict)
+
+
+class NodeProgress(BaseModel):
+    task_id: str
+    progress: float = Field(ge=0, le=100)
+
+
+class NodeResult(BaseModel):
+    task_id: str
+    status: str = "completed"
+    metrics: dict = Field(default_factory=dict)
+    error: str = ""
+    duration_seconds: float = 0
+    artifact_path: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _ts():
+    return datetime.now(UTC)
+
+
+def _row_to_node(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "hostname": row.get("hostname", ""),
+        "gpu_info": json.loads(row["gpu_info"]) if isinstance(row.get("gpu_info"), str) else {},
+        "envs": json.loads(row["envs"]) if isinstance(row.get("envs"), str) else [],
+        "system_info": json.loads(row["system_info"]) if isinstance(row.get("system_info"), str) else {},
+        "status": row["status"],
+        "last_heartbeat": row["last_heartbeat"].isoformat() if row.get("last_heartbeat") else None,
+        "current_task_id": row.get("current_task_id"),
+        "total_completed": row.get("total_completed", 0),
+        "total_failed": row.get("total_failed", 0),
+        "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+    }
+
+
+def _register_model(task_id: str, task_row: dict, metrics: dict, artifact_path: str):
+    """Register a trained model in the model registry after task completion."""
+    try:
+        from backend.backtest.model_registry import get_registry
+        registry = get_registry()
+
+        task_type = task_row.get("type", "training")
+        params = json.loads(task_row.get("params_json", "{}")) if isinstance(task_row.get("params_json"), str) else (task_row.get("params_json") or {})
+        env_name = task_row.get("env", "rl")
+        model_type = f"rl_{env_name}" if env_name else "rl"
+
+        model_id = f"mdl-{task_id}"
+        registry.register_model(
+            model_id=model_id,
+            name=f"{model_type}_{task_id[:8]}",
+            model_type=model_type,
+            version="1",
+            qlib_config={},
+            metrics=metrics,
+            path=artifact_path,
+            description=f"Trained via task {task_id}",
+            rl_config=params,
+        )
+        logger.info("Registered model %s for task %s", model_id, task_id)
+    except Exception as e:
+        logger.error("Failed to register model for task %s: %s", task_id, e)
+
+
+def _record_experiment_run(task_id: str, task_row: dict, metrics: dict):
+    """Record the training run in the experiment store."""
+    try:
+        from backend.backtest.experiment.store import ExperimentDB
+        exp = ExperimentDB()
+
+        params = json.loads(task_row.get("params_json", "{}")) if isinstance(task_row.get("params_json"), str) else (task_row.get("params_json") or {})
+        env_name = task_row.get("env", "rl")
+        model_type = env_name if env_name else "selection"
+        run_name = f"run_{task_id[:8]}"
+
+        run_id = exp.start_run(
+            model_type=model_type,
+            run_name=run_name,
+            params=params,
+            tags=[f"task:{task_id}"],
+        )
+        exp.log_metrics(run_id, metrics)
+        exp.end_run(run_id, "completed")
+        logger.info("Recorded experiment run %s for task %s", run_id, task_id)
+    except Exception as e:
+        logger.error("Failed to record experiment run for task %s: %s", task_id, e)
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@router.post("/register")
+async def register_node(body: NodeRegister):
+    """Register a new training worker node. Idempotent — reuses existing node_id by name."""
+    existing = query("SELECT id FROM training_nodes WHERE name = %s", (body.name,))
+
+    if existing:
+        node_id = existing[0]["id"]
+        execute(
+            """UPDATE training_nodes SET status = 'online', hostname = %s,
+            gpu_info = %s, envs = %s, system_info = %s, last_heartbeat = %s
+            WHERE id = %s""",
+            (
+                body.hostname,
+                json.dumps(body.gpu_info),
+                json.dumps(body.envs),
+                json.dumps(body.system_info),
+                _ts(),
+                node_id,
+            ),
+        )
+        logger.info("Training node re-registered: %s (%s)", node_id, body.name)
+    else:
+        node_id = f"node_{uuid.uuid4().hex[:8]}"
+        execute(
+            """INSERT INTO training_nodes
+            (id, name, hostname, gpu_info, envs, system_info, status, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, 'online', %s)""",
+            (
+                node_id,
+                body.name,
+                body.hostname,
+                json.dumps(body.gpu_info),
+                json.dumps(body.envs),
+                json.dumps(body.system_info),
+                _ts(),
+            ),
+        )
+        logger.info("Training node registered: %s (%s)", node_id, body.name)
+
+    return {
+        "ok": True,
+        "node_id": node_id,
+        "name": body.name,
+        "status": "online",
+    }
+
+
+@router.post("/{node_id}/unregister")
+async def unregister_node(node_id: str):
+    """Remove a training worker node."""
+    rows = query("SELECT id FROM training_nodes WHERE id = %s", (node_id,))
+    if not rows:
+        raise HTTPException(status_code=404, detail="Node not found")
+
+    execute("DELETE FROM training_nodes WHERE id = %s", (node_id,))
+    logger.info("Training node unregistered: %s", node_id)
+    return {"ok": True, "node_id": node_id}
+
+
+@router.get("", response_model=list[dict])
+async def list_nodes():
+    """List all registered training worker nodes."""
+    rows = query("SELECT * FROM training_nodes ORDER BY created_at DESC")
+    return [_row_to_node(r) for r in rows]
+
+
+class HeartbeatBody(BaseModel):
+    system_info: dict = Field(default_factory=dict)
+
+
+@router.post("/{node_id}/heartbeat")
+async def heartbeat(node_id: str, body: HeartbeatBody | None = None):
+    """Worker sends heartbeat to stay online."""
+    rows = query("SELECT id FROM training_nodes WHERE id = %s", (node_id,))
+    if not rows:
+        raise HTTPException(status_code=404, detail="Node not found")
+
+    if body and body.system_info:
+        execute(
+            "UPDATE training_nodes SET last_heartbeat = %s, system_info = %s WHERE id = %s",
+            (_ts(), json.dumps(body.system_info), node_id),
+        )
+    else:
+        execute("UPDATE training_nodes SET last_heartbeat = %s WHERE id = %s", (_ts(), node_id))
+    return {"ok": True, "status": "ok"}
+
+
+@router.get("/{node_id}/poll")
+async def poll_task(node_id: str):
+    """Worker pulls the next queued task. Uses SELECT FOR UPDATE SKIP LOCKED
+    to prevent race conditions when multiple workers poll simultaneously."""
+    # Verify node exists and bring it online if needed
+    rows = query("SELECT id, status FROM training_nodes WHERE id = %s", (node_id,))
+    if not rows:
+        raise HTTPException(status_code=404, detail="Node not found")
+
+    if rows[0]["status"] == "offline":
+        execute("UPDATE training_nodes SET status = 'online' WHERE id = %s", (node_id,))
+
+    # Atomic task claim: lock + assign in a single transaction
+    task_row = _claim_task_atomically(node_id)
+    if not task_row:
+        return {"task": None}
+
+    task_id = task_row["id"]
+    params = json.loads(task_row["params_json"]) if isinstance(task_row.get("params_json"), str) else {}
+    env = task_row.get("env", "")
+
+    logger.info("Task %s dispatched to node %s", task_id, node_id)
+    return {
+        "task": {
+            "id": task_id,
+            "name": task_row["name"],
+            "type": task_row["type"],
+            "env": env,
+            "params": params,
+        },
+    }
+
+
+def _claim_task_atomically(node_id: str) -> dict | None:
+    """Atomically claim the next queued task for a node.
+
+    Uses SELECT FOR UPDATE SKIP LOCKED so concurrent poll calls
+    on different connections never claim the same task.
+    """
+    with _connection() as conn:
+        if conn is None:
+            return None
+        try:
+            cur = conn.cursor()
+            # Lock the next available task so no other worker can grab it
+            cur.execute(
+                """SELECT * FROM tasks
+                   WHERE status IN ('queued', 'assigned')
+                   ORDER BY priority DESC, created_at ASC
+                   LIMIT 1
+                   FOR UPDATE SKIP LOCKED""",
+            )
+            if cur.description is None:
+                cur.close()
+                return None
+            columns = [desc[0] for desc in cur.description]
+            row = cur.fetchone()
+            if row is None:
+                cur.close()
+                return None
+            task = dict(zip(columns, row, strict=True))
+            task_id = task["id"]
+
+            # Assign to this node
+            now = _ts()
+            cur.execute(
+                """UPDATE tasks SET status = 'assigned', node_id = %s, started_at = %s
+                   WHERE id = %s""",
+                (node_id, now, task_id),
+            )
+            cur.execute(
+                """UPDATE training_nodes SET status = 'busy', current_task_id = %s
+                   WHERE id = %s""",
+                (task_id, node_id),
+            )
+            conn.commit()
+            cur.close()
+            return task
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error(f"Task claim failed for {node_id}: {e}")
+            return None
+
+
+@router.post("/{node_id}/progress")
+async def report_progress(node_id: str, body: NodeProgress):
+    """Worker reports task progress."""
+    task_row = execute_one("SELECT id, status FROM tasks WHERE id = %s AND node_id = %s", (body.task_id, node_id))
+    if not task_row:
+        raise HTTPException(status_code=404, detail="Task not found or not assigned to this node")
+
+    execute(
+        "UPDATE tasks SET progress = %s WHERE id = %s",
+        (body.progress, body.task_id),
+    )
+    return {"ok": True, "task_id": body.task_id, "progress": body.progress}
+
+
+@router.post("/{node_id}/result")
+async def report_result(node_id: str, body: NodeResult):
+    """Worker reports task completion or failure. Both task and node updates
+    happen in a single transaction so they are always consistent.
+
+    On completion, the trained model is registered in the model registry
+    and the run is recorded in the experiment store.
+    """
+    task_row = execute_one("SELECT id, status, type, params_json, env FROM tasks WHERE id = %s AND node_id = %s", (body.task_id, node_id))
+    if not task_row:
+        raise HTTPException(status_code=404, detail="Task not found or not assigned to this node")
+
+    now = _ts()
+
+    if body.status == "completed":
+        with transaction() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """UPDATE tasks SET status = 'completed', progress = 100,
+                metrics_json = %s, duration_seconds = %s, completed_at = %s
+                WHERE id = %s""",
+                (json.dumps(body.metrics), body.duration_seconds, now, body.task_id),
+            )
+            cur.execute(
+                """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
+                total_completed = total_completed + 1
+                WHERE id = %s""",
+                (node_id,),
+            )
+            cur.close()
+
+        # Register model if artifact path is provided
+        if body.artifact_path:
+            _register_model(body.task_id, task_row, body.metrics, body.artifact_path)
+
+        # Record run in experiment store
+        _record_experiment_run(body.task_id, task_row, body.metrics)
+    else:
+        with transaction() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """UPDATE tasks SET status = 'failed', error = %s,
+                completed_at = %s, duration_seconds = %s
+                WHERE id = %s""",
+                (body.error or "Unknown error", now, body.duration_seconds, body.task_id),
+            )
+            cur.execute(
+                """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
+                total_failed = total_failed + 1
+                WHERE id = %s""",
+                (node_id,),
+            )
+            cur.close()
+
+    logger.info("Task %s finished on node %s (status=%s)", body.task_id, node_id, body.status)
+    return {"ok": True, "task_id": body.task_id}

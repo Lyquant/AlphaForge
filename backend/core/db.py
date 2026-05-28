@@ -1,0 +1,935 @@
+"""PostgreSQL + TimescaleDB — thread-safe database layer with connection pooling.
+
+All business data (experiments, tasks, users, live trading, etc.)
+and time-series data (daily/minute bars, factor values) are stored here.
+
+Usage:
+    from backend.core.db import db
+    db.ensure_available()          # raises if PG not configured
+    db.init_schema()               # CREATE TABLE + hypertables
+    db.query("SELECT ...")         # thread-safe, borrows from pool
+
+When DATABASE_URL is not set, db.available returns False and callers
+should fall back to legacy storage (SQLite/memory).
+"""
+
+import asyncio
+import logging
+import os
+import threading
+from contextlib import contextmanager
+from typing import Optional
+
+import psycopg2
+from psycopg2 import extras, pool
+
+logger = logging.getLogger(__name__)
+
+# ── Connection Pool ─────────────────────────────────────────────────────────
+
+_pool: Optional[pool.ThreadedConnectionPool] = None
+_pool_lock = threading.Lock()
+_DATABASE_URL: str | None = None
+
+
+def _resolve_url() -> str | None:
+    """Resolve DATABASE_URL from env or default docker-compose service name."""
+    url = os.environ.get("DATABASE_URL")
+    if url:
+        return url
+    if os.environ.get("DEV_MODE"):
+        # Local dev without Docker — try localhost fallback
+        return "postgresql://alphaforge:alphaforge@localhost:5432/alphaforge"
+    return "postgresql://alphaforge:alphaforge@postgres:5432/alphaforge"
+
+
+def _ensure_pool() -> Optional[pool.ThreadedConnectionPool]:
+    """Lazy-init the connection pool. Thread-safe."""
+    global _pool, _DATABASE_URL
+    if _pool is not None:
+        return _pool
+
+    with _pool_lock:
+        if _pool is not None:
+            return _pool
+
+        url = _resolve_url()
+        if not url:
+            return None
+
+        _DATABASE_URL = url
+        try:
+            _pool = pool.ThreadedConnectionPool(
+                minconn=5, maxconn=50, dsn=url
+            )
+            # Test the pool
+            conn = _pool.getconn()
+            conn.close()
+            _pool.putconn(conn)
+            logger.info("PostgreSQL pool created (min=5, max=50)")
+        except Exception as e:
+            logger.warning(f"PostgreSQL pool creation failed: {e}")
+            _pool = None
+    return _pool
+
+
+@contextmanager
+def _connection():
+    """Borrow a connection from the pool for the duration of the context."""
+    p = _ensure_pool()
+    if p is None:
+        yield None
+        return
+    conn = p.getconn()
+    try:
+        yield conn
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        p.putconn(conn)
+
+
+# ── Public API ──────────────────────────────────────────────────────────────
+
+def is_available() -> bool:
+    """True if PostgreSQL is configured and reachable."""
+    p = _ensure_pool()
+    return p is not None
+
+
+def ensure_available():
+    """Raise RuntimeError if PostgreSQL is not available."""
+    if not is_available():
+        raise RuntimeError(
+            "PostgreSQL not available. Set DATABASE_URL env var "
+            "or start Docker Compose (docker compose up -d postgres)."
+        )
+
+
+def get_conn():
+    """Get a fresh connection from the pool. Caller MUST call putconn() when done.
+
+    Prefer using query()/execute() or the _connection() context manager instead.
+    """
+    p = _ensure_pool()
+    if p is None:
+        return None
+    return p.getconn()
+
+
+def putconn(conn):
+    """Return a connection to the pool."""
+    p = _ensure_pool()
+    if p is not None and conn is not None:
+        p.putconn(conn)
+
+
+# ── Custom exception ────────────────────────────────────────────────────────
+
+class DBError(Exception):
+    """Raised when a database operation fails. Callers can distinguish
+    "not found" (empty result from successful query) from "DB error"."""
+    pass
+
+
+# ── Async wrappers (non-blocking for FastAPI event loop) ────────────────────
+
+async def aquery(sql: str, params: tuple = (), row_factory=None) -> list[dict]:
+    """Async wrapper around query(). Runs in thread pool to avoid blocking."""
+    return await asyncio.to_thread(query, sql, params, row_factory)
+
+
+async def aexecute(sql: str, params: tuple = ()) -> None:
+    """Async wrapper around execute(). Runs in thread pool."""
+    return await asyncio.to_thread(execute, sql, params)
+
+
+async def aexecute_one(sql: str, params: tuple = ()):
+    """Async wrapper around execute_one(). Runs in thread pool."""
+    return await asyncio.to_thread(execute_one, sql, params)
+
+
+# ── Transaction context manager ─────────────────────────────────────────────
+
+@contextmanager
+def transaction():
+    """Borrow a single connection for multiple statements in one transaction.
+
+    Usage:
+        with transaction() as conn:
+            cur = conn.cursor()
+            cur.execute("UPDATE tasks SET ...")
+            cur.execute("UPDATE training_nodes SET ...")
+            # commit happens automatically; rollback on exception
+    """
+    with _connection() as conn:
+        if conn is None:
+            raise DBError("PostgreSQL not available")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def close():
+    """Close all connections in the pool."""
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.closeall()
+            _pool = None
+            logger.info("PostgreSQL pool closed")
+
+
+# ── Schema Initialization ──────────────────────────────────────────────────
+
+_SCHEMA_SQL = """
+-- ═══════════════════════════════════════════════════════════
+-- Time-series hypertables
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS daily_bars (
+    symbol          TEXT NOT NULL,
+    date            DATE NOT NULL,
+    period          TEXT NOT NULL DEFAULT '1d',
+    open            DOUBLE PRECISION,
+    high            DOUBLE PRECISION,
+    low             DOUBLE PRECISION,
+    close           DOUBLE PRECISION,
+    volume          DOUBLE PRECISION,
+    amount          DOUBLE PRECISION,
+    adjusted_close  DOUBLE PRECISION,
+    source          TEXT DEFAULT 'qmt',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (symbol, date, period)
+);
+
+CREATE TABLE IF NOT EXISTS minute_bars (
+    symbol      TEXT NOT NULL,
+    period      TEXT NOT NULL,
+    datetime    TIMESTAMPTZ NOT NULL,
+    open        DOUBLE PRECISION,
+    high        DOUBLE PRECISION,
+    low         DOUBLE PRECISION,
+    close       DOUBLE PRECISION,
+    volume      DOUBLE PRECISION,
+    amount      DOUBLE PRECISION,
+    created_at  TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (symbol, period, datetime)
+);
+
+CREATE TABLE IF NOT EXISTS tick_bars (
+    symbol          TEXT NOT NULL,
+    time            TIMESTAMPTZ NOT NULL,
+    last_price      DOUBLE PRECISION,
+    last_volume     DOUBLE PRECISION,
+    volume          DOUBLE PRECISION,
+    amount          DOUBLE PRECISION,
+    open            DOUBLE PRECISION,
+    high            DOUBLE PRECISION,
+    low             DOUBLE PRECISION,
+    close           DOUBLE PRECISION,
+    bid1_price      DOUBLE PRECISION,
+    bid1_volume     DOUBLE PRECISION,
+    ask1_price      DOUBLE PRECISION,
+    ask1_volume     DOUBLE PRECISION,
+    bid2_price      DOUBLE PRECISION,
+    bid2_volume     DOUBLE PRECISION,
+    bid3_price      DOUBLE PRECISION,
+    bid3_volume     DOUBLE PRECISION,
+    bid4_price      DOUBLE PRECISION,
+    bid4_volume     DOUBLE PRECISION,
+    bid5_price      DOUBLE PRECISION,
+    bid5_volume     DOUBLE PRECISION,
+    ask2_price      DOUBLE PRECISION,
+    ask2_volume     DOUBLE PRECISION,
+    ask3_price      DOUBLE PRECISION,
+    ask3_volume     DOUBLE PRECISION,
+    ask4_price      DOUBLE PRECISION,
+    ask4_volume     DOUBLE PRECISION,
+    ask5_price      DOUBLE PRECISION,
+    ask5_volume     DOUBLE PRECISION,
+    open_interest   DOUBLE PRECISION,
+    source          TEXT DEFAULT 'qmt',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (symbol, time)
+);
+
+CREATE TABLE IF NOT EXISTS factor_values (
+    instrument  TEXT NOT NULL,
+    date        DATE NOT NULL,
+    factor_name TEXT NOT NULL,
+    factor_value DOUBLE PRECISION,
+    PRIMARY KEY (instrument, date, factor_name)
+);
+
+CREATE TABLE IF NOT EXISTS factor_registry (
+    factor_id       TEXT PRIMARY KEY,
+    factor_name     TEXT UNIQUE NOT NULL,
+    category        TEXT NOT NULL DEFAULT 'other',
+    description     TEXT DEFAULT '',
+    status          TEXT DEFAULT 'active',
+    source          TEXT DEFAULT 'manual',
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS factor_metrics (
+    factor_name       TEXT PRIMARY KEY,
+    ic_mean           DOUBLE PRECISION DEFAULT 0,
+    ic_std            DOUBLE PRECISION DEFAULT 0,
+    ic_ir             DOUBLE PRECISION DEFAULT 0,
+    ic_positive_ratio DOUBLE PRECISION DEFAULT 0,
+    t_stat            DOUBLE PRECISION DEFAULT 0,
+    coverage          INTEGER DEFAULT 0,
+    symbol_count      INTEGER DEFAULT 0,
+    date_count        INTEGER DEFAULT 0,
+    computed_at       TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS factor_pools (
+    id           TEXT PRIMARY KEY,
+    name         TEXT UNIQUE NOT NULL,
+    description  TEXT,
+    factor_names JSONB,
+    created_at   TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS factor_libraries (
+    id          TEXT PRIMARY KEY,
+    name        TEXT UNIQUE NOT NULL,
+    description TEXT DEFAULT '',
+    stock_pool  TEXT DEFAULT '',
+    factor_pool TEXT DEFAULT '',
+    created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS factor_library_ic (
+    id              TEXT,
+    library_id      TEXT NOT NULL,
+    factor_name     TEXT NOT NULL,
+    ic_mean         DOUBLE PRECISION DEFAULT 0,
+    ic_std          DOUBLE PRECISION DEFAULT 0,
+    ic_ir           DOUBLE PRECISION DEFAULT 0,
+    ic_positive_ratio DOUBLE PRECISION DEFAULT 0,
+    symbol_count    INTEGER DEFAULT 0,
+    date_count      INTEGER DEFAULT 0,
+    computed_at     TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (library_id, factor_name)
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Factor analysis cache (pre-computed, read by analysis UI)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS factor_analysis_cache (
+    factor_name       TEXT NOT NULL,
+    stock_pool        TEXT NOT NULL DEFAULT '',
+    ic_stats          JSONB NOT NULL DEFAULT '{}',
+    ic_histogram      JSONB NOT NULL DEFAULT '[]',
+    decay             JSONB NOT NULL DEFAULT '[]',
+    period_stats      JSONB NOT NULL DEFAULT '[]',
+    group_summary     JSONB NOT NULL DEFAULT '[]',
+    ls_cumulative     JSONB NOT NULL DEFAULT '[]',
+    signal_stability  JSONB NOT NULL DEFAULT '{}',
+    n_groups          INTEGER DEFAULT 10,
+    symbol_count      INTEGER DEFAULT 0,
+    date_count        INTEGER DEFAULT 0,
+    computed_at       TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (factor_name, stock_pool)
+);
+
+CREATE TABLE IF NOT EXISTS factor_ic_timeseries (
+    factor_name TEXT NOT NULL,
+    stock_pool  TEXT NOT NULL DEFAULT '',
+    date        DATE NOT NULL,
+    ic_value    DOUBLE PRECISION,
+    PRIMARY KEY (factor_name, stock_pool, date)
+);
+CREATE INDEX IF NOT EXISTS idx_ic_ts_factor ON factor_ic_timeseries (factor_name, stock_pool, date);
+
+-- ═══════════════════════════════════════════════════════════
+-- Experiment tracking
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS experiments (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT DEFAULT '',
+    created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id              TEXT PRIMARY KEY,
+    experiment_id   TEXT REFERENCES experiments(id),
+    experiment_name TEXT NOT NULL,
+    run_name        TEXT NOT NULL,
+    model_type      TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'running',
+    params_json     TEXT DEFAULT '{}',
+    metrics_json    TEXT DEFAULT '{}',
+    tags_json       TEXT DEFAULT '[]',
+    parent_run_id   TEXT REFERENCES runs(id),
+    curves_json     TEXT DEFAULT '{}',
+    artifacts_json  TEXT DEFAULT '[]',
+    notes           TEXT DEFAULT '',
+    started_at      TIMESTAMPTZ NOT NULL,
+    completed_at    TIMESTAMPTZ,
+    error           TEXT DEFAULT '',
+    duration_seconds REAL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_experiment ON runs(experiment_id);
+CREATE INDEX IF NOT EXISTS idx_runs_model_type ON runs(model_type);
+CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_run_id);
+
+CREATE TABLE IF NOT EXISTS run_metrics (
+    run_id        TEXT REFERENCES runs(id),
+    metric_name   TEXT,
+    metric_value  DOUBLE PRECISION,
+    PRIMARY KEY (run_id, metric_name)
+);
+CREATE INDEX IF NOT EXISTS idx_metrics_name ON run_metrics(metric_name);
+CREATE INDEX IF NOT EXISTS idx_metrics_value ON run_metrics(metric_value);
+
+-- ═══════════════════════════════════════════════════════════
+-- Tasks
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    type            TEXT NOT NULL,
+    env             TEXT,
+    node_id         TEXT,
+    status          TEXT NOT NULL DEFAULT 'queued',
+    progress        DOUBLE PRECISION DEFAULT 0,
+    priority        INT DEFAULT 0,
+    params_json     TEXT DEFAULT '{}',
+    metrics_json    TEXT DEFAULT '{}',
+    error           TEXT DEFAULT '',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    started_at      TIMESTAMPTZ,
+    completed_at    TIMESTAMPTZ,
+    duration_seconds REAL DEFAULT 0
+);
+
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS node_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_type ON tasks(type);
+CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
+
+-- ═══════════════════════════════════════════════════════════
+-- Training environments
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS environments (
+    name            TEXT PRIMARY KEY,
+    env_type        TEXT NOT NULL,
+    class_path      TEXT NOT NULL,
+    description     TEXT DEFAULT '',
+    params_schema   TEXT DEFAULT '{}',
+    requires_gpu    BOOLEAN DEFAULT FALSE,
+    dependencies    TEXT DEFAULT '[]',
+    enabled         BOOLEAN DEFAULT TRUE,
+    tags            TEXT DEFAULT '[]'
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Strategies
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS strategies (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    strategy_type   TEXT NOT NULL,
+    model_id        TEXT DEFAULT '',
+    factor_names    TEXT DEFAULT '[]',
+    stock_pool_id   TEXT DEFAULT '',
+    config          TEXT DEFAULT '{}',
+    universe        TEXT DEFAULT '[]',
+    account_ids     TEXT DEFAULT '[]',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    status          TEXT DEFAULT 'draft',
+    backtest_metrics TEXT DEFAULT '{}'
+);
+
+ALTER TABLE strategies ADD COLUMN IF NOT EXISTS stock_pool_id TEXT DEFAULT '';
+
+-- ═══════════════════════════════════════════════════════════
+-- Auth / Users
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS users (
+    username        TEXT PRIMARY KEY,
+    password_hash   TEXT NOT NULL,
+    role            TEXT NOT NULL DEFAULT 'viewer',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    last_login      TEXT DEFAULT ''
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Live trading
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS live_positions (
+    symbol          TEXT NOT NULL,
+    account_type    TEXT NOT NULL DEFAULT 'live',
+    account_id      TEXT DEFAULT '',
+    data            TEXT NOT NULL,
+    updated_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (symbol, account_type, account_id)
+);
+
+CREATE TABLE IF NOT EXISTS live_orders (
+    id              SERIAL PRIMARY KEY,
+    order_id        TEXT,
+    symbol          TEXT,
+    account_type    TEXT NOT NULL DEFAULT 'live',
+    account_id      TEXT DEFAULT '',
+    data            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_live_orders_time ON live_orders(created_at);
+CREATE INDEX IF NOT EXISTS idx_live_orders_account ON live_orders(account_id);
+
+CREATE TABLE IF NOT EXISTS live_pnl (
+    id              SERIAL PRIMARY KEY,
+    account_type    TEXT NOT NULL DEFAULT 'live',
+    account_id      TEXT DEFAULT '',
+    data            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_live_pnl_time ON live_pnl(created_at);
+CREATE INDEX IF NOT EXISTS idx_live_pnl_account ON live_pnl(account_id);
+
+CREATE TABLE IF NOT EXISTS live_accounts (
+    id              SERIAL PRIMARY KEY,
+    account_type    TEXT,
+    account_id      TEXT DEFAULT '',
+    data            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Paper trading
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS paper_accounts (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    initial_capital DOUBLE PRECISION NOT NULL,
+    strategy_ids    TEXT DEFAULT '[]',
+    symbols         TEXT DEFAULT '[]',
+    stock_pool_id   TEXT DEFAULT '',
+    status          TEXT DEFAULT 'running',
+    notes           TEXT DEFAULT '{}',
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE paper_accounts ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '{}';
+ALTER TABLE paper_accounts ADD COLUMN IF NOT EXISTS stock_pool_id TEXT DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS paper_orders (
+    id              SERIAL PRIMARY KEY,
+    account_id      TEXT NOT NULL,
+    data            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_paper_orders_account ON paper_orders(account_id);
+
+CREATE TABLE IF NOT EXISTS paper_positions (
+    id              SERIAL PRIMARY KEY,
+    account_id      TEXT NOT NULL,
+    data            TEXT NOT NULL,
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_paper_positions_account ON paper_positions(account_id);
+
+CREATE TABLE IF NOT EXISTS paper_pnl (
+    id              SERIAL PRIMARY KEY,
+    account_id      TEXT NOT NULL,
+    data            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_paper_pnl_account ON paper_pnl(account_id);
+
+-- ═══════════════════════════════════════════════════════════
+-- Data sync jobs
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS sync_jobs (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    source_id       TEXT,
+    target_table    TEXT,
+    frequency       TEXT DEFAULT 'daily',
+    status          TEXT DEFAULT 'idle',
+    progress        DOUBLE PRECISION DEFAULT 0,
+    params          TEXT DEFAULT '{}',
+    last_run        TIMESTAMPTZ,
+    next_run        TIMESTAMPTZ,
+    error           TEXT DEFAULT '',
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Data quality
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS data_quality_issues (
+    id              SERIAL PRIMARY KEY,
+    symbol          TEXT NOT NULL,
+    issue_type      TEXT NOT NULL,
+    category        TEXT NOT NULL,
+    severity        TEXT NOT NULL DEFAULT 'medium',
+    description     TEXT NOT NULL,
+    details         TEXT DEFAULT '{}',
+    status          TEXT NOT NULL DEFAULT 'open',
+    detected_at     TIMESTAMPTZ DEFAULT NOW(),
+    resolved_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_quality_symbol ON data_quality_issues(symbol);
+CREATE INDEX IF NOT EXISTS idx_quality_status ON data_quality_issues(status);
+CREATE INDEX IF NOT EXISTS idx_quality_severity ON data_quality_issues(severity);
+
+CREATE TABLE IF NOT EXISTS data_quality_checks (
+    id              SERIAL PRIMARY KEY,
+    symbol          TEXT NOT NULL,
+    issues_found    INT DEFAULT 0,
+    checked_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_quality_checks_symbol ON data_quality_checks(symbol);
+
+-- ═══════════════════════════════════════════════════════════
+-- QMT health
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS qmt_health (
+    id              SERIAL PRIMARY KEY,
+    component       TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    details         TEXT DEFAULT '{}',
+    last_check      TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Model registry
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS models (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    model_type      TEXT NOT NULL,
+    version         TEXT NOT NULL,
+    qlib_config     TEXT DEFAULT '{}',
+    rl_config       TEXT DEFAULT '{}',
+    metrics         TEXT DEFAULT '{}',
+    status          TEXT NOT NULL DEFAULT 'registered',
+    path            TEXT DEFAULT '',
+    training_history TEXT DEFAULT '{}',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    notes           TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_models_type ON models(model_type);
+CREATE INDEX IF NOT EXISTS idx_models_status ON models(status);
+
+CREATE TABLE IF NOT EXISTS active_models (
+    model_type      TEXT PRIMARY KEY,
+    model_id        TEXT NOT NULL REFERENCES models(id),
+    activated_at    TIMESTAMPTZ DEFAULT NOW(),
+    activated_by    TEXT DEFAULT ''
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Data sources configuration
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS data_sources (
+    name            TEXT PRIMARY KEY,
+    source_type     TEXT NOT NULL,
+    url             TEXT DEFAULT '',
+    credentials     TEXT DEFAULT '{}',
+    enabled         BOOLEAN DEFAULT TRUE,
+    params          TEXT DEFAULT '{}',
+    last_sync       TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Metadata (generic key-value store)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS metadata (
+    key             TEXT PRIMARY KEY,
+    value           TEXT NOT NULL,
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ═══════════════════════════════════════════════════════════
+-- Stock pools
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS stock_pools (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL UNIQUE,
+    description     TEXT DEFAULT '',
+    pool_type       TEXT DEFAULT 'manual',
+    symbols         TEXT DEFAULT '[]',
+    symbol_count    INT DEFAULT 0,
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_stock_pools_type ON stock_pools(pool_type);
+
+-- ═══════════════════════════════════════════════════════════
+-- Training nodes (remote GPU workers)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS training_nodes (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    hostname        TEXT,
+    gpu_info        TEXT DEFAULT '{}',
+    envs            TEXT DEFAULT '[]',
+    status          TEXT DEFAULT 'offline',
+    system_info     TEXT DEFAULT '{}',
+    last_heartbeat  TIMESTAMPTZ,
+    current_task_id TEXT,
+    total_completed INT DEFAULT 0,
+    total_failed    INT DEFAULT 0,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_training_nodes_status ON training_nodes(status);
+
+ALTER TABLE training_nodes ADD COLUMN IF NOT EXISTS system_info TEXT DEFAULT '{}';
+
+-- ═══════════════════════════════════════════════════════════
+-- Endpoints (unified component registry)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS endpoints (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL UNIQUE,
+    endpoint_type   TEXT NOT NULL,
+    url             TEXT DEFAULT '',
+    status          TEXT DEFAULT 'offline',
+    system_info     TEXT DEFAULT '{}',
+    capabilities    TEXT DEFAULT '[]',
+    metadata        TEXT DEFAULT '{}',
+    last_heartbeat  TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_endpoints_type ON endpoints(endpoint_type);
+CREATE INDEX IF NOT EXISTS idx_endpoints_status ON endpoints(status);
+
+-- ═══════════════════════════════════════════════════════════
+-- Fundamental data
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS fundamental_stock_info (
+    code            TEXT PRIMARY KEY,
+    name            TEXT,
+    market          TEXT,
+    industry        TEXT,
+    list_date       DATE,
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fundamental_financial_reports (
+    code            TEXT NOT NULL,
+    report_date     DATE NOT NULL,
+    report_type     TEXT DEFAULT 'annual',
+    data            TEXT NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (code, report_date, report_type)
+);
+CREATE INDEX IF NOT EXISTS idx_fundamental_financial_code ON fundamental_financial_reports(code);
+
+CREATE TABLE IF NOT EXISTS fundamental_valuation (
+    code            TEXT NOT NULL,
+    date            DATE NOT NULL,
+    pe_ratio        DOUBLE PRECISION,
+    pb_ratio        DOUBLE PRECISION,
+    ps_ratio        DOUBLE PRECISION,
+    dividend_yield  DOUBLE PRECISION,
+    market_cap      DOUBLE PRECISION,
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (code, date)
+);
+CREATE INDEX IF NOT EXISTS idx_fundamental_valuation_code ON fundamental_valuation(code);
+
+CREATE TABLE IF NOT EXISTS fundamental_data_updates (
+    data_type       TEXT NOT NULL,
+    symbol          TEXT NOT NULL,
+    last_update     TIMESTAMPTZ DEFAULT NOW(),
+    row_count       INT DEFAULT 0,
+    status          TEXT DEFAULT 'completed',
+    PRIMARY KEY (data_type, symbol)
+);
+"""
+
+_HYPERTABLE_SQL = """
+SELECT create_hypertable('daily_bars', 'date', if_not_exists => TRUE);
+SELECT create_hypertable('minute_bars', 'datetime', if_not_exists => TRUE);
+SELECT create_hypertable('tick_bars', 'time', if_not_exists => TRUE);
+SELECT create_hypertable('factor_values', 'date', if_not_exists => TRUE);
+"""
+
+
+def init_schema():
+    """Create all tables and TimescaleDB hypertables. Idempotent."""
+    with _connection() as conn:
+        if conn is None:
+            return False
+        try:
+            cur = conn.cursor()
+            cur.execute(_SCHEMA_SQL)
+            try:
+                cur.execute("SELECT extname FROM pg_extension WHERE extname = 'timescaledb'")
+                if cur.fetchone():
+                    cur.execute(_HYPERTABLE_SQL)
+                    logger.info("TimescaleDB hypertables created")
+                else:
+                    logger.info("TimescaleDB extension not found, skipping hypertables")
+            except Exception as e:
+                logger.warning(f"TimescaleDB setup skipped: {e}")
+            conn.commit()
+            cur.close()
+            logger.info("PostgreSQL schema initialized")
+            return True
+        except Exception as e:
+            logger.error(f"Schema initialization failed: {e}")
+            conn.rollback()
+            return False
+
+
+# ── Query helpers (thread-safe, each call borrows a separate connection) ────
+
+def query(sql: str, params: tuple = (), row_factory=None) -> list[dict]:
+    """Execute a SELECT query, return list of dicts. Thread-safe."""
+    with _connection() as conn:
+        if conn is None:
+            return []
+        try:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            if cur.description is None:
+                cur.close()
+                return []
+            columns = [desc[0] for desc in cur.description]
+            rows = []
+            for row in cur.fetchall():
+                d = dict(zip(columns, row, strict=True))
+                rows.append(row_factory(d) if row_factory else d)
+            cur.close()
+            return rows
+        except Exception as e:
+            logger.error(f"query() error: {e} | SQL: {sql}")
+            raise DBError(f"Query failed: {e}") from e
+
+
+def execute(sql: str, params: tuple = ()):
+    """Execute an INSERT/UPDATE/DELETE. Thread-safe. Auto-commits."""
+    with _connection() as conn:
+        if conn is None:
+            return
+        try:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            conn.commit()
+            cur.close()
+        except Exception as e:
+            logger.error(f"execute() error: {e} | SQL: {sql}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+
+
+def execute_one(sql: str, params: tuple = ()):
+    """Execute a SELECT and return the first row as dict, or None. Thread-safe."""
+    with _connection() as conn:
+        if conn is None:
+            return None
+        try:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            if cur.description is None:
+                cur.close()
+                return None
+            columns = [desc[0] for desc in cur.description]
+            row = cur.fetchone()
+            cur.close()
+            if row is None:
+                return None
+            return dict(zip(columns, row, strict=True))
+        except Exception as e:
+            logger.error(f"execute_one() error: {e} | SQL: {sql}")
+            raise DBError(f"execute_one failed: {e}") from e
+
+
+def executeReturning(sql: str, params: tuple = ()):
+    """Execute INSERT/UPDATE/DELETE with RETURNING, return list of dicts. Thread-safe."""
+    with _connection() as conn:
+        if conn is None:
+            return []
+        try:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            if cur.description is None:
+                cur.close()
+                return []
+            columns = [desc[0] for desc in cur.description]
+            rows = []
+            for row in cur.fetchall():
+                rows.append(dict(zip(columns, row, strict=True)))
+            conn.commit()
+            cur.close()
+            return rows
+        except Exception:
+            conn.rollback()
+            return []
+
+
+# Snake_case alias (executeReturning breaks project convention)
+execute_returning = executeReturning
+
+
+def execute_values(sql: str, rows: list[tuple], page_size: int = 10000):
+    """Fast bulk INSERT using psycopg2.extras.execute_values.
+
+    Uses COPY-like protocol under the hood — 10-50x faster than
+    building giant VALUE clauses in Python.
+
+    Args:
+        sql: Full INSERT statement, e.g.
+            "INSERT INTO t (a,b,c) VALUES (%s,%s,%s) ON CONFLICT ..."
+        rows: List of tuples to insert.
+        page_size: Batch size per round-trip.
+    """
+    with _connection() as conn:
+        if conn is None:
+            return
+        try:
+            cur = conn.cursor()
+            extras.execute_values(cur, sql, rows, page_size=page_size)
+            conn.commit()
+            cur.close()
+        except Exception as e:
+            logger.error(f"execute_values() error: {e}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise

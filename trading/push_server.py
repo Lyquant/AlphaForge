@@ -1,0 +1,597 @@
+"""Trading HTTP Server — multi-account trading interface.
+
+Endpoints:
+    GET  /api/history/daily    — Historical daily bars
+    GET  /api/history/minute   — Historical minute bars
+    GET  /api/history/universe — Stock universe
+    GET  /api/trading/accounts — List all configured accounts
+    GET  /api/trading/positions — Positions (filter by ?account_id=)
+    GET  /api/trading/orders   — Orders (filter by ?account_id=&limit=)
+    GET  /api/trading/account  — Account overview (filter by ?account_id=)
+    GET  /api/trading/paper    — Paper trading data
+    POST /api/strategy/deploy  — Deploy strategy to accounts
+    GET  /api/strategies       — Deployed strategies (filter by ?account_id=)
+    GET  /api/signals          — Signal history (filter by ?account_id=)
+"""
+
+import asyncio
+import hmac
+import logging
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from trading.config import DEFAULT_SECTOR, TRADING_API_TOKEN
+from trading.xtquant_wrapper import XtDataWrapper
+
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="AlphaForge Trading Server")
+
+# ---------------------------------------------------------------------------
+# Initialize components (set by server.py)
+# ---------------------------------------------------------------------------
+xt = XtDataWrapper()
+engine_manager = None  # EngineManager instance, set by server.py
+
+# ---------------------------------------------------------------------------
+# API token middleware — shared secret between backend and trading terminal
+# ---------------------------------------------------------------------------
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """Reject requests without valid API token. Fail-closed: always requires a token."""
+    if request.url.path in ("/health", "/docs", "/openapi.json", "/redoc"):
+        return await call_next(request)
+    if not TRADING_API_TOKEN:
+        return JSONResponse(status_code=503, content={"detail": "Service not configured"})
+    header = request.headers.get("X-Api-Token", "")
+    if not hmac.compare_digest(header, TRADING_API_TOKEN):
+        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    return await call_next(request)
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# Request / Response models
+# ---------------------------------------------------------------------------
+
+class HistoryQuery(BaseModel):
+    symbol: str
+    start_date: str
+    end_date: str
+    adjust: str = "none"
+
+
+class MinuteQuery(BaseModel):
+    symbol: str
+    period: str = "5m"
+    start_date: str = ""
+    end_date: str = ""
+    adjust: str = "none"
+
+
+class UniverseQuery(BaseModel):
+    sector: str = DEFAULT_SECTOR
+
+
+# ---------------------------------------------------------------------------
+# History pull endpoints (AlphaForge → QMT)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/history/daily")
+async def get_daily(
+    symbol: str = Query(..., description="股票代码，如 000001.SZ"),
+    start_date: str = Query(..., description="开始日期 YYYY-MM-DD"),
+    end_date: str = Query(..., description="结束日期 YYYY-MM-DD"),
+    adjust: str = Query("none", description="复权类型: none/front/back"),
+):
+    """服务端拉取历史日线数据。"""
+    bars = await asyncio.to_thread(xt.get_daily, symbol, start_date, end_date, adjust)
+    if not bars:
+        logger.warning(f"No daily bars returned for {symbol} {start_date}~{end_date}")
+    return {"symbol": symbol, "freq": "daily", "bars": bars, "count": len(bars)}
+
+
+@app.get("/api/history/minute")
+async def get_minute(
+    symbol: str = Query(...),
+    period: str = Query("5m"),
+    start_date: str = Query(""),
+    end_date: str = Query(""),
+    adjust: str = Query("none"),
+):
+    """服务端拉取历史分钟线数据。"""
+    bars = await asyncio.to_thread(xt.get_minute, symbol, period, start_date, end_date, adjust)
+    return {"symbol": symbol, "freq": period, "bars": bars, "count": len(bars)}
+
+
+@app.get("/api/history/universe")
+async def get_universe(sector: str = Query(DEFAULT_SECTOR)):
+    """获取指定板块的股票列表。"""
+    stocks = await asyncio.to_thread(xt.get_stock_list, sector)
+    return {"stocks": stocks, "total": len(stocks)}
+
+
+@app.get("/api/history/sectors")
+async def list_sectors():
+    """返回 QMT 支持的常见板块列表。"""
+    sectors = [
+        {"name": "沪深A股", "label": "A-Share All"},
+        {"name": "上证A股", "label": "SSE A-Share"},
+        {"name": "深证A股", "label": "SZSE A-Share"},
+        {"name": "上证50", "label": "SSE 50"},
+        {"name": "沪深300", "label": "CSI 300"},
+        {"name": "中证500", "label": "CSI 500"},
+        {"name": "中证1000", "label": "CSI 1000"},
+        {"name": "创业板", "label": "ChiNext"},
+        {"name": "科创板", "label": "STAR Market"},
+        {"name": "北交所", "label": "BSE"},
+    ]
+    return {"sectors": sectors, "total": len(sectors)}
+
+
+@app.get("/api/history/tick")
+async def get_tick_history(
+    symbol: str = Query(..., description="股票代码"),
+    start_date: str = Query("", description="开始日期 YYYYMMDD"),
+    end_date: str = Query("", description="结束日期 YYYYMMDD"),
+):
+    """获取历史 Tick 数据。"""
+    ticks = await asyncio.to_thread(xt.get_tick_history, symbol, start_date, end_date)
+    return {"symbol": symbol, "bars": ticks, "count": len(ticks)}
+
+
+# ---------------------------------------------------------------------------
+# Server pull endpoints — AlphaForge 服务端主动从这里拉取数据
+# ---------------------------------------------------------------------------
+
+@app.get("/api/trading/positions")
+async def get_trading_positions(account_id: str = Query(None)):
+    """Get positions. Optionally filter by account_id."""
+    all_positions = []
+    if engine_manager:
+        targets = engine_manager.get_slots_for_ids([account_id]) if account_id else engine_manager.slots.values()
+        for slot in targets:
+            if slot.engine.connected:
+                for p in slot.engine.query_positions():
+                    pos = p.model_dump()
+                    pos["account_id"] = slot.account_id
+                    pos["account_type"] = slot.account_type
+                    all_positions.append(pos)
+    return {"positions": all_positions, "count": len(all_positions)}
+
+
+@app.get("/api/trading/orders")
+async def get_trading_orders(account_id: str = Query(None), limit: int = Query(100)):
+    """Get recent orders. Optionally filter by account_id."""
+    all_orders = []
+    if engine_manager:
+        targets = engine_manager.get_slots_for_ids([account_id]) if account_id else engine_manager.slots.values()
+        for slot in targets:
+            if slot.engine.connected:
+                for o in slot.engine.query_orders():
+                    order = o.model_dump()
+                    order["account_id"] = slot.account_id
+                    order["account_type"] = slot.account_type
+                    all_orders.append(order)
+    all_orders = sorted(all_orders, key=lambda x: x.get("created_at", ""), reverse=True)[:limit]
+    return {"orders": all_orders, "count": len(all_orders)}
+
+
+@app.get("/api/trading/account")
+async def get_trading_account(account_id: str = Query(None)):
+    """Get account overview. Optionally filter by account_id."""
+    result = {}
+    if engine_manager:
+        targets = engine_manager.get_slots_for_ids([account_id]) if account_id else engine_manager.slots.values()
+        for slot in targets:
+            if slot.engine.connected:
+                acct = slot.engine.query_account()
+                if acct:
+                    data = acct.model_dump()
+                    data["account_id"] = slot.account_id
+                    data["account_type"] = slot.account_type
+                    result[slot.account_id] = data
+    # If single account requested, unwrap from dict
+    if account_id and account_id in result:
+        return result[account_id]
+    return result
+
+
+@app.get("/api/trading/paper")
+async def get_trading_paper_data(account_id: str = Query(None)):
+    """Get paper trading data. Optionally filter by account_id."""
+    result = {}
+    if engine_manager:
+        targets = engine_manager.get_slots_for_ids([account_id]) if account_id else engine_manager.get_slots_by_type("paper")
+        for slot in targets:
+            if slot.engine.connected:
+                acct_id = slot.account_id
+                positions = [p.model_dump() for p in slot.engine.query_positions()]
+                orders = [o.model_dump() for o in slot.engine.query_orders()]
+                account = slot.engine.query_account()
+                result[acct_id] = {
+                    "positions": positions,
+                    "orders": orders,
+                    "account": account.model_dump() if account else None,
+                }
+    return result
+
+
+@app.get("/api/trading/accounts")
+async def list_accounts():
+    """List all configured accounts with their connection status."""
+    if engine_manager:
+        accounts = engine_manager.list_accounts()
+    else:
+        accounts = []
+    return {"accounts": accounts}
+
+
+@app.get("/api/trading/risk")
+async def get_trading_risk():
+    """服务端拉取风控状态。"""
+    from trading.risk_control import RiskControl
+    rc = RiskControl()
+    return rc.get_status()
+
+
+@app.get("/api/trading/ticks")
+async def get_latest_ticks(symbols: str = Query("", description="逗号分隔的股票代码列表")):
+    """服务端拉取最新实时 Tick 数据。"""
+    if not symbols:
+        return {"ticks": {}, "count": 0}
+    sym_list = [s.strip() for s in symbols.split(",") if s.strip()]
+    raw = await asyncio.to_thread(xt.get_tick, sym_list)
+    return {"ticks": raw, "count": len(raw)}
+
+
+@app.get("/api/trading/bars/latest")
+async def get_latest_bars(
+    symbols: str = Query(...),
+    period: str = Query("5m"),
+    count: int = Query(10),
+    adjust: str = Query("none"),
+):
+    """服务端拉取最新 K 线数据。"""
+    from datetime import datetime, timedelta
+
+    if not symbols:
+        return {"bars": {}}
+
+    sym_list = [s.strip() for s in symbols.split(",") if s.strip()]
+    end = datetime.now()
+    if period in ("1m", "5m", "15m", "30m", "60m"):
+        start = end - timedelta(days=5)
+    else:
+        start = end - timedelta(days=90)
+
+    async def _get_bars(sym: str) -> tuple[str, list]:
+        sd = start.strftime("%Y%m%d")
+        ed = end.strftime("%Y%m%d")
+        if period == "1d":
+            bars = await asyncio.to_thread(xt.get_daily, sym, sd, ed, adjust)
+        else:
+            bars = await asyncio.to_thread(xt.get_minute, sym, period, sd, ed, adjust)
+        return sym, bars[-count:] if bars else []
+
+    results = await asyncio.gather(*[_get_bars(sym) for sym in sym_list])
+    return {"bars": dict(results)}
+
+
+# ---------------------------------------------------------------------------
+# Admin endpoints — self-update + remote management
+# ---------------------------------------------------------------------------
+
+_ALLOWED_BRANCHES = {"main", "master", "dev", "release"}
+
+@app.post("/admin/update")
+async def self_update(branch: str = "main"):
+    """Git pull latest code, then restart QMT. Branch must be in allowed list."""
+    if branch not in _ALLOWED_BRANCHES:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": f"Branch '{branch}' not allowed. Use one of: {sorted(_ALLOWED_BRANCHES)}"},
+        )
+    qmt_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        result = subprocess.run(
+            ["git", "pull", "origin", branch],
+            cwd=qmt_dir, capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip())
+        output = result.stdout.strip()
+        asyncio.create_task(_restart_after_delay(3))
+        return {"ok": True, "message": f"Updated: {output}", "restarting": True}
+    except Exception:
+        # Fallback: extract tarball with path traversal protection
+        tarball = os.path.join(os.environ.get("USERPROFILE", qmt_dir), "alphaforge-trading.tar.gz")
+        if os.path.exists(tarball):
+            try:
+                import shutil, tarfile
+                trading_dir = os.path.join(qmt_dir, "trading")
+                trading_old = os.path.join(qmt_dir, "trading_old")
+                if os.path.exists(trading_old):
+                    shutil.rmtree(trading_old, ignore_errors=True)
+                if os.path.exists(trading_dir):
+                    os.rename(trading_dir, trading_old)
+                os.makedirs(trading_dir, exist_ok=True)
+                trading_dir_real = os.path.realpath(trading_dir)
+                with tarfile.open(tarball, "r:gz") as tf:
+                    for member in tf.getmembers():
+                        member_path = os.path.normpath(member.name)
+                        if member_path.startswith("/") or ".." in member_path:
+                            continue
+                        target_path = os.path.realpath(os.path.join(trading_dir, member_path))
+                        if not target_path.startswith(trading_dir_real):
+                            continue  # skip entries that escape target dir
+                        tf.extract(member, trading_dir)
+                os.remove(tarball)
+                asyncio.create_task(_restart_after_delay(3))
+                return {"ok": True, "message": "Deployed from tarball", "restarting": True}
+            except Exception as e2:
+                return {"ok": False, "message": f"Tarball extract failed: {e2}"}
+        return {"ok": False, "message": "Git pull failed and no tarball found"}
+
+
+@app.post("/admin/restart")
+async def restart():
+    """Restart QMT process."""
+    asyncio.create_task(_restart_after_delay(2))
+    return {"ok": True, "message": "Restarting in 2s"}
+
+
+async def _restart_after_delay(seconds: int):
+    """Wait, then exit so watchdog restarts us."""
+    await asyncio.sleep(seconds)
+    logger.info("Exiting QMT server for watchdog restart...")
+    # os._exit bypasses atexit handlers but ensures clean watchdog restart
+    os._exit(0)
+
+
+# ---------------------------------------------------------------------------
+# Health check
+# ---------------------------------------------------------------------------
+
+@app.get("/health")
+async def health():
+    """Full health status for AlphaForge QMT Server and miniQMT terminal."""
+    checks = {
+        "xt_data": {"connected": xt.connected, "label": "XtData 行情 SDK"},
+    }
+    if engine_manager:
+        for slot in engine_manager.slots.values():
+            key = f"xt_trader_{slot.account_id}"
+            checks[key] = {
+                "connected": slot.engine.connected,
+                "account_id": slot.account_id,
+                "account_type": slot.account_type,
+                "label": f"XtTrader {slot.name}",
+            }
+    else:
+        checks["xt_trader"] = {"connected": False, "label": "XtTrader 交易 SDK"}
+
+    checks["miniqmt"] = {"connected": xt.connected, "label": "miniQMT 终端"}
+
+    # System resources
+    sys_info = {
+        "hostname": platform.node(),
+        "os": f"{platform.system()} {platform.release()}",
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    }
+    try:
+        import psutil
+        disk = shutil.disk_usage("/")
+        sys_info["disk_used_pct"] = round(disk.used / disk.total * 100, 1)
+        sys_info["disk_total_gb"] = round(disk.total / 1024**3, 1)
+        mem = psutil.virtual_memory()
+        sys_info["memory"] = {
+            "total_gb": round(mem.total / 1024**3, 1),
+            "used_gb": round(mem.used / 1024**3, 1),
+            "used_pct": mem.percent,
+        }
+        sys_info["cpu"] = {
+            "cpu_count": psutil.cpu_count(),
+            "cpu_pct": psutil.cpu_percent(interval=0),
+        }
+    except ImportError:
+        pass
+
+    health_status = {
+        "component": "qmt_server",
+        "status": "ok",
+        "checks": checks,
+        "system_info": sys_info,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    all_ok = all(c["connected"] for c in health_status["checks"].values())
+    health_status["status"] = "ok" if all_ok else "degraded"
+
+    return health_status
+
+
+# ---------------------------------------------------------------------------
+# Strategy deployment & status endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/strategies")
+async def list_strategies(account_id: str = Query(None)):
+    """List deployed strategies and their status."""
+    if engine_manager:
+        strategies = engine_manager.all_strategies(account_id=account_id)
+    else:
+        strategies = []
+    return {"strategies": strategies}
+
+
+@app.get("/api/strategies/schedules")
+async def list_schedules(account_id: str = Query(None)):
+    """List strategy schedule entries."""
+    if engine_manager:
+        schedules = engine_manager.all_schedules(account_id=account_id)
+    else:
+        schedules = []
+    return {"schedules": schedules}
+
+
+@app.post("/api/strategies/{strategy_id}/trigger")
+async def trigger_strategy(strategy_id: str, account_id: str = Query(None)):
+    """Manually trigger a strategy run.
+
+    account_id: target specific account, None for all.
+    """
+    if engine_manager:
+        results = engine_manager.trigger_strategy(strategy_id, account_id=account_id)
+        if results:
+            return {"ok": True, "results": results}
+        return {"ok": False, "message": f"Strategy {strategy_id} not found" + (f" on account {account_id}" if account_id else "")}
+    return {"ok": False, "message": "Engine manager not initialized"}
+
+
+@app.post("/api/strategies/{strategy_id}/mode")
+async def switch_strategy_mode(strategy_id: str, req: dict):
+    """Switch strategy execution mode (live/paper/both)."""
+    new_mode = req.get("execution_mode", "both")
+    if engine_manager:
+        ok = engine_manager.switch_strategy_mode(strategy_id, new_mode)
+        if ok:
+            return {"ok": True, "execution_mode": new_mode}
+        return {"ok": False, "message": f"Strategy {strategy_id} not found"}
+    return {"ok": False, "message": "Engine manager not initialized"}
+
+
+@app.get("/api/signals")
+async def query_signals(
+    strategy_id: str = "",
+    symbol: str = "",
+    account_id: str = Query(None),
+    limit: int = 100,
+):
+    """Query strategy signals from local store."""
+    if engine_manager:
+        signals = engine_manager.query_signals(
+            strategy_id=strategy_id, symbol=symbol,
+            account_id=account_id, limit=limit,
+        )
+    else:
+        signals = []
+    return {"signals": signals, "count": len(signals)}
+
+
+@app.get("/api/risk/status")
+async def risk_status():
+    """Get risk control status."""
+    from trading.risk_control import RiskControl
+    rc = RiskControl()
+    return rc.get_status()
+
+
+# ---------------------------------------------------------------------------
+# Strategy deployment endpoint
+# ---------------------------------------------------------------------------
+
+class DeployRequest(BaseModel):
+    strategy_id: str
+    name: str = ""
+    strategy_type: str  # "factor", "ml", "rule"
+    model_data: Optional[str] = None  # base64-encoded model file
+    model_path: Optional[str] = None  # or URL/path to existing file
+    config: dict = {}
+    universe: list[str] = []
+    stock_pool_id: str = ""
+    execution_mode: str = "both"
+    account_ids: list[str] = []  # explicit account IDs, overrides execution_mode
+
+    def merge_config(self) -> dict:
+        """Merge top-level and config-level fields for strategy config."""
+        cfg = dict(self.config)
+        if self.universe and "universe" not in cfg:
+            cfg["universe"] = self.universe
+        if self.stock_pool_id and "stock_pool_id" not in cfg:
+            cfg["stock_pool_id"] = self.stock_pool_id
+        if "execution_mode" not in cfg:
+            cfg["execution_mode"] = self.execution_mode
+        return cfg
+
+
+@app.post("/api/strategy/deploy")
+async def deploy_strategy(req: DeployRequest):
+    """Deploy strategy/model to trading terminal.
+
+    execution_mode determines which accounts to deploy to.
+    If account_ids is provided, it overrides execution_mode.
+    """
+    import base64
+    import re
+    from pathlib import Path
+
+    if not engine_manager:
+        raise HTTPException(status_code=503, detail="Engine manager not initialized")
+
+    # Validate strategy_id against path traversal
+    if not re.match(r"^[a-zA-Z0-9_-]+$", req.strategy_id):
+        raise HTTPException(status_code=400, detail="Invalid strategy_id — only alphanumeric, underscore, hyphen allowed")
+
+    deploy_base = Path(__file__).resolve().parent.parent / "data" / "deployed"
+    deploy_base_resolved = deploy_base.resolve()
+
+    # Determine target accounts
+    account_ids = req.account_ids if req.account_ids else None
+    if account_ids:
+        slots = engine_manager.get_slots_for_ids(account_ids)
+    else:
+        slots = engine_manager.get_slots_for_mode(req.execution_mode)
+
+    # If model data provided, write to each target account's deploy directory
+    model_path = req.model_path or req.config.get("model_path", "")
+    if req.model_data:
+        for slot in slots:
+            target_dir = deploy_base / slot.account_id / req.strategy_id
+            target_dir.mkdir(parents=True, exist_ok=True)
+            # Verify resolved path stays within deploy_base
+            resolved_dir = target_dir.resolve()
+            if not str(resolved_dir).startswith(str(deploy_base_resolved)):
+                raise HTTPException(status_code=400, detail="Invalid deployment path")
+            model_filename = f"{req.strategy_id}.pt"
+            mp = str(resolved_dir / model_filename)
+            model_bytes = base64.b64decode(req.model_data)
+            with open(mp, "wb") as f:
+                f.write(model_bytes)
+            if not model_path:
+                model_path = mp
+            logger.info(f"Deployed model file: {mp} ({len(model_bytes)} bytes)")
+
+    config = req.merge_config()
+    if model_path:
+        config["model_path"] = model_path
+    config["enabled"] = True
+
+    name = req.name or req.strategy_id
+    try:
+        success = engine_manager.deploy_strategy(
+            strategy_id=req.strategy_id,
+            name=name,
+            strategy_type=req.strategy_type,
+            config=config,
+            account_ids=account_ids,
+            execution_mode=req.execution_mode,
+        )
+        if not success:
+            raise HTTPException(status_code=500, detail="Failed to deploy strategy — no matching engine")
+        return {"ok": True, "message": f"Deployed {name}", "strategy_id": req.strategy_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
