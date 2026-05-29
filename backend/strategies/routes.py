@@ -14,8 +14,6 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/strategy-factory", tags=["strategy-factory"])
 
-_tasks: dict[str, dict] = {}
-
 # ── Models ──────────────────────────────────────────────────────────
 
 class IterationTaskCreate(BaseModel):
@@ -28,129 +26,57 @@ class IterationTaskCreate(BaseModel):
 
 
 # ── Iteration Tasks ─────────────────────────────────────────────────
+# Delegated to service layer (see backend/strategies/service.py)
+
+from backend.strategies.service import (
+    create_iteration_task as _create_task,
+    list_iteration_tasks as _list_tasks,
+    get_iteration_task as _get_task,
+    cancel_iteration_task as _cancel_task,
+    get_iteration_history as _get_history,
+)
+
 
 @router.get("/iteration-tasks")
 def list_iteration_tasks(strategy_id: Optional[str] = None):
-    """List iteration tasks, optionally filtered by strategy_id."""
-    tasks = list(_tasks.values())
-    if strategy_id:
-        tasks = [t for t in tasks if t["strategy_id"] == strategy_id]
-    tasks.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    tasks = _list_tasks(strategy_id)
     return {"tasks": tasks, "total": len(tasks)}
 
 
 @router.get("/iteration-tasks/{task_id}")
 def get_iteration_task(task_id: str):
-    if task_id not in _tasks:
+    task = _get_task(task_id)
+    if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    return _tasks[task_id]
+    return task
 
 
 @router.get("/iteration-tasks/{task_id}/variants")
 def get_task_variants(task_id: str):
-    """Get variants for an iteration task."""
-    if task_id not in _tasks:
+    task = _get_task(task_id)
+    if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    return {"variants": _tasks[task_id].get("variants", [])}
+    return {"variants": task.get("variants", [])}
 
 
 @router.post("/iteration-tasks")
 def create_iteration_task(req: IterationTaskCreate):
-    """Start a new strategy iteration task."""
-    task_id = f"IT-{uuid.uuid4().hex[:6]}"
-    task = {
-        "id": task_id,
-        "strategy_id": req.strategy_id,
-        "env": req.env,
-        "agent": req.agent,
-        "episodes": req.episodes,
-        "status": "running",
-        "progress": 0,
-        "current_episode": 0,
-        "created_at": datetime.now().isoformat(),
-        "variants": [],
-    }
-    _tasks[task_id] = task
-
-    import threading
-    def _run_iteration():
-        try:
-            from backend.strategies.framework.trainer import DualRLTrainer
-            from backend.core.db import query
-            import pandas as pd
-
-            trainer = DualRLTrainer(config=req.params if hasattr(req, "params") else {})
-
-            # Load data for training
-            factor_rows = query("SELECT instrument, date, factor_name, factor_value FROM factor_values LIMIT 5000")
-            factor_df = pd.DataFrame(factor_rows) if factor_rows else pd.DataFrame()
-
-            bar_rows = query("SELECT symbol, date, close, volume FROM daily_bars LIMIT 5000")
-            bar_df = pd.DataFrame(bar_rows) if bar_rows else pd.DataFrame()
-
-            variants = []
-            for ep in range(req.episodes):
-                task["current_episode"] = ep
-                task["progress"] = int(ep / req.episodes * 100)
-
-                # Train and collect metrics
-                try:
-                    if not factor_df.empty:
-                        history = trainer.train_selection(
-                            factor_data=factor_df,
-                            price_data={},
-                            universe=factor_df.get("instrument", []).unique().tolist()[:10],
-                            n_episodes=1,
-                        )
-                        sharpe = history.get("sharpe", [0])[-1] if history.get("sharpe") else 0
-                        ret = history.get("episode_return", [0])[-1] if history.get("episode_return") else 0
-                    else:
-                        sharpe, ret = 0, 0
-                except Exception:
-                    sharpe, ret = 0, 0
-
-                if ep % max(1, req.episodes // 5) == 0:
-                    var_id = f"V-{uuid.uuid4().hex[:4]}"
-                    variant = {
-                        "id": var_id,
-                        "reward": round(ret, 4),
-                        "sharpe": round(sharpe, 4),
-                        "return_pct": round(ret, 4),
-                        "max_drawdown": round(max(0, -ret * 0.5), 4),
-                        "win_rate": round(max(0, 0.4 + sharpe * 0.1), 4),
-                        "is_best": False,
-                    }
-                    variants.append(variant)
-
-            if variants:
-                best = max(variants, key=lambda v: v["sharpe"])
-                best["is_best"] = True
-            task["variants"] = variants
-            task["status"] = "completed"
-            task["progress"] = 100
-        except Exception as e:
-            task["status"] = "failed"
-            task["error"] = str(e)
-            logger.exception(f"Iteration task {task_id} failed")
-
-    threading.Thread(target=_run_iteration, daemon=True).start()
-    return {"status": "started", "task_id": task_id}
+    task = _create_task(req.strategy_id, req.env, req.agent, req.episodes, req.params)
+    return {"status": "started", "task_id": task["id"]}
 
 
 @router.post("/iteration-tasks/{task_id}/cancel")
 def cancel_iteration_task(task_id: str):
-    if task_id not in _tasks:
+    if not _cancel_task(task_id):
         raise HTTPException(status_code=404, detail="Task not found")
-    _tasks[task_id]["cancelled"] = True
     return {"status": "cancelling"}
 
 
 @router.post("/iteration-tasks/{task_id}/apply-best")
 def apply_best_variant(task_id: str):
-    """Apply the best variant of an iteration task as the new strategy."""
-    if task_id not in _tasks:
+    task = _get_task(task_id)
+    if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    task = _tasks[task_id]
     if not task.get("variants"):
         raise HTTPException(status_code=400, detail="No variants available")
     best = max(task["variants"], key=lambda v: v["sharpe"])
@@ -159,8 +85,7 @@ def apply_best_variant(task_id: str):
 
 @router.get("/iteration-history")
 def get_iteration_history():
-    """Get completed iteration history."""
-    return {"history": [t for t in _tasks.values() if t["status"] == "completed"]}
+    return {"history": _get_history()}
 
 
 # ── Strategy Registry ───────────────────────────────────────────────
