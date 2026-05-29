@@ -10,6 +10,12 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.factors.services import (
+    _FACTOR_META, _FACTOR_FORMULAS,
+    _resolve_factor_formula, _infer_category, _describe_factor,
+    _safe_float, _sanitize, _compute_factor_quality_score,
+)
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/factor", tags=["factor"])
 
@@ -264,15 +270,14 @@ def compute_factor_metrics_pool(stock_pool: str = ""):
                     (factor_id, fname, category, desc, 'pipeline'),
                 )
                 execute(
-                    "INSERT INTO factor_metrics (factor_id, factor_name, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
+                    "INSERT INTO factor_metrics (factor_name, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
                     "t_stat, symbol_count, date_count, computed_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
                     "ON CONFLICT (factor_name) DO UPDATE SET "
-                    "factor_id=EXCLUDED.factor_id, "
                     "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
                     "ic_positive_ratio=EXCLUDED.ic_positive_ratio, t_stat=EXCLUDED.t_stat, "
                     "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, computed_at=NOW()",
-                    (factor_id, fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates),
+                    (fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates),
                 )
 
                 # Also write IC timeseries and basic stats to analysis cache
@@ -410,15 +415,14 @@ def compute_factor_metrics():
                     (factor_id, fname, category, desc, 'pipeline'),
                 )
                 execute(
-                    "INSERT INTO factor_metrics (factor_id, factor_name, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
+                    "INSERT INTO factor_metrics (factor_name, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
                     "t_stat, symbol_count, date_count, computed_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
                     "ON CONFLICT (factor_name) DO UPDATE SET "
-                    "factor_id=EXCLUDED.factor_id, "
                     "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
                     "ic_positive_ratio=EXCLUDED.ic_positive_ratio, t_stat=EXCLUDED.t_stat, "
                     "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, computed_at=NOW()",
-                    (factor_id, fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates),
+                    (fname, ic_mean, ic_std, ic_ir, ic_positive, t_stat, symbols, dates),
                 )
 
                 # Also write IC timeseries and basic stats to analysis cache
@@ -475,7 +479,7 @@ def list_factor_pools():
         return {"pools": []}
 
     # Build factor_id mapping
-    id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
+    id_rows = query("SELECT factor_name FROM factor_metrics")
     id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
 
     pools = []
@@ -1047,7 +1051,7 @@ def list_library_factors(lib_id: str):
         }
 
     # Get factor_id mapping
-    id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
+    id_rows = query("SELECT factor_name FROM factor_metrics")
     id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
 
     results = []
@@ -1077,149 +1081,6 @@ def list_library_factors(lib_id: str):
         "factors": results,
         "total": len(results),
     }
-
-
-# ── Factor Library (global metrics) ──────────────────────────────────
-_FACTOR_META: dict[str, tuple[str, str]] = {
-    # Momentum / Reversal
-    "roc_": ("Momentum", "Rate of Change momentum"),
-    "reversal_": ("Reversal", "Short-term reversal"),
-    # Volatility
-    "volatility_": ("Volatility", "Realized volatility"),
-    "atr_": ("Volatility", "Average True Range"),
-    # Volume
-    "vol_ma_ratio_": ("Volume", "Volume MA ratio"),
-    "vol_trend_": ("Volume", "Volume trend"),
-    "obv_slope_": ("Volume", "OBV slope"),
-    "vol_ret_corr_": ("Volume", "Volume-return correlation"),
-    "avg_price_ratio": ("Volume", "Average price ratio"),
-    "vwap_deviation": ("Volume", "VWAP deviation"),
-    # Moving Average
-    "ma_": ("Trend", "Moving average ratio/slope"),
-    "ma_bullish": ("Trend", "MA bullish alignment"),
-    "ma_bearish": ("Trend", "MA bearish alignment"),
-    # MACD
-    "macd_": ("MACD", "MACD components"),
-    # RSI
-    "rsi_": ("RSI", "Relative Strength Index"),
-    # Bollinger
-    "bb_": ("Bollinger", "Bollinger Band metrics"),
-    # KDJ
-    "kdj_": ("KDJ", "KDJ indicator"),
-    # Shadow
-    "upper_shadow": ("Price Pattern", "Upper shadow ratio"),
-    "lower_shadow": ("Price Pattern", "Lower shadow ratio"),
-}
-
-
-# Detailed factor formulas for the Analysis page
-_FACTOR_FORMULAS: dict[str, str] = {
-    # Momentum
-    "roc_{w}": "ROC({w}) = (Close_t - Close_t-{w}) / Close_t-{w}",
-    # Reversal
-    "reversal_{w}": "Reversal({w}) = -(Close_t - Close_t-{w}) / Close_t-{w}",
-    "upper_shadow": "UpperShadow / |Close - Open|, where UpperShadow = High - max(Open, Close)",
-    "lower_shadow": "LowerShadow / |Close - Open|, where LowerShadow = min(Open, Close) - Low",
-    # Volatility
-    "volatility_{w}": "Std(Returns, {w}), where Returns = Close_t / Close_t-1 - 1",
-    "atr_{w}": "Mean(TrueRange, {w}) / Close, TrueRange = max(H-L, |H-C_prev|, |L-C_prev|)",
-    # Volume
-    "vol_ma_ratio_{w}": "Volume / MA(Volume, {w})",
-    "vol_trend_20": "MA(Volume, 20) / MA(Volume, 60)",
-    "obv_slope_20": "(OBV_t - OBV_t-20) / Std(OBV, 20), OBV = Σ(Volume × sign(Close_t - Close_t-1))",
-    "vol_ret_corr_{w}": "Corr(Returns, VolumeChange, {w})",
-    "avg_price_ratio": "(Amount / Volume) / Close, average price proxy vs actual close",
-    "vwap_deviation": "(Close - VWAP) / VWAP, where VWAP = Amount / Volume",
-    # MA
-    "ma_{w}_ratio": "Close / MA(Close, {w}) - 1",
-    "ma_slope_{w}": "(MA(Close, {w})_t - MA(Close, {w})_t-5) / MA(Close, {w})_t-5",
-    "ma_bullish": "1 if MA5 > MA10 > MA20, else 0",
-    "ma_bearish": "1 if MA5 < MA10 < MA20, else 0",
-    # MACD
-    "macd_dif": "(EMA(Close, 12) - EMA(Close, 26)) / Close",
-    "macd_dea": "EMA(DIF, 9) / Close",
-    "macd_hist": "2 × (DIF - DEA) / Close",
-    "macd_cross": "sign(MACD_hist_t - MACD_hist_t-1)",
-    # RSI
-    "rsi_{w}": "100 - 100/(1 + RS), RS = AvgGain({w}) / AvgLoss({w}), normalized to [0,1]",
-    # Bollinger
-    "bb_pct_b": "(Close - LowerBand) / (UpperBand - LowerBand), position within bands",
-    "bb_width": "(UpperBand - LowerBand) / MA(Close, 20), band width as % of mean",
-    "bb_squeeze": "1 if BandWidth / MA(BandWidth, 20) < 0.8, else 0",
-    # KDJ
-    "kdj_k": "EMA(RSV, 3), RSV = (Close - LowestLow(9)) / (HighestHigh(9) - LowestLow(9))",
-    "kdj_d": "EMA(K, 3)",
-    "kdj_j": "clamp(3K - 2D, 0, 100) / 100",
-}
-
-
-def _resolve_factor_formula(name: str) -> str:
-    """Resolve a factor name to its formula string."""
-    # Exact match
-    if name in _FACTOR_FORMULAS:
-        return _FACTOR_FORMULAS[name]
-    # Pattern match with parameter extraction
-    for pattern, formula in _FACTOR_FORMULAS.items():
-        if "{w}" in pattern:
-            prefix = pattern.split("{w}")[0]
-            suffix = pattern.split("{w}")[1]
-            if name.startswith(prefix) and name.endswith(suffix):
-                param = name[len(prefix):-len(suffix)] if suffix else name[len(prefix):]
-                return formula.format(w=param)
-        elif name.startswith(pattern.replace("{w}", "")):
-            pass
-    return ""
-
-
-def _infer_category(name: str) -> str:
-    for prefix, (cat, _) in _FACTOR_META.items():
-        if name.startswith(prefix):
-            return cat
-    return "Other"
-
-
-def _describe_factor(name: str) -> str:
-    for prefix, (_, desc) in _FACTOR_META.items():
-        if name.startswith(prefix):
-            return desc
-    return ""
-
-
-def _safe_float(v):
-    """Replace NaN/Inf with 0.0 for JSON serialization."""
-    if v is None:
-        return 0.0
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return 0.0
-    if not np.isfinite(f):
-        return 0.0
-    return f
-
-
-def _sanitize(obj):
-    """Recursively sanitize NaN/Inf floats in a dict/list for JSON."""
-    if isinstance(obj, dict):
-        return {k: _sanitize(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_sanitize(v) for v in obj]
-    if isinstance(obj, float):
-        return _safe_float(obj)
-    if isinstance(obj, (np.floating, np.integer)):
-        fv = float(obj)
-        return fv if np.isfinite(fv) else 0.0
-    return obj
-
-
-def _compute_factor_quality_score(ic_abs: float, ir: float, mono: float, t_stat: float, ic_pos: float) -> float:
-    """Compute composite factor quality score (0-100)."""
-    ic_score = min(ic_abs / 0.05, 1.0) * 30
-    ir_score = min(abs(ir) / 0.5, 1.0) * 25
-    mono_score = mono * 20
-    t_score = min(abs(t_stat) / 5.0, 1.0) * 15
-    pos_score = ic_pos * 10
-    return round(ic_score + ir_score + mono_score + t_score + pos_score, 1)
 
 
 # ── Analysis cache helpers ──
@@ -1263,7 +1124,7 @@ def _load_analysis_cache(factor_name: str, stock_pool: str, periods: str = "1M,3
     peer_corr = _load_cached_peer_correlation(factor_name, stock_pool) or []
 
     # Get factor info
-    fid_rows = query("SELECT factor_id FROM factor_metrics WHERE factor_name = %s", (factor_name,))
+    fid_rows = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
     fid = (fid_rows[0]["factor_id"] or f"FAC-{factor_name}") if fid_rows else f"FAC-{factor_name}"
 
     ls_annualized = float(econ_stats.get("ls_annualized", 0))
@@ -1900,7 +1761,7 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
     try:
         if actual_instruments:
             all_factor_rows = query(
-                "SELECT factor_name FROM factor_metrics WHERE factor_name != %s ORDER BY date_count DESC LIMIT 20",
+                "SELECT factor_name FROM factor_registry WHERE factor_name != %s LIMIT 20",
                 (factor_name,),
             )
             peer_names = [r["factor_name"] for r in (all_factor_rows or [])] if all_factor_rows else []
@@ -1971,7 +1832,7 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
         logger.exception("signal stability failed")
 
     # Get factor_id
-    fid_rows = query("SELECT factor_id FROM factor_metrics WHERE factor_name = %s", (factor_name,))
+    fid_rows = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
     fid = (fid_rows[0]["factor_id"] or f"FAC-{factor_name}") if fid_rows else f"FAC-{factor_name}"
 
     result = {
@@ -2932,7 +2793,7 @@ def compare_factors(stock_pool: str = ""):
     cache_rows = query(cache_sql, (stock_pool,))
     if cache_rows:
         all_metrics = []
-        id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
+        id_rows = query("SELECT factor_name FROM factor_metrics")
         id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
         for r in cache_rows:
             ic = json.loads(r["ic_stats"]) if isinstance(r["ic_stats"], str) else r["ic_stats"] or {}
@@ -2994,7 +2855,7 @@ def compare_factors(stock_pool: str = ""):
 
     evaluator = FactorEvaluator()
     all_metrics = []
-    id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
+    id_rows = query("SELECT factor_name FROM factor_metrics")
     id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
 
     for fn in factor_rows[:20]:
@@ -3246,10 +3107,10 @@ def get_factor_detail(factor_name: str):
     """Get factor metadata + per-Library IC results. Must be last route — catch-all."""
     from backend.core.db import query
 
-    # 1. Try factor_metrics (has IC results)
+    # 1. Try factor_registry (metadata)
     rows = query(
-        "SELECT factor_name, factor_id, category, description, status, source, created_at, computed_at "
-        "FROM factor_metrics WHERE factor_name = %s",
+        "SELECT factor_id, factor_name, category, description, status, source, created_at "
+        "FROM factor_registry WHERE factor_name = %s",
         (factor_name,),
     )
     if rows:
@@ -3263,30 +3124,10 @@ def get_factor_detail(factor_name: str):
             "status": r.get("status", "active"),
             "source": r.get("source", "manual"),
             "created_at": str(r["created_at"]) if r.get("created_at") else None,
-            "computed_at": str(r["computed_at"]) if r.get("computed_at") else None,
+            "computed_at": None,
         }
     else:
-        # 2. Fallback to factor_registry (metadata only, no IC results yet)
-        reg_rows = query(
-            "SELECT factor_id, category, description, status, source, created_at "
-            "FROM factor_registry WHERE factor_name = %s",
-            (factor_name,),
-        )
-        if reg_rows:
-            r = reg_rows[0]
-            detail = {
-                "id": r.get("factor_id") or f"FAC-{factor_name}",
-                "factor": factor_name,
-                "category": r.get("category") or _infer_category(factor_name),
-                "description": r.get("description") or _describe_factor(factor_name),
-                "formula": _resolve_factor_formula(factor_name),
-                "status": r.get("status", "active"),
-                "source": r.get("source", "pipeline"),
-                "created_at": str(r["created_at"]) if r.get("created_at") else None,
-                "computed_at": None,
-            }
-        else:
-            raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
+        raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
 
     lib_rows = query(
         "SELECT fl.id, fl.name, fl.stock_pool, fl.factor_pool, "
@@ -3300,7 +3141,7 @@ def get_factor_detail(factor_name: str):
         (factor_name,),
     )
     # Get factor_id mapping for this factor in each library
-    all_id_rows = query("SELECT factor_name, factor_id FROM factor_metrics")
+    all_id_rows = query("SELECT factor_name FROM factor_metrics")
     id_map = {r["factor_name"]: r["factor_id"] for r in all_id_rows if r.get("factor_id")}
 
     libraries = []

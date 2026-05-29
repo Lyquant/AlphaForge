@@ -1,0 +1,192 @@
+"""Task service layer — business logic, no SQL."""
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import UTC, datetime
+
+from backend.tasks.models import TaskCreate, TaskResponse, TaskStats
+from backend.tasks.repository import get_task_row, list_task_rows, insert_task_row, update_task_row
+
+logger = logging.getLogger(__name__)
+
+_TYPE_TO_ENV: dict[str, str] = {
+    "training": "rl",
+    "backtest": "qlib",
+    "hpo": "optuna",
+    "factor_mining": "factor",
+    "factor_testing": "factor",
+}
+
+
+def _row_to_task(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "type": row["type"],
+        "env": row.get("env"),
+        "status": row["status"],
+        "progress": row["progress"],
+        "created_at": row["created_at"].isoformat() if hasattr(row.get("created_at"), "isoformat") else str(row["created_at"]),
+        "started_at": row["started_at"].isoformat() if row.get("started_at") and hasattr(row["started_at"], "isoformat") else (str(row["started_at"]) if row.get("started_at") else None),
+        "completed_at": row["completed_at"].isoformat() if row.get("completed_at") and hasattr(row["completed_at"], "isoformat") else (str(row["completed_at"]) if row.get("completed_at") else None),
+        "duration_seconds": row["duration_seconds"],
+        "priority": row["priority"],
+        "params": json.loads(row["params_json"]) if isinstance(row.get("params_json"), str) else (row.get("params_json") or {}),
+        "metrics": json.loads(row["metrics_json"]) if isinstance(row.get("metrics_json"), str) else (row.get("metrics_json")),
+        "error": row.get("error"),
+        "results": None,
+    }
+
+
+def _infer_env(task_type: str, params: dict) -> str:
+    env = _TYPE_TO_ENV.get(task_type, "rl")
+    if task_type == "training" and params.get("model") in ("qlib",):
+        env = "qlib"
+    return env
+
+
+def get_task(task_id: str) -> dict | None:
+    row = get_task_row(task_id)
+    return _row_to_task(row) if row else None
+
+
+def list_tasks(type_filter: str | None, status_filter: str | None) -> list[dict]:
+    rows = list_task_rows(type_filter, status_filter)
+    return [_row_to_task(r) for r in rows]
+
+
+def create_task(body: TaskCreate) -> TaskResponse:
+    from backend.core.db import query
+    task_id = f"{body.type[:2].upper()}-{uuid.uuid4().hex[:6].upper()}"
+    now = datetime.now(UTC)
+    env_name = body.env or _infer_env(body.type, body.params)
+    task = {
+        "id": task_id,
+        "name": body.name,
+        "type": body.type,
+        "env": env_name,
+        "status": "queued",
+        "progress": 0,
+        "created_at": now.isoformat(),
+        "started_at": None,
+        "completed_at": None,
+        "duration_seconds": None,
+        "priority": body.priority,
+        "params": body.params,
+        "metrics": None,
+        "error": None,
+        "results": None,
+    }
+    insert_task_row(task)
+
+    nodes = query("SELECT id FROM training_nodes WHERE status IN ('online', 'busy') ORDER BY last_heartbeat DESC LIMIT 1")
+    if not nodes:
+        logger.warning("No training worker online — task %s will wait in queue", task_id)
+    logger.info("Task %s queued (env=%s, type=%s, priority=%d)",
+                task_id, env_name, body.type, body.priority)
+
+    return TaskResponse(**task)
+
+
+def cancel_task(task_id: str) -> dict | None:
+    task = get_task(task_id)
+    if not task:
+        return None
+    if task["status"] not in ("running", "queued"):
+        return {"status": "error", "task_id": task_id, "message": f"Cannot cancel task in '{task['status']}' state"}
+    task["status"] = "cancelled"
+    task["completed_at"] = datetime.now(UTC).isoformat()
+    update_task_row(task)
+    logger.info("Task %s cancelled", task_id)
+    return {"status": "ok", "task_id": task_id, "message": "Task cancelled"}
+
+
+def retry_task(task_id: str) -> TaskResponse | None:
+    original = get_task(task_id)
+    if not original:
+        return None
+    if original["status"] != "failed":
+        raise ValueError(f"Can only retry failed tasks (current status: '{original['status']}')")
+
+    new_id = f"{task_id}-retry"
+    counter = 1
+    while get_task(new_id):
+        counter += 1
+        new_id = f"{task_id}-retry-{counter}"
+
+    now = datetime.now(UTC)
+    new_task = {
+        "id": new_id,
+        "name": f"{original['name']} (retry)",
+        "type": original["type"],
+        "env": original.get("env"),
+        "status": "queued",
+        "progress": 0,
+        "created_at": now.isoformat(),
+        "started_at": None,
+        "completed_at": None,
+        "duration_seconds": None,
+        "priority": original.get("priority", 0),
+        "params": original.get("params", {}),
+        "metrics": None,
+        "error": None,
+        "results": None,
+    }
+    insert_task_row(new_task)
+    logger.info("Retried task %s as %s", task_id, new_id)
+    return TaskResponse(**new_task)
+
+
+def task_stats() -> TaskStats:
+    from backend.core.db import query
+    rows = query("SELECT * FROM tasks")
+    all_tasks = [_row_to_task(r) for r in rows]
+    return _compute_stats(all_tasks)
+
+
+def _compute_stats(all_tasks: list[dict]) -> TaskStats:
+    from backend.tasks.models import TaskStatsByType
+    now = datetime.now(UTC)
+
+    types: dict[str, dict[str, int]] = {}
+    for t in all_tasks:
+        tt = t["type"]
+        if tt not in types:
+            types[tt] = {"total": 0, "running": 0, "completed": 0, "failed": 0}
+        types[tt]["total"] += 1
+        s = t["status"]
+        if s == "running":
+            types[tt]["running"] += 1
+        elif s == "completed":
+            types[tt]["completed"] += 1
+        elif s == "failed":
+            types[tt]["failed"] += 1
+
+    by_type = [TaskStatsByType(type=k, **v) for k, v in sorted(types.items())]
+
+    status_counts: dict[str, int] = {}
+    for t in all_tasks:
+        status_counts[t["status"]] = status_counts.get(t["status"], 0) + 1
+
+    recent = sum(
+        1 for t in all_tasks
+        if t["status"] == "completed"
+        and t["completed_at"]
+        and (now - datetime.fromisoformat(t["completed_at"])).total_seconds() < 86400
+    )
+
+    duration_sums: dict[str, list[float]] = {}
+    for t in all_tasks:
+        if t["duration_seconds"] is not None:
+            duration_sums.setdefault(t["type"], []).append(t["duration_seconds"])
+    avg_duration = {k: round(sum(v) / len(v)) for k, v in duration_sums.items()}
+
+    return TaskStats(
+        total_tasks=len(all_tasks),
+        by_type=by_type,
+        by_status=status_counts,
+        recent_completed=recent,
+        avg_duration_by_type=avg_duration,
+    )
