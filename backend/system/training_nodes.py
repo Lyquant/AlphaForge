@@ -256,24 +256,58 @@ async def poll_task(node_id: str):
     }
 
 
-def _claim_task_atomically(node_id: str) -> dict | None:
-    """Atomically claim the next queued task for a node.
+_TYPE_TO_ENV: dict[str, str] = {
+    "training": "rl",
+    "backtest": "qlib",
+    "hpo": "optuna",
+    "factor_mining": "factor",
+    "factor_testing": "factor",
+    "factor_compute": "factor",
+}
 
-    Uses SELECT FOR UPDATE SKIP LOCKED so concurrent poll calls
-    on different connections never claim the same task.
+
+def _node_envs(node_id: str) -> list[str]:
+    """Get the list of env names supported by a training node."""
+    row = execute_one("SELECT envs FROM training_nodes WHERE id = %s", (node_id,))
+    if not row:
+        return []
+    envs = row["envs"]
+    if isinstance(envs, str):
+        envs = json.loads(envs)
+    return envs or []
+
+
+def _node_compatible_task_types(node_id: str) -> list[str]:
+    """Return task types compatible with this node's available envs."""
+    node_envs = set(_node_envs(node_id))
+    return [t for t, e in _TYPE_TO_ENV.items() if e in node_envs]
+
+
+def _claim_task_atomically(node_id: str) -> dict | None:
+    """Atomically claim the next queued task matching this node's env capabilities.
+
+    Only claims tasks whose type maps to an env supported by this node.
+    Uses SELECT FOR UPDATE SKIP LOCKED for race-free concurrent polling.
     """
+    compatible_types = _node_compatible_task_types(node_id)
+    if not compatible_types:
+        logger.debug("Node %s has no compatible task types (envs=%s)", node_id, _node_envs(node_id))
+        return None
+
     with _connection() as conn:
         if conn is None:
             return None
         try:
             cur = conn.cursor()
-            # Lock the next available task so no other worker can grab it
+            placeholders = ",".join(["%s"] * len(compatible_types))
             cur.execute(
-                """SELECT * FROM tasks
+                f"""SELECT * FROM tasks
                    WHERE status IN ('queued', 'assigned')
+                     AND type IN ({placeholders})
                    ORDER BY priority DESC, created_at ASC
                    LIMIT 1
                    FOR UPDATE SKIP LOCKED""",
+                tuple(compatible_types),
             )
             if cur.description is None:
                 cur.close()

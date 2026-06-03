@@ -303,7 +303,8 @@ class LocalExecutor:
             except Exception as e:
                 logger.info("Environment '%s' skipped: %s", name, e)
 
-    def execute(self, task_id: str, env_name: str, params: dict, timeout: int = 1800) -> dict:
+    def execute(self, task_id: str, env_name: str, params: dict, timeout: int = 1800,
+                progress_callback=None) -> dict:
         """Execute task in a thread with timeout. Raises TimeoutError if exceeded."""
         if env_name not in self._envs:
             raise RuntimeError(f"Unknown training environment: {env_name}")
@@ -328,7 +329,7 @@ class LocalExecutor:
             try:
                 start = time.time()
                 data_path = params.pop("data_path", None)
-                metrics, artifacts = env.run(params, data_path=data_path)
+                metrics, artifacts = env.run(params, data_path=data_path, progress_callback=progress_callback)
                 duration = time.time() - start
                 result_holder.append({"metrics": metrics, "artifacts": artifacts, "duration_seconds": duration})
             except Exception as e:
@@ -387,7 +388,9 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
 
     try:
         start_time = time.time()
-        result = executor.execute(task_id, env_name, params, timeout=TASK_TIMEOUT)
+        progress_cb = lambda pct: client.report_progress(task_id, pct)
+        result = executor.execute(task_id, env_name, params, timeout=TASK_TIMEOUT,
+                                  progress_callback=progress_cb)
         duration = result["duration_seconds"]
         metrics = result.get("metrics", {})
         artifacts = result.get("artifacts", [])

@@ -68,7 +68,7 @@ export interface Signal {
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
 
-export type TaskType = 'training' | 'backtest' | 'hpo' | 'factor_mining' | 'factor_testing' | 'data_update'
+export type TaskType = 'training' | 'backtest' | 'hpo' | 'factor_mining' | 'factor_testing' | 'factor_compute'
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type TaskPriority = 'high' | 'medium' | 'low'
 
@@ -145,38 +145,48 @@ export interface FactorMiningJob {
 
 // ── Data ───────────────────────────────────────────────────────────────────
 
-export interface SyncJob {
+export interface SyncStatus {
+  frequency: string
+  status: 'idle' | 'running' | 'completed' | 'failed'
+  progress: number
+  message: string
+  last_sync: string | null
+}
+
+export interface Pool {
   id: string
   name: string
-  source_id: string
-  target_table: string
+  description: string
+  pool_type: string
+  symbol_count: number
+  symbols: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface DataSettings {
+  frequencies: Record<string, {
+    auto_sync: boolean
+    interval: number
+    sync_start: string
+    sync_end: string
+    days: number[]
+    retention_days: number
+  }>
+}
+
+export interface SyncHistoryEntry {
+  id: number
   frequency: string
   status: string
-  progress: number
-  last_run: string | null
-  next_run: string | null
-  error: string | null
-}
-
-export interface DataSource {
-  name: string
-  source_type: string
-  url: string
-  enabled: boolean
-  last_sync: string | null
-  created_at: string
-}
-
-export interface DataQualityIssue {
-  id: number
-  symbol: string
-  issue_type: string
-  category: string
-  severity: string
-  description: string
-  status: string
-  detected_at: string
-  resolved_at: string | null
+  started_at: string
+  finished_at: string
+  duration_sec: number
+  symbols_stored: number
+  symbols_skipped: number
+  symbols_failed: number
+  log: string
+  error: string
 }
 
 // ── System ─────────────────────────────────────────────────────────────────

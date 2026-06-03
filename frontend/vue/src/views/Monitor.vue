@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { runningTasksApi, queuedTasksApi, systemApi } from '@/services/system'
+import api from '../services/client'
+import { usePolling, useStatusColor } from '../composables'
 import type { Task } from '../types'
 
 const router = useRouter()
@@ -121,12 +123,12 @@ async function loadMonitor() {
 }
 
 function typeBadge(type: string) {
-  const map: Record<string, string> = { training: 'purple', backtest: 'cyan', hpo: 'orange', factor_mining: 'green', factor_testing: 'blue', data_update: 'amber' }
+  const map: Record<string, string> = { training: 'purple', backtest: 'cyan', hpo: 'orange', factor_mining: 'green', factor_testing: 'blue', factor_compute: 'blue' }
   return map[type] || 'blue'
 }
 
 function typeLabel(type: string) {
-  const map: Record<string, string> = { training: 'Training', backtest: 'Backtest', hpo: 'HPO', factor_mining: 'Factor Mining', factor_testing: 'Factor Test', data_update: 'Data Update' }
+  const map: Record<string, string> = { training: 'Training', backtest: 'Backtest', hpo: 'HPO', factor_mining: 'Factor Mining', factor_testing: 'Factor Test', factor_compute: 'Factor Compute' }
   return map[type] || type
 }
 
@@ -145,7 +147,20 @@ function getGPUTempColor(temp: number) {
   return 'temp-normal'
 }
 
-onMounted(loadMonitor)
+// Compute health — task queue + worker env availability
+const computeHealth = ref<any>(null)
+async function loadComputeHealth() {
+  try {
+    const resp: any = await api.get('/tasks/health')
+    computeHealth.value = resp
+  } catch { computeHealth.value = null }
+}
+
+const { statusColor } = useStatusColor()
+const { start: startHealthPoll, stop: stopHealthPoll } = usePolling(loadComputeHealth, 15000)
+
+onMounted(() => { loadMonitor(); loadComputeHealth(); startHealthPoll() })
+onUnmounted(stopHealthPoll)
 </script>
 
 <template>
@@ -286,6 +301,28 @@ onMounted(loadMonitor)
                 <span v-for="tid in gpu.tasks" :key="tid" class="task-tag" @click.stop="viewTask(tid)">{{ tid }}</span>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Compute Health -->
+        <div v-if="computeHealth" class="section-card" style="margin-top: 16px;">
+          <div class="section-header"><h3>Compute Health</h3><span class="section-count">{{ computeHealth.online_nodes }}/{{ computeHealth.node_count }} online</span></div>
+          <div v-for="(info, env) in computeHealth.env_coverage" :key="env" class="env-row">
+            <div class="env-header">
+              <span class="env-name">{{ env }}</span>
+              <span class="status-dot-sm" :class="info.can_execute ? 'on' : 'off'"></span>
+              <span class="env-types">{{ info.compatible_types.join(', ') }}</span>
+            </div>
+            <div class="env-stats">
+              <span>Workers: {{ info.online_workers }}</span>
+              <span v-if="info.queue_backlog > 0" class="backlog-warn">Queue: {{ info.queue_backlog }}</span>
+            </div>
+          </div>
+          <!-- Worker nodes -->
+          <div v-for="node in (computeHealth.nodes || [])" :key="node.id" class="node-row">
+            <span class="node-name">{{ node.name }}</span>
+            <span class="badge badge-sm" :class="node.status === 'online' ? 'green' : node.status === 'busy' ? 'amber' : 'red'">{{ node.status }}</span>
+            <span class="node-envs">{{ (node.envs || []).join(', ') }}</span>
           </div>
         </div>
 
@@ -440,4 +477,17 @@ onMounted(loadMonitor)
 .badge.blue { background: #dbeafe; color: #2563eb; }
 .badge.amber { background: #fef3c7; color: #d97706; }
 .badge.red { background: #fef2f2; color: #dc2626; }
+
+.env-row { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.env-header { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.env-name { font-size: 13px; font-weight: 600; text-transform: uppercase; }
+.status-dot-sm { display: inline-block; width: 6px; height: 6px; border-radius: 50%; }
+.status-dot-sm.on { background: var(--green); }
+.status-dot-sm.off { background: var(--text2); }
+.env-types { font-size: 10px; color: var(--text2); }
+.env-stats { display: flex; gap: 12px; font-size: 10px; color: var(--text2); padding-left: 36px; }
+.backlog-warn { color: var(--amber); font-weight: 600; }
+.node-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 10px; border-bottom: 1px solid var(--border); }
+.node-name { font-weight: 500; }
+.node-envs { color: var(--text2); font-family: monospace; font-size: 9px; margin-left: auto; }
 </style>

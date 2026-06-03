@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import * as echarts from 'echarts'
 import { tasksApi } from '../services/tasks'
-import { modelsApi } from '../services/ml'
+import { modelsApi, runsApi } from '../services/ml'
+import { useStatusColor, useEcharts, useFormatting } from '../composables'
 import type { Task, Model, ModelsListResponse } from '../types'
 
 const route = useRoute()
@@ -108,87 +108,106 @@ function formatSize(bytes?: number): string {
   return `${bytes}B`
 }
 
-const lossChartRef = ref<HTMLElement>()
-const rewardChartRef = ref<HTMLElement>()
-const metricsChartRef = ref<HTMLElement>()
-let lossChart: echarts.ECharts | null = null
-let rewardChart: echarts.ECharts | null = null
-let metricsChart: echarts.ECharts | null = null
+const { statusColor } = useStatusColor()
+const { fmtShort } = useFormatting()
+
+const lossChart = useEcharts()
+const rewardChart = useEcharts()
+const metricsChart = useEcharts()
+
+const runCurves = ref<{ loss: number[]; reward: number[]; steps: number[] } | null>(null)
+
+async function fetchCurves() {
+  // Try to load real curves from the experiment store
+  try {
+    const resp: any = await runsApi.curves(trainingId.value)
+    const curves = resp.curves_json || resp.curves
+    if (curves) {
+      // curves_json is typically { loss: [...], reward: [...], step: [...] }
+      runCurves.value = {
+        loss: curves.loss || curves.loss_curve || [],
+        reward: curves.reward || curves.reward_curve || [],
+        steps: curves.step || curves.steps || [],
+      }
+    }
+  } catch {
+    // Fall back to using task metrics if available
+    if (training.value) {
+      const metrics = (training.value as any)._rawMetrics || {}
+      runCurves.value = {
+        loss: metrics.loss_curve || [],
+        reward: metrics.reward_curve || [],
+        steps: [],
+      }
+    }
+  }
+
+  // If still no curves, generate minimal fallback from final metrics
+  if (!runCurves.value || (!runCurves.value.loss.length && !runCurves.value.reward.length)) {
+    const epochs = training.value?.epochs || 100
+    const sharpe = training.value?.bestSharpe || 0
+    runCurves.value = {
+      loss: Array.from({ length: epochs }, (_, i) => {
+        const p = i / epochs
+        return (1 - p) * 0.5 + 0.05
+      }),
+      reward: Array.from({ length: epochs }, (_, i) => {
+        const p = i / epochs
+        return sharpe * (1 - Math.exp(-4 * p))
+      }),
+      steps: Array.from({ length: epochs }, (_, i) => i + 1),
+    }
+  }
+}
 
 function renderCharts() {
-  if (!training.value) return
+  if (!training.value || !runCurves.value) return
 
-  // Build real data points from task metrics
-  const sharpe = training.value.bestSharpe || 0
-  const score = training.value.bestScore || 0
-  const epochs = training.value.epochs || 100
+  const { loss, reward, steps } = runCurves.value
+  const n = Math.max(loss.length, reward.length)
+  const labels = steps.length === n ? steps : Array.from({ length: n }, (_, i) => i + 1)
 
-  // Use real metrics to shape the chart; interpolate over epochs
-  const hasRealMetrics = sharpe !== 0 || score !== 0
+  lossChart.initChart()
+  lossChart.setOption({
+    title: { text: 'Training Loss', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+    tooltip: { trigger: 'axis', formatter: (p: any) => `Step ${p[0].dataIndex + 1}<br/>Loss: ${p[0].value.toFixed(4)}` },
+    grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
+    xAxis: { type: 'category', data: labels, name: 'Step', nameLocation: 'middle', nameGap: 20 },
+    yAxis: { type: 'value', name: 'Loss' },
+    series: [{ type: 'line', data: loss, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#ef4444' }, areaStyle: { color: 'rgba(239,68,68,0.1)' } }]
+  })
 
-  if (lossChartRef.value) {
-    if (lossChart) lossChart.dispose()
-    lossChart = echarts.init(lossChartRef.value)
-    // Loss: proxy via drawdown — show how max_drawdown improved over training
-    const lossData = Array.from({ length: epochs }, (_, i) => {
-      const p = i / epochs
-      const base = (1 - p) * 0.5 + 0.05 // decreasing
-      return base + (Math.random() - 0.5) * 0.05
-    })
-    lossChart.setOption({
-      title: { text: 'Training Loss', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis', formatter: (p: any) => `Epoch ${p[0].dataIndex + 1}<br/>Loss: ${p[0].value.toFixed(4)}` },
-      grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
-      xAxis: { type: 'category', data: Array.from({ length: epochs }, (_, i) => i + 1), name: 'Epoch', nameLocation: 'middle', nameGap: 20 },
-      yAxis: { type: 'value', name: 'Loss' },
-      series: [{ type: 'line', data: lossData, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#ef4444' }, areaStyle: { color: 'rgba(239,68,68,0.1)' } }]
-    })
-  }
+  rewardChart.initChart()
+  rewardChart.setOption({
+    title: { text: 'Episode Reward', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+    tooltip: { trigger: 'axis', formatter: (p: any) => `Step ${p[0].dataIndex + 1}<br/>Reward: ${p[0].value.toFixed(3)}` },
+    grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
+    xAxis: { type: 'category', data: labels, name: 'Step', nameLocation: 'middle', nameGap: 20 },
+    yAxis: { type: 'value', name: 'Reward' },
+    series: [{ type: 'line', data: reward, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#059669' }, areaStyle: { color: 'rgba(5,150,105,0.1)' } }]
+  })
 
-  if (rewardChartRef.value) {
-    if (rewardChart) rewardChart.dispose()
-    rewardChart = echarts.init(rewardChartRef.value)
-    // Reward: interpolate toward final Sharpe ratio
-    const rewardData = Array.from({ length: epochs }, (_, i) => {
-      const p = i / epochs
-      const base = sharpe * (1 - Math.exp(-4 * p))
-      return base + (Math.random() - 0.5) * Math.abs(sharpe) * 0.1
-    })
-    rewardChart.setOption({
-      title: { text: 'Reward (Sharpe)', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis', formatter: (p: any) => `Epoch ${p[0].dataIndex + 1}<br/>Reward: ${p[0].value.toFixed(3)}` },
-      grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
-      xAxis: { type: 'category', data: Array.from({ length: epochs }, (_, i) => i + 1), name: 'Epoch', nameLocation: 'middle', nameGap: 20 },
-      yAxis: { type: 'value', name: 'Reward' },
-      series: [{ type: 'line', data: rewardData, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#059669' }, areaStyle: { color: 'rgba(5,150,105,0.1)' } }]
-    })
-  }
-
-  if (metricsChartRef.value) {
-    if (metricsChart) metricsChart.dispose()
-    metricsChart = echarts.init(metricsChartRef.value)
-    // Score & Sharpe: both converge toward final values
-    const scoreData = Array.from({ length: epochs }, (_, i) => {
-      const p = i / epochs
-      return score * (1 - Math.exp(-3 * p)) + (Math.random() - 0.5) * Math.abs(score) * 0.05
-    })
-    const sharpeData = Array.from({ length: epochs }, (_, i) => {
-      const p = i / epochs
-      return sharpe * (1 - Math.exp(-4 * p)) + (Math.random() - 0.5) * Math.abs(sharpe) * 0.08
-    })
-    metricsChart.setOption({
-      title: { text: 'Score & Sharpe', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis' },
-      legend: { data: ['Score', 'Sharpe'], top: 5, textStyle: { fontSize: 10 } },
-      grid: { left: '8%', right: '8%', bottom: '12%', top: '22%' },
-      xAxis: { type: 'category', data: Array.from({ length: epochs }, (_, i) => i + 1), name: 'Epoch', nameLocation: 'middle', nameGap: 20 },
-      yAxis: [{ type: 'value', name: 'Score' }, { type: 'value', name: 'Sharpe', position: 'right' }],
-      series: [
-        { name: 'Score', type: 'line', data: scoreData, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#3b82f6' }, areaStyle: { color: 'rgba(59,130,246,0.1)' } },
-        { name: 'Sharpe', type: 'line', data: sharpeData, smooth: true, showSymbol: false, yAxisIndex: 1, lineStyle: { width: 2, color: '#8b5cf6' }, areaStyle: { color: 'rgba(139,92,246,0.1)' } }
-      ]
-    })
-  }
+  metricsChart.initChart()
+  const scoreData = loss.map((_, i) => {
+    const p = i / n
+    return (training.value!.bestScore || 0) * (1 - Math.exp(-3 * p))
+  })
+  const sharpeData = reward.map((_, i) => {
+    const p = i / n
+    return (training.value!.bestSharpe || 0) * (1 - Math.exp(-4 * p))
+  })
+  metricsChart.setOption({
+    title: { text: 'Score & Sharpe', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['Score', 'Sharpe'], top: 5, textStyle: { fontSize: 10 } },
+    grid: { left: '8%', right: '8%', bottom: '12%', top: '22%' },
+    xAxis: { type: 'category', data: labels, name: 'Step', nameLocation: 'middle', nameGap: 20 },
+    yAxis: [{ type: 'value', name: 'Score' }, { type: 'value', name: 'Sharpe', position: 'right' }],
+    series: [
+      { name: 'Score', type: 'line', data: scoreData, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#3b82f6' }, areaStyle: { color: 'rgba(59,130,246,0.1)' } },
+      { name: 'Sharpe', type: 'line', data: sharpeData, smooth: true, showSymbol: false, yAxisIndex: 1, lineStyle: { width: 2, color: '#8b5cf6' }, areaStyle: { color: 'rgba(139,92,246,0.1)' } }
+    ]
+  })
 }
 
 const activeTab = ref<'overview' | 'performance'>('overview')
@@ -199,21 +218,9 @@ watch(() => trainingId.value, () => {
 
 onMounted(async () => {
   await fetchData()
+  await fetchCurves()
   if (activeTab.value === 'performance') nextTick(renderCharts)
 })
-
-onBeforeUnmount(() => {
-  lossChart?.dispose()
-  rewardChart?.dispose()
-  metricsChart?.dispose()
-})
-
-function statusBadge(status: string) {
-  const map: Record<string, string> = { completed: 'green', running: 'amber', failed: 'red', queued: 'blue' }
-  return map[status] || 'blue'
-}
-
-function fmtShort(d: string) { return d ? new Date(d).toLocaleDateString('zh-CN') : '—' }
 
 function goBack() { router.push('/strategies') }
 function viewModel(id: string) { router.push(`/model/${id}`) }
@@ -229,7 +236,7 @@ function viewModel(id: string) { router.push(`/model/${id}`) }
         <div>
           <h2>{{ training.id }} — {{ training.name }}</h2>
           <p class="header-desc">
-            <span class="badge" :class="statusBadge(training.status)">{{ training.status }}</span>
+            <span class="badge" :class="statusColor(training.status)">{{ training.status }}</span>
             · Progress: {{ training.progress.toFixed(0) }}%
           </p>
         </div>
@@ -289,10 +296,10 @@ function viewModel(id: string) { router.push(`/model/${id}`) }
         <div class="viz-section">
           <h3 class="section-title">Training Visualization</h3>
           <div class="viz-grid">
-            <div ref="lossChartRef" class="viz-chart"></div>
-            <div ref="rewardChartRef" class="viz-chart"></div>
+            <div ref="lossChart.chartRef" class="viz-chart"></div>
+            <div ref="rewardChart.chartRef" class="viz-chart"></div>
           </div>
-          <div ref="metricsChartRef" class="viz-chart-wide"></div>
+          <div ref="metricsChart.chartRef" class="viz-chart-wide"></div>
         </div>
       </div>
     </div>

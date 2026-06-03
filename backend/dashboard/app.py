@@ -49,6 +49,12 @@ async def lifespan(app: FastAPI):
         start_fetcher(interval=30)
     except Exception as e:
         logger.warning(f"QMT fetcher not available: {e}")
+    # Start auto-sync background loop
+    try:
+        from backend.data_sources.routes import start_auto_sync
+        start_auto_sync()
+    except Exception as e:
+        logger.warning(f"Auto-sync start failed: {e}")
     logger.info("AlphaForge Dashboard started")
     yield
     logger.info("AlphaForge Dashboard shutdown")
@@ -227,12 +233,6 @@ try:
 except ImportError as e:
     logger.warning(f"Data routes not available: {e}")
 
-try:
-    from backend.data_sources.quality_routes import router as quality_router
-    app.include_router(quality_router)
-except ImportError as e:
-    logger.warning(f"Data quality routes not available: {e}")
-
 # Stock pool management
 try:
     from backend.data_sources.stock_pool_routes import router as pool_router
@@ -311,13 +311,6 @@ try:
     app.include_router(paper_engine_router)
 except ImportError as e:
     logger.warning(f"Paper engine routes not available: {e}")
-
-# Dashboard summary APIs (data overview for frontend)
-try:
-    from backend.data_sources.summary_routes import router as summary_router
-    app.include_router(summary_router)
-except ImportError as e:
-    logger.warning(f"Dashboard summary routes not available: {e}")
 
 # Authentication APIs
 try:

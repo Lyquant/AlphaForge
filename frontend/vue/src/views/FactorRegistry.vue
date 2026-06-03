@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import api from '../services/client'
 import { factorsApi } from '../services/factors'
-import { computingId, progressState } from '../composables/useWorkspaceCompute'
+import { useListData, usePolling, useStatusColor } from '../composables'
 
 interface Factor {
   id: string; factor: string; category: string; description: string
@@ -11,79 +10,60 @@ interface Factor {
 }
 
 const router = useRouter()
-const factors = ref<Factor[]>([])
-const loading = ref(false)
-const searchQuery = ref('')
-const computing = ref(false)
-const computeLibId = ref('')
-const computeProgress = ref(0)
-const computeMsg = ref('')
+const { statusColor } = useStatusColor()
 
-onMounted(async () => { await loadFactors() })
-
-async function loadFactors() {
-  loading.value = true
-  try {
-    const resp = await api.get('/factor/', { params: { limit: 200 } }) as any
-    factors.value = (resp.factors || []) as Factor[]
-  } catch (e) {
-    console.error('Failed to load factors:', e)
-    factors.value = []
-  } finally { loading.value = false }
-}
-
-const filteredFactors = computed(() => {
-  let result = [...factors.value]
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    result = result.filter(f =>
+const { items: factors, loading, searchQuery, filtered, load: loadFactors } = useListData<Factor>(
+  () => factorsApi.list(200),
+  (resp: any) => resp.factors || [],
+  {
+    filterBy: (f, q) =>
       f.factor.toLowerCase().includes(q) ||
       f.category.toLowerCase().includes(q) ||
-      f.description.toLowerCase().includes(q)
-    )
-  }
-  return result
-})
+      f.description.toLowerCase().includes(q),
+  },
+)
 
-const stats = computed(() => {
-  const all = factors.value
-  if (!all.length) return { total: 0, active: 0, categories: 0 }
-  return {
-    total: all.length,
-    active: all.filter(f => f.status === 'active').length,
-    categories: new Set(all.map(f => f.category)).size,
-  }
-})
+const isComputing = ref(false)
+const computeProgress = ref(0)
+const taskRef = ref<string | null>(null)
+
+async function checkComputeStatus() {
+  try {
+    const p = await factorsApi.computeProgress() as any
+    const running = p.status === 'running'
+    if (running) {
+      isComputing.value = true
+      computeProgress.value = p.progress || 0
+      taskRef.value = p.task_id || null
+    } else {
+      isComputing.value = false
+      taskRef.value = null
+    }
+  } catch { /* no running compute */ }
+}
+
+const { start: startPolling, stop: stopPolling } = usePolling(async () => {
+  try {
+    const p = await factorsApi.computeProgress() as any
+    computeProgress.value = p.progress || 0
+    if (p.status === 'completed' || p.status === 'failed') {
+      stopPolling()
+      isComputing.value = false
+      if (p.status === 'completed') await loadFactors()
+    }
+  } catch { /* ignore */ }
+}, 2000)
 
 async function startComputeAll() {
-  computing.value = true
-  computeProgress.value = 0
-  computeMsg.value = 'Starting...'
   try {
     const resp = await factorsApi.computeAll() as any
-    if (resp.status === 'already_running') {
-      computeMsg.value = 'Already running'
-      return
+    if (resp.status === 'started' || resp.status === 'already_running') {
+      isComputing.value = true
+      taskRef.value = resp.task_id || null
+      startPolling()
     }
-    computeLibId.value = resp.library_id
-    // Poll for progress
-    const poll = setInterval(async () => {
-      try {
-        const p = await factorsApi.computeLibraryProgress(computeLibId.value) as any
-        computeProgress.value = p.progress || 0
-        computeMsg.value = p.status_msg || ''
-        if (p.status === 'completed' || p.status === 'failed') {
-          clearInterval(poll)
-          computing.value = false
-          if (p.status === 'completed') {
-            await loadFactors()
-          }
-        }
-      } catch { clearInterval(poll); computing.value = false }
-    }, 2000)
   } catch (e: any) {
-    computing.value = false
-    computeMsg.value = e?.response?.data?.detail || 'Failed'
+    alert('Failed to start compute: ' + (e?.response?.data?.detail || e.message))
   }
 }
 
@@ -104,10 +84,32 @@ async function toggleStatus(factor: string) {
   if (!f) return
   const next = f.status === 'active' ? 'inactive' : 'active'
   try {
+    const api = (await import('../services/client')).default
     await api.patch(`/factor/status/${factor}`, { status: next })
     f.status = next
   } catch (e) { console.error('toggle status failed:', e) }
 }
+
+onMounted(async () => { await loadFactors(); await checkComputeStatus(); if (isComputing.value) startPolling() })
+onUnmounted(() => stopPolling())
+
+const stats = computed(() => {
+  const all = factors.value
+  if (!all.length) return { total: 0, active: 0, categories: 0 }
+  return {
+    total: all.length,
+    active: all.filter(f => f.status === 'active').length,
+    categories: new Set(all.map(f => f.category)).size,
+  }
+})
+const computeMsg = computed(() => {
+  const p = computeProgress.value
+  if (p < 15) return 'Inspecting data...'
+  if (p < 35) return 'Computing factors...'
+  if (p < 45) return 'Calculating returns...'
+  if (p < 85) return 'Evaluating IC metrics...'
+  return 'Precomputing analysis...'
+})
 </script>
 
 <template>
@@ -118,16 +120,15 @@ async function toggleStatus(factor: string) {
         <span class="stats">{{ stats.total }} factors ({{ stats.active }} active, {{ stats.categories }} categories)</span>
       </div>
       <div class="header-actions">
-        <button v-if="!computing" class="btn btn-primary btn-sm" @click="startComputeAll">⚡ Compute All</button>
+        <button v-if="!isComputing" class="btn btn-primary btn-sm" @click="startComputeAll">⚡ Compute All</button>
         <div v-else class="compute-badge">
           <span class="spinner"></span>
-          {{ computeMsg || 'Computing...' }}
+          {{ computeMsg }} {{ computeProgress }}%
         </div>
       </div>
     </div>
 
-    <!-- Compute progress -->
-    <div v-if="computing" class="progress-bar-compact">
+    <div v-if="isComputing" class="progress-bar-compact">
       <div class="progress-fill" :style="{ width: computeProgress + '%' }"></div>
       <span class="progress-pct">{{ computeProgress }}%</span>
     </div>
@@ -141,7 +142,7 @@ async function toggleStatus(factor: string) {
       <table class="af factor-table">
         <thead>
           <tr>
-            <th>ID</th>
+            <th style="width:120px">ID</th>
             <th>Factor Name</th>
             <th>Category</th>
             <th>Source</th>
@@ -151,7 +152,7 @@ async function toggleStatus(factor: string) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="f in filteredFactors" :key="f.factor">
+          <tr v-for="f in filtered" :key="f.factor">
             <td class="id-cell mono">{{ f.id }}</td>
             <td class="name-cell">
               <span class="factor-name" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)">{{ f.factor }}</span>

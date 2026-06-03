@@ -46,56 +46,76 @@ logger = logging.getLogger(__name__)
 # Each group maps to a compute function that returns Dict[str, pd.Series].
 # The prefix list is used to identify which factors belong to each group
 # for dynamic batching and for filtering.
+# numpy_compute is the NumPy-native equivalent for fast batch computation.
+
+from backend.factors.library.price_volume_numpy import (
+    compute_momentum_numpy, compute_reversal_numpy, compute_volatility_numpy,
+    compute_turnover_numpy, compute_volume_price_numpy,
+)
+from backend.factors.library.technical_numpy import (
+    compute_moving_averages_numpy, compute_macd_numpy, compute_rsi_numpy,
+    compute_bollinger_numpy, compute_kdj_numpy,
+)
 
 FACTOR_GROUPS = [
     {
         "name": "momentum",
         "compute": compute_momentum,
+        "numpy_compute": compute_momentum_numpy,
         "prefixes": ["roc_"],
     },
     {
         "name": "reversal",
         "compute": compute_reversal,
+        "numpy_compute": compute_reversal_numpy,
         "prefixes": ["reversal_", "upper_shadow_ratio", "lower_shadow_ratio"],
     },
     {
         "name": "volatility",
         "compute": compute_volatility,
+        "numpy_compute": compute_volatility_numpy,
         "prefixes": ["volatility_", "atr_"],
     },
     {
         "name": "turnover",
         "compute": compute_turnover,
+        "numpy_compute": compute_turnover_numpy,
         "prefixes": ["vol_ma_ratio_", "vol_trend_", "avg_price_ratio"],
     },
     {
         "name": "volume_price",
         "compute": compute_volume_price,
+        "numpy_compute": compute_volume_price_numpy,
         "prefixes": ["vol_ret_corr_", "obv_slope_", "vwap_deviation"],
     },
     {
         "name": "moving_averages",
         "compute": compute_moving_averages,
+        "numpy_compute": compute_moving_averages_numpy,
         "prefixes": ["ma_"],
     },
     {
         "name": "macd",
         "compute": compute_macd,
+        "numpy_compute": compute_macd_numpy,
         "prefixes": ["macd_"],
     },
     {
         "name": "rsi",
         "compute": compute_rsi,
+        "numpy_compute": compute_rsi_numpy,
         "prefixes": ["rsi_"],
     },
     {
         "name": "bollinger",
         "compute": compute_bollinger,
+        "numpy_compute": compute_bollinger_numpy,
         "prefixes": ["bb_"],
     },
     {
         "name": "kdj",
         "compute": compute_kdj,
+        "numpy_compute": compute_kdj_numpy,
         "prefixes": ["kdj_"],
     },
 ]
@@ -215,18 +235,21 @@ class FactorPipeline:
         return [r["symbol"] for r in rows]
 
     def _save_factors_pg_batched(self, chunk_df: pd.DataFrame, factor_cols: list[str], progress_callback=None):
-        """Save factor values to PG factor_values table, one column at a time.
+        """Save factor values to PG factor_values table.
 
-        Avoids the memory spike of melt() + list(zip()) on the full wide DataFrame.
-        Each factor column is processed independently: extract (instrument, date, value),
-        batch-insert, then release before moving to the next column.
+        Groups multiple factor columns into fewer transactions to reduce
+        connection overhead. Each batch_size chunk writes all factor columns
+        in a single connection/commit cycle.
         """
         from backend.core.db import _connection
         from psycopg2.extras import execute_values
 
         total_cols = len(factor_cols)
         total_rows_saved = 0
+        batch_size = 50000  # rows per commit
 
+        # Flatten all factor columns into (instrument, date, factor_name, value) tuples
+        # Process in chunks to control memory
         for col_idx, col in enumerate(factor_cols):
             col_data = chunk_df[[col]].dropna()
             if col_data.empty:
@@ -235,10 +258,9 @@ class FactorPipeline:
             idx = col_data.index
             instruments = idx.get_level_values(1).values
             dates = idx.get_level_values(0).astype(str).values
-            values = col_data[col].values
+            values = pd.to_numeric(col_data[col], errors="coerce").astype(float).values
             factor_name = col
 
-            batch_size = 50000
             n = len(values)
             for i in range(0, n, batch_size):
                 end = min(i + batch_size, n)
@@ -389,8 +411,9 @@ class FactorPipeline:
         warmup_dates = set()
         new_dates = set()
         if warmup_start is not None:
-            warmup_dates = set(d for d in bars_df["date"].unique() if d <= pd.Timestamp(max_existing))
-            new_dates = set(d for d in bars_df["date"].unique() if d > pd.Timestamp(max_existing))
+            max_date = pd.Timestamp(max_existing).date()
+            warmup_dates = set(d for d in bars_df["date"].unique() if d <= max_date)
+            new_dates = set(d for d in bars_df["date"].unique() if d > max_date)
         logger.info(f"Bar data loaded: {date_count} dates, {total_stocks} symbols (warmup={len(warmup_dates)}, new={len(new_dates)})")
 
         all_factor_names: list[str] = []
@@ -398,6 +421,27 @@ class FactorPipeline:
         success = 0
         failed = 0
         total_rows = 0
+
+        # Set bars_df to MultiIndex for vectorized operations
+        bars_df = bars_df.set_index(["date", "symbol"]).sort_index()
+
+        # Extract unique dates and symbols for 2D array reshaping
+        all_dates = bars_df.index.get_level_values(0).unique()
+        all_symbols = bars_df.index.get_level_values(1).unique()
+        n_dates = len(all_dates)
+        n_symbols = len(all_symbols)
+
+        # Reshape columns to 2D arrays (n_dates, n_symbols)
+        cols = {}
+        for col_name in ["open", "high", "low", "close", "volume"]:
+            if col_name in bars_df.columns:
+                series = bars_df[col_name].unstack(level="symbol")
+                cols[col_name] = series.values.astype(np.float64)
+        has_amount = "amount" in bars_df.columns
+        if has_amount:
+            cols["amount"] = bars_df["amount"].unstack(level="symbol").values.astype(np.float64)
+
+        logger.info(f"Reshaped data to {n_dates} dates × {n_symbols} symbols")
 
         # Process each factor batch: ALL stocks × N factors → save → release
         for batch_idx, batch_groups in enumerate(batches):
@@ -412,68 +456,74 @@ class FactorPipeline:
 
             logger.info(f"Batch {batch_idx + 1}/{total_batches}: computing {len(batch_factor_names)} factors for {total_stocks} stocks: {[g['name'] for g in batch_groups]}")
 
-            batch_data = {}  # symbol -> DataFrame with batch factors
+            # NumPy-native: call compute functions on 2D arrays
+            batch_combined_factors = {}
+            try:
+                for group in batch_groups:
+                    np_compute = group.get("numpy_compute")
+                    if np_compute:
+                        # Call NumPy compute function with 2D arrays
+                        if group["name"] == "momentum":
+                            factors = np_compute(cols["close"])
+                        elif group["name"] == "reversal":
+                            factors = np_compute(cols["close"], cols["open"], cols["high"], cols["low"])
+                        elif group["name"] == "volatility":
+                            factors = np_compute(cols["close"], cols["high"], cols["low"])
+                        elif group["name"] == "turnover":
+                            factors = np_compute(cols["volume"], cols["close"], cols.get("amount"))
+                        elif group["name"] == "volume_price":
+                            factors = np_compute(cols["close"], cols["volume"], cols.get("amount"))
+                        elif group["name"] == "moving_averages":
+                            factors = np_compute(cols["close"])
+                        elif group["name"] == "macd":
+                            factors = np_compute(cols["close"])
+                        elif group["name"] == "rsi":
+                            factors = np_compute(cols["close"])
+                        elif group["name"] == "bollinger":
+                            factors = np_compute(cols["close"])
+                        elif group["name"] == "kdj":
+                            factors = np_compute(cols["high"], cols["low"], cols["close"])
+                        else:
+                            factors = {}
 
-            for symbol in symbols:
-                try:
-                    sym_data = bars_df[bars_df["symbol"] == symbol]
-                    if sym_data.empty:
-                        failed += 1
-                        if progress_callback:
-                            progress_callback(success + failed, total_stocks, symbol)
-                        continue
-
-                    required = ["date", "open", "high", "low", "close", "volume"]
-                    if not all(c in sym_data.columns for c in required):
-                        failed += 1
-                        if progress_callback:
-                            progress_callback(success + failed, total_stocks, symbol)
-                        continue
-
-                    # For incremental: ensure warmup data is included for rolling windows
-                    factors_dict = self._compute_stock_factors_for_groups(sym_data, batch_groups)
-                    if factors_dict:
-                        result = pd.DataFrame({"date": sym_data["date"], "instrument": symbol})
-                        for name, series in factors_dict.items():
-                            result[name] = series.values
-                        batch_data[symbol] = result
-                        all_processed_symbols.append(symbol)
-                        success += 1
+                        # Convert 2D arrays to Series with MultiIndex
+                        for fname, arr in factors.items():
+                            batch_combined_factors[fname] = pd.Series(
+                                arr.flatten(),
+                                index=pd.MultiIndex.from_product(
+                                    [all_dates, all_symbols], names=["date", "symbol"]
+                                ),
+                            )
                     else:
-                        failed += 1
-                except Exception as e:
-                    failed += 1
-                    if failed % 100 == 0:
-                        logger.warning(f"Failed {failed} stocks, latest: {symbol} - {e}")
+                        # Fallback to pandas compute
+                        group_factors = group["compute"](bars_df)
+                        for fname, series in group_factors.items():
+                            batch_combined_factors[fname] = series
+            except Exception as e:
+                logger.error(f"Batch {batch_idx + 1} compute failed: {e}")
+                failed = total_stocks
 
-                if progress_callback:
-                    progress_callback(success + failed, total_stocks, symbol)
+            # Build result DataFrame from vectorized factors
+            if batch_combined_factors:
+                result_df = pd.DataFrame(batch_combined_factors, index=bars_df.index)
+                result_df.index.names = ["date", "instrument"]
+                success = total_stocks
 
-            # Save batch results to DB (column-by-column to minimize memory)
-            if save and batch_data:
-                # Concatenate all stocks for this batch
-                batch_combined = pd.concat(batch_data.values(), ignore_index=True)
-                batch_combined["date"] = pd.to_datetime(batch_combined["date"])
+                # Save batch results to DB
+                if save:
+                    total_rows += len(result_df)
+                    self._save_factors_pg_batched(result_df, batch_factor_names)
+                    all_processed_symbols = list(bars_df.index.get_level_values("symbol").unique())
 
-                # For incremental: only keep new dates in the final result
-                # Warmup dates are computed for correctness but only overwrite existing
-                chunk_indexed = batch_combined.set_index(["date", "instrument"])
+                    logger.info(f"Batch {batch_idx + 1}/{total_batches} saved: {len(all_processed_symbols)} stocks × {len(batch_factor_names)} factors")
 
-                total_rows += len(chunk_indexed)
-                self._save_factors_pg_batched(chunk_indexed, batch_factor_names)
+                    all_factor_names.extend(batch_factor_names)
 
-                # For incremental: delete stale warmup-only rows that should have been updated
-                # (ON CONFLICT DO UPDATE already handles this via the insert above)
-
-                logger.info(f"Batch {batch_idx + 1}/{total_batches} saved: {len(batch_data)} stocks × {len(batch_factor_names)} factors")
-
-                all_factor_names.extend(batch_factor_names)
-
-                # Release batch memory
-                del batch_combined
-                del chunk_indexed
-                del batch_data
-                gc.collect()
+                    del result_df
+                    del batch_combined_factors
+                    gc.collect()
+            else:
+                failed = total_stocks
 
         if not save:
             # Legacy path: return accumulated data (no memory optimization)
@@ -539,7 +589,7 @@ class FactorPipeline:
                     continue
 
                 fac_df = pd.DataFrame(rows)
-                fac_df["date"] = pd.to_datetime(fac_df["date"])
+                fac_df["date"] = pd.to_datetime(fac_df["date"]).dt.date
                 fac_df = fac_df.set_index(["date", "instrument"])["factor_value"]
 
                 if fac_df.empty:
@@ -554,43 +604,78 @@ class FactorPipeline:
                 dates = fac_df.index.get_level_values(0).unique()
                 ic_values = []
 
-                for date in dates:
-                    try:
-                        fac_vals = fac_df.loc[date]
-                        ret_vals = fwd.loc[date]
-                    except KeyError:
-                        continue
+                # Vectorized: pivot to 2D, reduce Python loop overhead
+                try:
+                    fac_mat = fac_df.unstack(level="instrument")
+                    fwd_mat = fwd.unstack(level="instrument")
+                    common_dates = fac_mat.index.intersection(fwd_mat.index)
 
-                    common = fac_vals.index.intersection(ret_vals.index)
-                    if len(common) < 3:
-                        continue
+                    if len(common_dates) >= 5:
+                        fac_arr = fac_mat.loc[common_dates].values.astype(float)
+                        ret_arr = fwd_mat.loc[common_dates].values.astype(float)
+                        valid = ~np.isnan(fac_arr) & ~np.isnan(ret_arr)
+                        fac_arr = np.where(valid, fac_arr, 0.0)
+                        ret_arr = np.where(valid, ret_arr, 0.0)
+                        valid_counts = valid.sum(axis=1)
+                        date_mask = valid_counts >= 3
 
-                    f_v = fac_vals.loc[common].values.astype(float)
-                    r_v = ret_vals.loc[common].values.astype(float)
+                        for idx, date in zip(np.where(date_mask)[0], common_dates[date_mask]):
+                            m = valid[idx]
+                            if m.sum() < 3:
+                                continue
+                            f_v = fac_arr[idx][m]
+                            r_v = ret_arr[idx][m]
+                            if np.ptp(r_v) < 1e-10:
+                                continue
+                            f_rank = rankdata(f_v)
+                            r_rank = rankdata(r_v)
+                            fc = f_rank - f_rank.mean()
+                            rc = r_rank - r_rank.mean()
+                            denom = np.sqrt(np.sum(fc**2) * np.sum(rc**2))
+                            if denom < 1e-10:
+                                continue
+                            ic = np.sum(fc * rc) / denom
+                            if not np.isnan(ic):
+                                ic_values.append((date, ic))
+                except Exception:
+                    # Fallback to original date-by-date loop if pivot fails
+                    for date in dates:
+                        try:
+                            fac_vals = fac_df.loc[date]
+                            ret_vals = fwd.loc[date]
+                        except KeyError:
+                            continue
 
-                    mask = ~np.isnan(f_v) & ~np.isnan(r_v)
-                    if mask.sum() < 3:
-                        continue
+                        common = fac_vals.index.intersection(ret_vals.index)
+                        if len(common) < 3:
+                            continue
 
-                    f_valid = f_v[mask]
-                    r_valid = r_v[mask]
+                        f_v = fac_vals.loc[common].values.astype(float)
+                        r_v = ret_vals.loc[common].values.astype(float)
 
-                    if np.ptp(r_valid) < 1e-10:
-                        continue
+                        mask = ~np.isnan(f_v) & ~np.isnan(r_v)
+                        if mask.sum() < 3:
+                            continue
 
-                    f_rank = rankdata(f_valid)
-                    r_rank = rankdata(r_valid)
+                        f_valid = f_v[mask]
+                        r_valid = r_v[mask]
 
-                    f_centered = f_rank - f_rank.mean()
-                    r_centered = r_rank - r_rank.mean()
+                        if np.ptp(r_valid) < 1e-10:
+                            continue
 
-                    denom = np.sqrt(np.sum(f_centered**2) * np.sum(r_centered**2))
-                    if denom < 1e-10:
-                        continue
+                        f_rank = rankdata(f_valid)
+                        r_rank = rankdata(r_valid)
 
-                    ic = np.sum(f_centered * r_centered) / denom
-                    if not np.isnan(ic):
-                        ic_values.append((date, ic))
+                        f_centered = f_rank - f_rank.mean()
+                        r_centered = r_rank - r_rank.mean()
+
+                        denom = np.sqrt(np.sum(f_centered**2) * np.sum(r_centered**2))
+                        if denom < 1e-10:
+                            continue
+
+                        ic = np.sum(f_centered * r_centered) / denom
+                        if not np.isnan(ic):
+                            ic_values.append((date, ic))
 
                 if not ic_values:
                     if progress_callback:

@@ -17,6 +17,7 @@ _TYPE_TO_ENV: dict[str, str] = {
     "hpo": "optuna",
     "factor_mining": "factor",
     "factor_testing": "factor",
+    "factor_compute": "factor",
 }
 
 

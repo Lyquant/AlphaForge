@@ -23,6 +23,12 @@ const STATUS_MAP: Record<string, string> = {
   cancelled: 'purple',
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  completed: 'Completed', running: 'Running', failed: 'Failed',
+  queued: 'Queued', assigned: 'Assigned', cancelled: 'Cancelled',
+  online: 'Online', offline: 'Offline', active: 'Active', inactive: 'Inactive',
+}
+
 export function useStatusColor() {
   function statusColor(status: string | undefined | null): string {
     if (!status) return 'purple'
@@ -33,5 +39,11 @@ export function useStatusColor() {
     return { text, color: statusColor(status) }
   }
 
-  return { statusColor, statusBadge }
+  function statusLabel(status: string): string {
+    return STATUS_LABELS[status] || status.charAt(0).toUpperCase() + status.slice(1)
+  }
+
+  return { statusColor, statusBadge, statusLabel }
 }
+
+export { STATUS_MAP, STATUS_LABELS }

@@ -2,32 +2,27 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { poolsApi } from '@/services/data'
-
-interface Pool {
-  id: string
-  name: string
-  description: string
-  pool_type: string
-  symbol_count: number
-  symbols: string[]
-  created_at: string
-  updated_at: string
-}
-
-const pools = ref<Pool[]>([])
-const searchQuery = ref('')
-const typeFilter = ref('')
-const showCreate = ref(false)
+import { useListData } from '@/composables'
+import type { Pool } from '@/types'
 
 const router = useRouter()
+const showCreate = ref(false)
 const form = ref({ name: '', description: '', pool_type: 'manual', symbols: '' })
 
-const filteredPools = computed(() => {
-  let result = [...pools.value]
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    result = result.filter(p => p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))
-  }
+const { items: pools, loading, searchQuery, filtered, load: loadPools } = useListData<Pool>(
+  () => poolsApi.list(),
+  (resp: any) => resp.pools || [],
+  {
+    filterBy: (p, q) =>
+      p.name.toLowerCase().includes(q) ||
+      p.description.toLowerCase().includes(q) ||
+      p.id.toLowerCase().includes(q),
+  },
+)
+
+const typeFilter = ref('')
+const filteredByType = computed(() => {
+  let result = [...filtered.value]
   if (typeFilter.value) {
     result = result.filter(p => p.pool_type === typeFilter.value)
   }
@@ -35,16 +30,7 @@ const filteredPools = computed(() => {
 })
 
 const typeLabel = (t: string) => ({ manual: 'Manual', index: 'Index', sector: 'Sector' }[t] || t)
-const typeBadge = (t: string) => ({ manual: 'blue', index: 'purple', sector: 'green' }[t] || 'blue')
-
-async function loadPools() {
-  try {
-    const res = await poolsApi.list()
-    pools.value = res.pools || []
-  } catch {
-    pools.value = []
-  }
-}
+const typeBadgeColor = (t: string) => ({ manual: 'blue', index: 'purple', sector: 'green' }[t] || 'blue')
 
 function openCreate() {
   form.value = { name: '', description: '', pool_type: 'manual', symbols: '' }
@@ -61,7 +47,7 @@ async function doCreate() {
   try {
     await poolsApi.create({ name: form.value.name, description: form.value.description, pool_type: form.value.pool_type, symbols })
     showCreate.value = false
-    loadPools()
+    await loadPools()
   } catch (e: any) {
     alert(e.response?.data?.detail || 'Failed to create pool')
   }
@@ -71,7 +57,7 @@ async function doDelete(pool: Pool) {
   if (!confirm(`Delete pool "${pool.name}"?`)) return
   try {
     await poolsApi.delete(pool.id)
-    loadPools()
+    await loadPools()
   } catch (e: any) {
     alert(e.response?.data?.detail || 'Failed to delete pool')
   }
@@ -82,7 +68,7 @@ function fmtDate(d: string) {
   return d.slice(0, 10)
 }
 
-onMounted(() => { loadPools() })
+onMounted(loadPools)
 </script>
 
 <template>
@@ -104,7 +90,7 @@ onMounted(() => { loadPools() })
           <option value="sector">Sector</option>
         </select>
       </div>
-      <span class="count-label">Total: {{ filteredPools.length }} pools</span>
+      <span class="count-label">Total: {{ filteredByType.length }} pools</span>
     </div>
 
     <div class="card table-card">
@@ -120,11 +106,11 @@ onMounted(() => { loadPools() })
           </tr>
         </thead>
         <tbody>
-          <tr v-for="pool in filteredPools" :key="pool.id">
+          <tr v-for="pool in filteredByType" :key="pool.id">
             <td class="name-cell">
               <span class="name-link" @click="openDetail(pool)">{{ pool.name }}</span>
             </td>
-            <td><span class="badge" :class="typeBadge(pool.pool_type)">{{ typeLabel(pool.pool_type) }}</span></td>
+            <td><span class="badge" :class="typeBadgeColor(pool.pool_type)">{{ typeLabel(pool.pool_type) }}</span></td>
             <td class="mono">{{ pool.symbol_count }}</td>
             <td class="desc-cell">{{ pool.description || '—' }}</td>
             <td class="mono">{{ fmtDate(pool.created_at) }}</td>
@@ -135,7 +121,7 @@ onMounted(() => { loadPools() })
           </tr>
         </tbody>
       </table>
-      <p v-if="filteredPools.length === 0 && pools.length > 0" class="empty">No matching pools.</p>
+      <p v-if="filteredByType.length === 0 && pools.length > 0" class="empty">No matching pools.</p>
       <p v-else class="empty">No stock pools yet. Click "+ New Pool" to create one.</p>
     </div>
 

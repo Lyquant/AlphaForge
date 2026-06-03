@@ -451,3 +451,14 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
 .cat-kdj        { background: #fef9c3; color: #854d0e; }
 .cat-price      { background: #fce7f3; color: #9d174d; }
 .cat-other      { background: #f3f4f6; color: #6b7280; }
+
+/* Sidebar section titles */
+.nav-section-title {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #9ca3af;
+  padding: 12px 12px 4px;
+  margin-top: 4px;
+}

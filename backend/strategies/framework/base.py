@@ -12,7 +12,9 @@ Usage:
         def backtest(self, data): ...
 """
 
+import json
 import logging
+import pickle
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -128,23 +130,71 @@ class BaseStrategy(ABC):
         return result
 
     def save(self, path: str | Path = None):
-        """Save strategy model to disk."""
+        """Save strategy model to disk as config.json + model.pkl."""
         path = Path(path) if path else self.model_path
         if path is None:
             raise ValueError("No path specified for saving")
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        logger.info(f"Saved strategy {self.name} to {path}")
+
+        # Save metadata as JSON
+        config = {
+            "name": self.name,
+            "strategy_type": self.strategy_type,
+            "params": self._params,
+            "is_trained": self._is_trained,
+            "saved_at": datetime.utcnow().isoformat(),
+        }
+        config_path = path.with_suffix(".json")
+        config_path.write_text(json.dumps(config, indent=2))
+
+        # Save model weights via pickle (subclass overrides _get_model_state / _load_model_state)
+        model_path = path.with_suffix(".pkl")
+        try:
+            state = self._get_model_state()
+            if state is not None:
+                with open(model_path, "wb") as f:
+                    pickle.dump(state, f)
+        except Exception as e:
+            logger.warning(f"Could not serialize model state for {self.name}: {e}")
+
+        logger.info(f"Saved strategy {self.name} to {path.parent}/")
 
     def load(self, path: str | Path = None):
         """Load strategy model from disk."""
         path = Path(path) if path else self.model_path
         if path is None:
             raise ValueError("No path specified for loading")
-        if not path.exists():
-            raise FileNotFoundError(f"Model not found: {path}")
+
+        config_path = path.with_suffix(".json")
+        model_path = path.with_suffix(".pkl")
+
+        if not config_path.exists():
+            raise FileNotFoundError(f"Strategy config not found: {config_path}")
+
+        config = json.loads(config_path.read_text())
+        self.name = config.get("name", self.name)
+        self._params = config.get("params", {})
+        self._is_trained = config.get("is_trained", False)
+
+        if model_path.exists():
+            try:
+                with open(model_path, "rb") as f:
+                    state = pickle.load(f)
+                self._load_model_state(state)
+            except Exception as e:
+                logger.warning(f"Could not deserialize model state for {self.name}: {e}")
+
+        self.model_path = path
+        logger.info(f"Loaded strategy {self.name} from {path.parent}/")
+
+    def _get_model_state(self):
+        """Override in subclass to return serializable model state (weights, etc.)."""
+        return None
+
+    def _load_model_state(self, state):
+        """Override in subclass to restore model state from serialized data."""
         self._is_trained = True
-        logger.info(f"Loaded strategy {self.name} from {path}")
 
     @property
     def is_trained(self) -> bool:

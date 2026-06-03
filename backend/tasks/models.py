@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 class TaskCreate(BaseModel):
     name: str
-    type: str = Field(..., description="Task type: training, backtest, hpo, factor_mining, factor_testing, data_update")
+    type: str = Field(..., description="Task type: training, backtest, hpo, factor_mining, factor_testing, factor_compute")
     params: dict = Field(default_factory=dict)
     env: str | None = Field(default=None, description="Training env name: rl, qlib, optuna, factor. Auto-inferred from type if not set.")
     priority: int = Field(default=0, ge=-10, le=10)

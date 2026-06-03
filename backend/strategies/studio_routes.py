@@ -553,6 +553,44 @@ async def deploy_strategy(req: DeployStudioRequest):
     # Determine target accounts
     account_ids = req.account_ids or record.account_ids
 
+    # For factor strategies, also deploy to paper engine
+    if record.strategy_type == "factor" and record.factor_names:
+        try:
+            from backend.core.db import query, execute
+            import json
+
+            # If no account specified, create a default paper account
+            if not account_ids:
+                acct_id = f"paper_{uuid.uuid4().hex[:8]}"
+                execute(
+                    "INSERT INTO paper_pnl (id, account_id, data) VALUES (%s, %s, %s)",
+                    (acct_id, acct_id, json.dumps({"total_value": record.config.get("initial_capital", 1000000)})),
+                )
+                account_ids = [acct_id]
+
+            # Deploy factor config to paper engine for each account
+            for acct_id in account_ids:
+                deploy_payload = {
+                    "factors": record.factor_names,
+                    "method": record.config.get("method", "equal"),
+                    "top_n": record.config.get("top_n", 30),
+                    "stock_pool": record.config.get("stock_pool", ""),
+                }
+                try:
+                    async with httpx.AsyncClient(timeout=30) as paper_client:
+                        paper_resp = await paper_client.post(
+                            f"http://127.0.0.1:8200/api/paper/accounts/{acct_id}/deploy",
+                            json=deploy_payload,
+                        )
+                        if paper_resp.status_code == 200:
+                            logger.info("Deployed factor portfolio to paper account %s", acct_id)
+                        else:
+                            logger.warning("Paper engine deploy failed for %s: %s", acct_id, paper_resp.text)
+                except Exception as e:
+                    logger.warning("Could not reach paper engine for account %s: %s", acct_id, e)
+        except Exception as e:
+            logger.warning("Paper engine integration skipped: %s", e)
+
     terminal_url = QMT_TERMINAL_URL
     terminal_payload = {
         "strategy_id": record.id,

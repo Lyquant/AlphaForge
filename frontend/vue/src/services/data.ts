@@ -1,13 +1,5 @@
 import api from './client'
 
-export const sourcesApi = {
-  list: () => api.get('/data/sources').then(r => (r as any) as any[]),
-  create: (data: object) => api.post('/data/sources', data),
-  delete: (sourceId: string) => api.delete(`/data/sources/${sourceId}`),
-  testConnection: (sourceId: string) => api.post(`/data/sources/${sourceId}/test-connection`),
-  sync: (sourceId: string, data: object) => api.post(`/data/sources/${sourceId}/sync`, data),
-}
-
 export const paperApi = {
   createAccount: (data: object) => api.post('/paper/accounts', data),
   listAccounts: () => api.get('/paper/accounts').then(r => (r as any) as any[]),
@@ -21,34 +13,26 @@ export const paperApi = {
   getEquity: (id: string) => api.get(`/paper/accounts/${id}/equity`),
   getOrders: (id: string, limit?: number) => api.get(`/paper/accounts/${id}/orders`, { params: { limit } }),
   getPositions: (id: string) => api.get(`/paper/accounts/${id}/positions`),
+  deployFactor: (id: string, data: { factors: string[]; method?: string; top_n?: number }) => api.post(`/paper/accounts/${id}/deploy`, data),
+  execute: (id: string) => api.post(`/paper/accounts/${id}/execute`),
+  backfill: (id: string) => api.post(`/paper/accounts/${id}/backfill`),
+  getStatus: (id: string) => api.get(`/paper/accounts/${id}/status`),
+  getSignals: (id: string) => api.get(`/paper/accounts/${id}/signals`),
 }
 
-export const syncJobsApi = {
-  list: (sourceId?: string) => api.get('/data/sync-jobs', { params: { source_id: sourceId } }),
-  cancel: (jobId: string) => api.post(`/data/sync-jobs/${jobId}/cancel`),
+export const syncApi = {
+  trigger: (frequency: string) => api.post('/data/sync', { frequency }),
+  status: () => api.get('/data/sync-status').then(r => (r as any) as any[]),
+  history: (frequency?: string) => api.get('/data/sync-history', { params: frequency ? { frequency } : {} }).then(r => (r as any) as any[]),
 }
 
-export const qualityApi = {
-  healthScore: () => api.get('/data/quality/health-score'),
-  issues: (status?: string) => api.get('/data/quality/issues', { params: { status } }),
-  getIssue: (issueId: string) => api.get(`/data/quality/issues/${issueId}`),
-  fixIssue: (issueId: string) => api.post(`/data/quality/issues/${issueId}/fix`),
-  ignoreIssue: (issueId: string) => api.post(`/data/quality/issues/${issueId}/ignore`),
-  runCheck: () => api.post('/data/quality/run-check'),
-  checks: () => api.get('/data/quality/checks'),
-}
-
-export const storageApi = {
-  stats: () => api.get('/data/storage/stats'),
-  volumes: () => api.get('/data/storage/volumes'),
-  getByType: () => api.get('/data/storage/by-type'),
-  getVolume: (volumeId: string) => api.get(`/data/storage/volumes/${volumeId}`),
-  refresh: (volumeId: string) => api.post(`/data/storage/volumes/${volumeId}/refresh`),
-  clearCache: (volumeId: string) => api.post(`/data/storage/volumes/${volumeId}/clear-cache`),
+export const settingsApi = {
+  get: () => api.get('/data/settings').then(r => (r as any) as any),
+  update: (data: object) => api.put('/data/settings', data),
 }
 
 export const catalogApi = {
-  list: () => api.get('/data/catalog').then(r => (r as any) as { assets: any[]; total: number }),
+  list: (offset = 0, limit = 50) => api.get('/data/catalog', { params: { offset, limit } }).then(r => (r as any) as { assets: any[]; total: number; summary: any }),
   summary: () => api.get('/data/catalog/summary'),
   stats: () => api.get('/data/catalog/stats'),
 }
@@ -61,4 +45,34 @@ export const poolsApi = {
   delete: (id: string) => api.delete(`/data/pools/${id}`),
   addSymbols: (id: string, symbols: string[]) => api.post(`/data/pools/${id}/symbols`, symbols),
   removeSymbol: (id: string, symbol: string) => api.delete(`/data/pools/${id}/symbols/${symbol}`),
+}
+
+export const financialApi = {
+  /** 获取日线行情数据 */
+  dailyHistory: (symbol: string, limit = 500) =>
+    api.get('/data/history/daily', { params: { symbol, limit } }).then(r => (r as any) as any[]),
+  /** 资产负债表 */
+  balance: (code: string, reportType = 'annual', limit = 10) =>
+    api.get('/data/financial/balance', { params: { code, report_type: reportType, limit } }).then(r => (r as any) as any[]),
+  /** 利润表 */
+  income: (code: string, reportType = 'annual', limit = 10) =>
+    api.get('/data/financial/income', { params: { code, report_type: reportType, limit } }).then(r => (r as any) as any[]),
+  /** 现金流量表 */
+  cashflow: (code: string, reportType = 'annual', limit = 10) =>
+    api.get('/data/financial/cashflow', { params: { code, report_type: reportType, limit } }).then(r => (r as any) as any[]),
+  /** 财务指标 */
+  indicators: (code: string, reportType = 'annual', limit = 10) =>
+    api.get('/data/financial/indicators', { params: { code, report_type: reportType, limit } }).then(r => (r as any) as any[]),
+  /** 估值数据 */
+  valuation: (code: string, startDate?: string, endDate?: string, limit = 500) =>
+    api.get('/data/financial/valuation', { params: { code, start_date: startDate, end_date: endDate, limit } }).then(r => (r as any) as any[]),
+  /** 股票基本信息 */
+  stockInfo: (code: string) =>
+    api.get('/data/financial/stock-info', { params: { code } }).then(r => (r as any) as any),
+  /** 财务同步状态 */
+  syncStatus: () =>
+    api.get('/data/sync/financial/status').then(r => (r as any) as any),
+  /** 触发财务同步 */
+  triggerSync: (reportType = 'annual') =>
+    api.post('/data/sync/financial', { report_type: reportType }),
 }

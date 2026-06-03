@@ -2,59 +2,33 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { liveApi } from '../services/live'
+import { usePolling, useFormatting } from '../composables'
+import { useTradingStore } from '../stores/trading'
 
-interface AccountSummary {
-  account_id: string
-  account_type: string
-  name: string
-  connected: boolean
-  strategy_count: number
-  position_count: number
-}
-
-const accounts = ref<AccountSummary[]>([])
-const loading = ref(false)
-const autoRefresh = ref(true)
-const refreshTimer = ref<ReturnType<typeof setInterval> | null>(null)
 const router = useRouter()
+const tradingStore = useTradingStore()
+const { fmtDuration } = useFormatting()
 
-async function fetchAccounts() {
-  loading.value = true
-  try {
-    const res = await liveApi.accounts().catch(() => ({ accounts: [] }))
-    accounts.value = ((res as any).accounts || []).filter((a: AccountSummary) => a.account_type === 'live')
-  } finally {
-    loading.value = false
-  }
+const { start: startPolling, stop: stopPolling } = usePolling(
+  tradingStore.refreshAccounts,
+  15000,
+)
+
+const autoRefresh = ref(true)
+
+function toggleAutoRefresh() {
+  autoRefresh.value ? startPolling() : stopPolling()
 }
 
 function openAccount(id: string) {
   router.push(`/live-trading/${id}`)
 }
 
-function startAutoRefresh() {
-  stopAutoRefresh()
-  refreshTimer.value = setInterval(fetchAccounts, 15000)
-}
-
-function stopAutoRefresh() {
-  if (refreshTimer.value) {
-    clearInterval(refreshTimer.value)
-    refreshTimer.value = null
-  }
-}
-
-function toggleAutoRefresh() {
-  if (autoRefresh.value) startAutoRefresh()
-  else stopAutoRefresh()
-}
-
-onMounted(() => {
-  fetchAccounts()
-  if (autoRefresh.value) startAutoRefresh()
+onMounted(async () => {
+  await tradingStore.refreshAccounts()
+  if (autoRefresh.value) startPolling()
 })
-
-onUnmounted(() => { stopAutoRefresh() })
+onUnmounted(stopPolling)
 </script>
 
 <template>
@@ -66,8 +40,8 @@ onUnmounted(() => { stopAutoRefresh() })
           <input type="checkbox" v-model="autoRefresh" @change="toggleAutoRefresh" />
           Auto Refresh (15s)
         </label>
-        <button class="btn btn-primary btn-sm" @click="fetchAccounts" :disabled="loading">
-          {{ loading ? 'Refreshing...' : 'Refresh Now' }}
+        <button class="btn btn-primary btn-sm" @click="tradingStore.refreshAccounts" :disabled="tradingStore.loading">
+          {{ tradingStore.loading ? 'Refreshing...' : 'Refresh Now' }}
         </button>
       </div>
     </div>
@@ -76,8 +50,7 @@ onUnmounted(() => { stopAutoRefresh() })
       <table class="af account-table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>ID</th>
+            <th>Account ID</th>
             <th>Positions</th>
             <th>Strategies</th>
             <th>Status</th>
@@ -85,8 +58,7 @@ onUnmounted(() => { stopAutoRefresh() })
           </tr>
         </thead>
         <tbody>
-          <tr v-for="acct in accounts" :key="acct.account_id" class="table-row" @click="openAccount(acct.account_id)">
-            <td class="name-cell"><span class="acct-link">{{ acct.name }}</span></td>
+          <tr v-for="acct in tradingStore.liveAccounts" :key="acct.account_id" class="table-row" @click="openAccount(acct.account_id)">
             <td class="mono">{{ acct.account_id }}</td>
             <td>{{ acct.position_count }}</td>
             <td>{{ acct.strategy_count }}</td>
@@ -100,7 +72,7 @@ onUnmounted(() => { stopAutoRefresh() })
           </tr>
         </tbody>
       </table>
-      <p v-if="accounts.length === 0" class="empty">No live trading accounts configured.</p>
+      <p v-if="tradingStore.accounts.length === 0" class="empty">No live trading accounts configured.</p>
     </div>
   </div>
 </template>

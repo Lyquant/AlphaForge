@@ -1,93 +1,81 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { miningApi } from '@/services/factors'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
+import { miningApi, factorsApi } from '@/services/factors'
+import { usePolling, useStatusColor } from '../composables'
 
 interface MiningJob {
-  id: string
-  name: string
-  template: string
-  status: 'running' | 'completed' | 'failed' | 'cancelled'
-  progress: number
-  created_at: string
-  completed_at: string | null
-  results: Array<{ factor_count?: number }>
+  id: string; name: string; stock_pool: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  progress: number; created_at: string; completed_at: string | null;
+  total_candidates: number; passed: number;
+  results: Array<{ name: string; category: string; ic_mean: number; ic_ir: number; ic_positive_ratio: number; score: number; passed: boolean; symbol_count: number; date_count: number; params?: Record<string, any> }>;
+  error: string | null;
 }
 
-interface Template {
-  id: string
-  name: string
-  description: string
-  factor_count: number
-}
-
+const router = useRouter()
+const { statusColor } = useStatusColor()
 const jobs = ref<MiningJob[]>([])
-const templates = ref<Template[]>([])
+const pools = ref<any[]>([])
 const loading = ref(false)
-const pollTimer = ref<ReturnType<typeof setInterval> | null>(null)
+const expandedJobs = ref<Set<string>>(new Set())
+const showCreate = ref(false)
+const submitError = ref('')
+const submitting = ref(false)
+const newJob = ref({ name: '', stock_pool: '', min_abs_ic: 0.02, min_ir: 0.15, min_symbols: 50 })
 
 async function loadData() {
   loading.value = true
   try {
-    const [jobsRes, tplRes] = await Promise.all([
-      miningApi.listJobs(),
-      miningApi.templates(),
-    ])
-    jobs.value = ((jobsRes as any).jobs || []).map((j: any) => ({
-      id: j.id,
-      name: j.name,
-      template: j.template,
-      status: j.status,
-      progress: j.progress ?? 0,
-      created_at: j.created_at?.slice(0, 16).replace('T', ' ') || '',
-      results: j.results || [],
-    }))
-    templates.value = (tplRes as any).templates || []
-  } catch {
-    jobs.value = []
-    templates.value = []
-  } finally {
-    loading.value = false
-  }
+    const jobsRes = await miningApi.listJobs()
+    jobs.value = ((jobsRes as any).jobs || []).map((j: any) => {
+      const params = j.params || {}; const metrics = j.metrics || {}
+      const results = (metrics.top_factors || []).map((tf: any) => ({
+        name: tf.name, category: 'mining', ic_mean: tf.ic_mean || 0, ic_ir: tf.ic_ir || 0,
+        ic_positive_ratio: tf.ic_positive_ratio || 0, score: tf.score || 0, passed: true,
+        symbol_count: 0, date_count: 0, params: {},
+      })) || []
+      return {
+        id: j.id, name: j.name, stock_pool: params.stock_pool || 'all', status: j.status,
+        progress: j.progress ?? 0, created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
+        completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
+        total_candidates: metrics.total_candidates || 0, passed: metrics.passed || 0,
+        results: results.sort((a: any, b: any) => b.score - a.score), error: j.error,
+      }
+    })
+  } catch { jobs.value = [] } finally { loading.value = false }
 }
 
-const showCreate = ref(false)
-const newJob = ref({ name: '', template: '' })
+async function loadPools() {
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+}
 
 async function startMining() {
-  if (!newJob.value.name || !newJob.value.template) return
+  if (!newJob.value.name) return
+  submitting.value = true; submitError.value = ''
   try {
-    await miningApi.createJob({
-      name: newJob.value.name,
-      template: newJob.value.template.toLowerCase().replace(/\s+/g, '_'),
-    })
-    showCreate.value = false
-    newJob.value = { name: '', template: '' }
-    loadData()
-  } catch (e: any) {
-    console.error('Mining job creation failed:', e)
-  }
+    await miningApi.createJob({ name: newJob.value.name, stock_pool: newJob.value.stock_pool, min_abs_ic: newJob.value.min_abs_ic, min_ir: newJob.value.min_ir, min_symbols: newJob.value.min_symbols })
+    showCreate.value = false; newJob.value = { name: '', stock_pool: '', min_abs_ic: 0.02, min_ir: 0.15, min_symbols: 50 }
+    await loadData()
+  } catch (e: any) { submitError.value = e?.response?.data?.detail || e?.message || 'Failed to start mining job' }
+  finally { submitting.value = false }
 }
 
-function getStatusBadge(status: string) {
-  const map: Record<string, string> = { completed: 'green', running: 'amber', failed: 'red', cancelled: 'blue' }
-  return map[status] || 'blue'
+function toggleExpand(jobId: string) {
+  if (expandedJobs.value.has(jobId)) expandedJobs.value.delete(jobId)
+  else expandedJobs.value.add(jobId)
+  expandedJobs.value = new Set(expandedJobs.value)
 }
 
-function startPolling() {
-  pollTimer.value = setInterval(() => {
-    const hasRunning = jobs.value.some(j => j.status === 'running')
-    if (hasRunning) loadData()
-  }, 5000)
-}
+function goToAnalysis(factorName: string) { router.push(`/factor/${encodeURIComponent(factorName)}`) }
 
-onMounted(() => {
-  loadData()
-  startPolling()
-})
+const { start: startPolling, stop: stopPolling } = usePolling(async () => {
+  const hasRunning = jobs.value.some(j => j.status === 'running')
+  if (hasRunning) await loadData()
+}, 3000)
 
-onUnmounted(() => {
-  if (pollTimer.value) clearInterval(pollTimer.value)
-})
+onMounted(() => { loadData(); loadPools(); startPolling() })
+onUnmounted(stopPolling)
 </script>
 
 <template>
@@ -96,77 +84,114 @@ onUnmounted(() => {
       <h2>Factor Mining</h2>
       <button class="btn btn-primary btn-sm" @click="showCreate = true">+ New Mining Job</button>
     </div>
-
-    <div class="section-title">Mining Templates</div>
-    <div class="grid grid-3" style="margin-bottom: 20px;">
-      <div v-for="t in templates" :key="t.id" class="template-card" @click="newJob.template = t.name; showCreate = true">
-        <div class="template-info">
-          <div class="template-name">{{ t.name }}</div>
-          <div class="template-desc">{{ t.description }} ({{ t.factor_count }} factors)</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="section-title">Mining History</div>
-    <div v-if="loading" class="loading-state">Loading...</div>
-    <div v-else-if="jobs.length" class="card">
-      <table class="af">
-        <thead>
-          <tr>
-            <th>Job</th>
-            <th>Status</th>
-            <th>Template</th>
-            <th>Progress</th>
-            <th>Created</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="job in jobs" :key="job.id">
-            <td class="name-cell">{{ job.name }}</td>
-            <td><span class="badge" :class="getStatusBadge(job.status)">{{ job.status }}</span></td>
-            <td><span class="badge blue">{{ job.template }}</span></td>
-            <td>
-              <div class="progress-cell" v-if="job.status === 'running'">
-                <div class="mini-bar"><div class="mini-fill" :style="{ width: job.progress + '%' }"></div></div>
-                <span>{{ job.progress }}%</span>
-              </div>
-              <span v-else>-</span>
-            </td>
-            <td class="date-cell">{{ job.created_at }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <div v-else class="empty-state">No mining jobs yet</div>
-
-    <div class="info-section">
-      <div class="info-content">
-        <div class="info-title">How Factor Mining Works</div>
-        <div class="info-text">
-          Factor mining automatically generates candidate factors by combining technical indicators,
-          price patterns, and fundamental metrics. The system evaluates each candidate using IC, IR,
-          and statistical significance to identify promising factors.
-        </div>
-      </div>
-    </div>
+    <p class="section-desc">Explores factor parameter space and screens by IC quality. Passing factors are automatically saved to the registry.</p>
 
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate = false">
-      <div class="modal-content">
+      <div class="modal">
         <h3>New Mining Job</h3>
-        <div class="form-row">
-          <label>Job Name</label>
-          <input v-model="newJob.name" class="input" placeholder="e.g. Momentum Factors Mining" />
+        <div class="form-group"><label>Job Name</label><input v-model="newJob.name" type="text" placeholder="e.g., explore-v1" /></div>
+        <div class="form-group"><label>Stock Pool</label>
+          <select v-model="newJob.stock_pool"><option value="">All Stocks</option><option v-for="p in pools" :key="p.id" :value="p.name">{{ p.name }}</option></select>
         </div>
         <div class="form-row">
-          <label>Template</label>
-          <select v-model="newJob.template" class="input">
-            <option value="">Select template...</option>
-            <option v-for="t in templates" :key="t.id" :value="t.name">{{ t.name }}</option>
-          </select>
+          <div class="form-group"><label>Min |IC| Mean</label><input v-model.number="newJob.min_abs_ic" type="number" step="0.005" min="0" /></div>
+          <div class="form-group"><label>Min |IC| IR</label><input v-model.number="newJob.min_ir" type="number" step="0.05" min="0" /></div>
+          <div class="form-group"><label>Min Symbols</label><input v-model.number="newJob.min_symbols" type="number" step="10" min="10" /></div>
         </div>
-        <div class="dialog-actions">
+        <div v-if="submitError" class="error-msg">{{ submitError }}</div>
+        <div class="modal-actions">
           <button class="btn btn-sm" @click="showCreate = false">Cancel</button>
-          <button class="btn btn-primary btn-sm" @click="startMining">Start Mining</button>
+          <button class="btn btn-primary btn-sm" :disabled="submitting" @click="startMining">{{ submitting ? 'Starting...' : 'Start Mining' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="loading && jobs.length === 0" class="loading">Loading...</div>
+    <div v-else-if="jobs.length === 0" class="empty-state">No mining jobs yet. Click "+ New Mining Job" to start.</div>
+    <div v-else>
+      <div v-for="job in jobs" :key="job.id" class="card mining-job">
+        <div class="job-header">
+          <div class="job-title-row">
+            <button class="expand-btn" @click="toggleExpand(job.id)">
+              <span class="expand-arrow" :class="{ open: expandedJobs.has(job.id) }">▸</span>
+              <span class="job-name">{{ job.name }}</span>
+            </button>
+            <span class="badge pool-badge">{{ job.stock_pool || 'all' }}</span>
+            <span class="status-dot" :style="{ background: statusColor(job.status) }">{{ job.status }}</span>
+          </div>
+        </div>
+
+        <div v-if="job.status === 'running'" class="progress-section">
+          <div class="progress-bar"><div class="progress-fill" :style="{ width: job.progress + '%' }"></div></div>
+          <div class="progress-stats">
+            <span>Progress: {{ job.progress }}%</span>
+            <span>Evaluated: {{ job.results.length }} / {{ job.total_candidates }}</span>
+            <span>Passed so far: <strong class="pass-count">{{ job.passed }}</strong></span>
+          </div>
+        </div>
+
+        <div v-if="job.error" class="error-msg">Error: {{ job.error }}</div>
+
+        <div v-if="expandedJobs.has(job.id)" class="results-section">
+          <div v-if="job.status === 'running' && job.results.length > 0" class="live-results">
+            <div class="results-header"><span class="live-indicator">● Live</span><span>{{ job.results.length }} / {{ job.total_candidates }} evaluated</span></div>
+            <table>
+              <thead><tr><th>#</th><th>Factor</th><th>Category</th><th>IC Mean</th><th>IC IR</th><th>Hit Rate</th><th>Score</th><th>Status</th></tr></thead>
+              <tbody>
+                <tr v-for="(r, idx) in job.results" :key="r.name" :class="{ passed: r.passed }">
+                  <td>{{ idx + 1 }}</td>
+                  <td class="mono"><span class="factor-link" @click="goToAnalysis(r.name)">{{ r.name }}</span></td>
+                  <td>{{ r.category }}</td>
+                  <td :class="r.ic_mean >= 0 ? 'pos' : 'neg'">{{ r.ic_mean.toFixed(4) }}</td>
+                  <td :class="r.ic_ir >= 0 ? 'pos' : 'neg'">{{ r.ic_ir.toFixed(4) }}</td>
+                  <td>{{ (r.ic_positive_ratio * 100).toFixed(1) }}%</td>
+                  <td><strong>{{ r.score.toFixed(1) }}</strong></td>
+                  <td><span v-if="r.passed" class="pass-badge">PASS</span><span v-else class="fail-label">filtered</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-else-if="job.status === 'completed' && job.results.length > 0" class="completed-results">
+            <div class="results-header"><span>{{ job.results.length }} factors evaluated</span><span class="pass-summary"><strong class="pass-count">{{ job.passed }}</strong> passed screening</span></div>
+            <div v-if="job.results.some(r => r.passed)" class="factor-group">
+              <h4 class="group-title">✓ Passed Factors ({{ job.passed }})</h4>
+              <table>
+                <thead><tr><th>#</th><th>Factor</th><th>Category</th><th>IC Mean</th><th>IC IR</th><th>Hit Rate</th><th>Score</th><th>Symbols</th><th>Action</th></tr></thead>
+                <tbody>
+                  <tr v-for="(r, idx) in job.results.filter(r => r.passed)" :key="r.name" class="passed-row">
+                    <td>{{ idx + 1 }}</td>
+                    <td class="mono"><span class="factor-link" @click="goToAnalysis(r.name)">{{ r.name }}</span></td>
+                    <td>{{ r.category }}</td>
+                    <td :class="r.ic_mean >= 0 ? 'pos' : 'neg'">{{ r.ic_mean.toFixed(4) }}</td>
+                    <td :class="r.ic_ir >= 0 ? 'pos' : 'neg'">{{ r.ic_ir.toFixed(4) }}</td>
+                    <td>{{ (r.ic_positive_ratio * 100).toFixed(1) }}%</td>
+                    <td><strong>{{ r.score.toFixed(1) }}</strong></td>
+                    <td>{{ r.symbol_count }}</td>
+                    <td><button class="btn btn-xs" @click="goToAnalysis(r.name)">Analyze</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="job.results.some(r => !r.passed)" class="factor-group">
+              <h4 class="group-title">Filtered Out ({{ job.results.length - job.passed }})</h4>
+              <table>
+                <thead><tr><th>#</th><th>Factor</th><th>Category</th><th>IC Mean</th><th>IC IR</th><th>Score</th></tr></thead>
+                <tbody>
+                  <tr v-for="(r, idx) in job.results.filter(r => !r.passed)" :key="r.name">
+                    <td>{{ idx + 1 }}</td>
+                    <td class="mono"><span class="factor-link" @click="goToAnalysis(r.name)">{{ r.name }}</span></td>
+                    <td>{{ r.category }}</td>
+                    <td :class="r.ic_mean >= 0 ? 'pos' : 'neg'">{{ r.ic_mean.toFixed(4) }}</td>
+                    <td :class="r.ic_ir >= 0 ? 'pos' : 'neg'">{{ r.ic_ir.toFixed(4) }}</td>
+                    <td>{{ r.score.toFixed(1) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div v-else-if="job.status === 'completed' && job.results.length === 0" class="no-results">No factors evaluated. Check error logs.</div>
         </div>
       </div>
     </div>
@@ -174,44 +199,57 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.section-title { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 12px; }
-
-.template-card {
-  display: flex; align-items: center; gap: 12px;
-  background: var(--card); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 14px; cursor: pointer;
-  transition: all 0.12s;
-}
-.template-card:hover { border-color: var(--primary); box-shadow: 0 2px 8px rgba(59,130,246,0.15); }
-.template-name { font-size: 13px; font-weight: 600; }
-.template-desc { font-size: 11px; color: var(--text2); }
-
-.name-cell { font-weight: 500; }
-
-.badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: 500; }
-.badge.green { background: #d1fae5; color: #065f46; }
-.badge.amber { background: #fef3c7; color: #92400e; }
-.badge.red { background: #fee2e2; color: #991b1b; }
-.badge.blue { background: #dbeafe; color: #1e40af; }
-
-.date-cell { font-size: 11px; color: var(--text2); }
-
-.info-section { display: flex; gap: 12px; margin-top: 20px; padding: 16px; background: var(--bg); border-radius: var(--radius); }
-.info-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-.info-text { font-size: 12px; color: var(--text2); line-height: 1.5; }
-
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-.form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-.form-row label { font-size: 13px; color: var(--text2); min-width: 100px; }
-.input { flex: 1; padding: 6px 10px; font-size: 13px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
-
-.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 1000; }
-.modal-content { background: var(--card); border-radius: var(--radius); padding: 24px; width: 420px; box-shadow: var(--shadow); }
-.modal-content h3 { margin: 0 0 16px; font-size: 16px; }
-
-.progress-cell { display: flex; align-items: center; gap: 8px; }
-.mini-bar { flex: 1; height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; min-width: 60px; }
-.mini-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #059669); border-radius: 3px; }
-
-.loading-state, .empty-state { text-align: center; padding: 32px; color: var(--text2); }
+.section-desc { font-size: 12px; color: var(--text2); margin-bottom: 16px; }
+.mining-job { margin-bottom: 12px; cursor: default; }
+.job-title-row { display: flex; align-items: center; gap: 8px; }
+.expand-btn { background: none; border: none; cursor: pointer; padding: 0; display: flex; align-items: center; gap: 4px; }
+.expand-arrow { font-size: 10px; transition: transform 0.2s; display: inline-block; }
+.expand-arrow.open { transform: rotate(90deg); }
+.job-name { font-weight: 600; font-size: 13px; color: var(--text); }
+.pool-badge { font-size: 9px; background: var(--hover); padding: 2px 6px; border-radius: 3px; }
+.status-dot { font-size: 10px; padding: 2px 8px; border-radius: 3px; color: white; text-transform: capitalize; }
+.progress-section { margin: 8px 0; }
+.progress-bar { height: 4px; background: var(--border); border-radius: 2px; }
+.progress-fill { height: 100%; background: var(--primary); border-radius: 2px; transition: width 0.3s; }
+.progress-stats { display: flex; gap: 16px; font-size: 11px; color: var(--text2); margin-top: 4px; }
+.pass-count { color: #059669; }
+.error-msg { font-size: 11px; color: #dc2626; margin-top: 8px; }
+.results-section { margin-top: 12px; }
+.results-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 11px; color: var(--text2); }
+.live-indicator { color: #dc2626; font-weight: 600; animation: pulse 1.5s infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+table { width: 100%; border-collapse: collapse; font-size: 11px; }
+th { text-align: left; padding: 5px 8px; color: var(--text2); font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.mono { font-family: var(--mono); }
+.pos { color: #059669; }
+.neg { color: #dc2626; }
+.passed { background: rgba(5, 150, 105, 0.05); }
+.passed-row { background: rgba(5, 150, 105, 0.08); }
+.factor-link { color: var(--primary); cursor: pointer; text-decoration: none; font-weight: 500; }
+.factor-link:hover { text-decoration: underline; }
+.pass-badge { font-size: 9px; padding: 1px 5px; border-radius: 2px; background: #059669; color: white; font-weight: 600; }
+.fail-label { font-size: 9px; color: var(--text2); }
+.factor-group { margin-top: 12px; }
+.group-title { font-size: 12px; margin: 0 0 6px; color: var(--text); }
+.group-title:first-child { color: #059669; }
+.no-results { text-align: center; padding: 20px; color: var(--text2); font-size: 12px; }
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 100; }
+.modal { background: #1e1e1e; color: #e0e0e0; border: 1px solid #333; border-radius: 10px; padding: 24px; width: 420px; max-width: 90vw; box-shadow: 0 8px 32px rgba(0,0,0,0.5); }
+.modal h3 { margin: 0 0 16px; font-size: 15px; font-weight: 600; color: #fff; }
+.form-group { margin-bottom: 14px; }
+.form-group label { display: block; font-size: 12px; color: #999; margin-bottom: 6px; font-weight: 500; }
+.form-group input, .form-group select { width: 100%; padding: 8px 10px; border: 1px solid #444; border-radius: 6px; background: #2a2a2a; color: #e0e0e0; font-size: 13px; }
+.form-group input:focus, .form-group select:focus { outline: none; border-color: var(--primary); }
+.form-row { display: flex; gap: 12px; }
+.form-row .form-group { flex: 1; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.modal-actions .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.empty-state { text-align: center; padding: 40px; color: var(--text2); font-size: 12px; }
+.loading { text-align: center; padding: 30px; color: var(--text2); }
+.btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; }
+.btn:hover { opacity: 0.85; }
+.btn-primary { background: var(--primary); color: white; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-xs { padding: 2px 7px; font-size: 10px; background: var(--primary); color: white; }
 </style>

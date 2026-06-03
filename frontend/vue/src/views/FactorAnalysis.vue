@@ -1,22 +1,32 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { factorsApi } from '@/services/factors'
 import * as echarts from 'echarts'
 
 const route = useRoute()
+const router = useRouter()
 
-const factorName = ref((route.params.factor as string) || '')
+const factorName = ref('')
+const libId = ref('')
+const libName = ref('')
 const loading = ref(false)
 const error = ref('')
+const showFormula = ref(false)
+
+function createPortfolio() {
+  router.push({ path: '/factor-portfolio', query: { factors: factorName.value } })
+}
+
+let icChart: echarts.ECharts | null = null
+let navChart: echarts.ECharts | null = null
+let lsChart: echarts.ECharts | null = null
 
 interface AnalysisResult {
-  factor_name: string
-  category: string
-  description: string
-  formula: string
-  symbol_count: number
-  date_count: number
+  id?: string; analysis_id?: string; library_id?: string; library_name?: string
+  stock_pool?: string; factor_pool?: string; factor_name?: string
+  category: string; description: string; formula: string
+  symbol_count: number; date_count: number
   ic_stats: {
     ic_mean: number; ic_ir: number; ic_std: number; ic_positive_ratio: number
     ic_abs_mean: number; t_stat: number; monotonicity: number; quality_score: number
@@ -27,40 +37,61 @@ interface AnalysisResult {
   decay: Array<{ lag: number; ic: number }>
   period_stats: Array<{ period: string; ic: number; ir: number; rankIC: number }>
   peer_correlation: Array<{ factor: string; correlation: number }>
-  // ── Economic Value ──
   n_groups: number
   nav: Array<{ date: string; LS: number; [key: string]: string | number }>
   ls_cumulative: Array<{ date: string; ls_return: number; cumulative: number }>
   group_summary: Array<{ group: string; mean_return: number; annualized: number; sharpe: number }>
   stats: { total_dates: number; n_groups: number; mean_ls_return: number; ls_annualized: number; ls_sharpe: number; max_drawdown: number }
   signal_stability: { avg_rank_corr: number; avg_turnover: number; top10_turnover: number }
+  computed_at?: string
 }
 
 const result = ref<AnalysisResult | null>(null)
-const showFormula = ref(false)
 
-let icChart: echarts.ECharts | null = null
-let navChart: echarts.ECharts | null = null
-let lsChart: echarts.ECharts | null = null
+function getParams() {
+  const fn = (route.params.factor as string) || ''
+  const lid = (route.query.lib as string) || ''
+  return { factorName: fn, libId: lid }
+}
 
 async function runAnalysis() {
-  if (!factorName.value) return
-  loading.value = true
-  error.value = ''
-  result.value = null
+  const { factorName: fn, libId: lid } = getParams()
+  factorName.value = fn
+  libId.value = lid
+  if (!fn) return
+
+  loading.value = true; error.value = ''; result.value = null; libName.value = ''
   disposeCharts()
+
   try {
-    const resp = await factorsApi.analysis(factorName.value)
-    result.value = resp as any
+    if (lid) {
+      const resp = await factorsApi.analysis(fn, '', lid)
+      result.value = resp as any
+      if ((resp as any)?.library_name) libName.value = (resp as any).library_name
+    } else {
+      const resp = await factorsApi.analysis(fn)
+      result.value = resp as any
+    }
     await nextTick()
     setTimeout(renderAllCharts, 50)
   } catch (e: any) {
     error.value = e.response?.data?.detail || 'Analysis failed'
-  } finally { loading.value = false }
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(() => [route.params.factor, route.query.lib], () => { runAnalysis() })
+
+onMounted(() => { runAnalysis(); window.addEventListener('resize', handleResize) })
+onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handleResize) })
+
+function goBack() {
+  router.push('/factor-registry')
 }
 
 function fmtPct(v: number) { return (v * 100).toFixed(2) + '%' }
-function icClass(v: number) { return v > 0 ? 'positive' : v < 0 ? 'negative' : '' }
+function icClass(v: number) { return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
 function fmtDate(d: string) { return d.slice(5, 10) }
 function scoreClass(v: number) { if (v >= 70) return 'score-good'; if (v >= 40) return 'score-ok'; return 'score-weak' }
 function monoClass(v: number) { if (v >= 0.6) return 'positive'; if (v <= 0.3) return 'negative'; return '' }
@@ -68,58 +99,8 @@ function corrColor(c: number) { if (c > 0) return `rgba(5, 150, 105, ${Math.min(
 
 // ── Charts ──
 
-function renderAllCharts() {
-  renderIcChart()
-  renderNavChart()
-  renderLsChart()
-}
+function renderAllCharts() { renderIcChart(); renderNavChart(); renderLsChart() }
 
-function renderNavChart() {
-  const el = document.getElementById('nav-chart')
-  if (!el || !result.value) return
-  if (navChart) navChart.dispose()
-  navChart = echarts.init(el)
-  const nav = result.value.nav
-  if (!nav.length) return
-  const step = Math.max(1, Math.floor(nav.length / 80))
-  const data = nav.filter((_, i) => i % step === 0)
-  const dates = data.map(d => fmtDate(d.date))
-  const allColors = ['#dc2626', '#f59e0b', '#6b7280', '#059669', '#3b82f6', '#8b5cf6', '#06b6d4']
-  const n = result.value.n_groups
-  const groups = Array.from({ length: n }, (_, i) => `Q${i + 1}`).filter(g => data[0] && g in data[0])
-  const colors = allColors.slice(0, groups.length)
-  navChart.setOption({
-    grid: { top: 8, right: 16, bottom: 28, left: 48 },
-    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
-    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9 } },
-    tooltip: { trigger: 'axis' },
-    series: [
-      ...groups.map((g, i) => ({ name: g, type: 'line', data: data.map(d => (d as any)[g] ?? 1), smooth: true, lineStyle: { width: 1.5, color: colors[i] }, showSymbol: false })),
-      { name: 'LS', type: 'line', data: data.map(d => d.LS ?? 1), smooth: true, lineStyle: { width: 2, color: '#8b5cf6', type: 'dashed' }, showSymbol: false },
-    ],
-  })
-}
-
-function renderLsChart() {
-  const el = document.getElementById('ls-chart')
-  if (!el || !result.value) return
-  if (lsChart) lsChart.dispose()
-  lsChart = echarts.init(el)
-  const ls = result.value.ls_cumulative
-  if (!ls.length) return
-  const step = Math.max(1, Math.floor(ls.length / 80))
-  const data = ls.filter((_, i) => i % step === 0)
-  const dates = data.map(d => fmtDate(d.date))
-  lsChart.setOption({
-    grid: { top: 8, right: 16, bottom: 28, left: 48 },
-    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
-    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9, formatter: (v: number) => (v * 100).toFixed(0) + '%' } },
-    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `${arr[0]?.name}<br/>LS: ${((arr[0]?.value ?? 0) * 100).toFixed(2)}%` },
-    series: [{ type: 'line', data: data.map(d => d.cumulative), smooth: true, lineStyle: { width: 2, color: '#8b5cf6' }, showSymbol: false }],
-  })
-}
-
-/** Combined IC bar + Cumulative IC line */
 function renderIcChart() {
   const el = document.getElementById('ic-chart')
   if (!el || !result.value) return
@@ -145,6 +126,51 @@ function renderIcChart() {
   })
 }
 
+function renderNavChart() {
+  const el = document.getElementById('nav-chart')
+  if (!el || !result.value) return
+  if (navChart) navChart.dispose()
+  navChart = echarts.init(el)
+  const nav = result.value.nav
+  if (!nav.length) return
+  const step = Math.max(1, Math.floor(nav.length / 80))
+  const data = nav.filter((_: any, i: number) => i % step === 0)
+  const dates = data.map((d: any) => fmtDate(d.date))
+  const allColors = ['#dc2626', '#f59e0b', '#6b7280', '#059669', '#3b82f6', '#8b5cf6', '#06b6d4']
+  const n = result.value.n_groups
+  const groups = Array.from({ length: n }, (_: unknown, i: number) => `Q${i + 1}`).filter((g: string) => data[0] && g in data[0])
+  const colors = allColors.slice(0, groups.length)
+  navChart.setOption({
+    grid: { top: 8, right: 16, bottom: 28, left: 48 },
+    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
+    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9 } },
+    tooltip: { trigger: 'axis' },
+    series: [
+      ...groups.map((g: string, i: number) => ({ name: g, type: 'line', data: data.map((d: any) => (d as Record<string, unknown>)[g] ?? 1), smooth: true, lineStyle: { width: 1.5, color: colors[i] }, showSymbol: false })),
+      { name: 'LS', type: 'line', data: data.map((d: any) => d.LS ?? 1), smooth: true, lineStyle: { width: 2, color: '#8b5cf6', type: 'dashed' }, showSymbol: false },
+    ],
+  })
+}
+
+function renderLsChart() {
+  const el = document.getElementById('ls-chart')
+  if (!el || !result.value) return
+  if (lsChart) lsChart.dispose()
+  lsChart = echarts.init(el)
+  const ls = result.value.ls_cumulative
+  if (!ls.length) return
+  const step = Math.max(1, Math.floor(ls.length / 80))
+  const data = ls.filter((_: unknown, i: number) => i % step === 0)
+  const dates = data.map((d: any) => fmtDate(d.date))
+  lsChart.setOption({
+    grid: { top: 8, right: 16, bottom: 28, left: 48 },
+    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
+    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9, formatter: (v: number) => (v * 100).toFixed(0) + '%' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `${arr[0]?.name}<br/>LS: ${((arr[0]?.value ?? 0) * 100).toFixed(2)}%` },
+    series: [{ type: 'line', data: data.map((d: any) => d.cumulative), smooth: true, lineStyle: { width: 2, color: '#8b5cf6' }, showSymbol: false }],
+  })
+}
+
 function disposeCharts() {
   icChart?.dispose(); icChart = null
   navChart?.dispose(); navChart = null
@@ -156,27 +182,32 @@ function handleResize() {
   navChart?.resize()
   lsChart?.resize()
 }
-
-onMounted(() => { if (factorName.value) runAnalysis(); window.addEventListener('resize', handleResize) })
-onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handleResize) })
 </script>
 
 <template>
   <div>
     <div class="page-header">
-      <h2>{{ factorName }}</h2>
-      <button class="btn btn-sm" @click="$router.push('/factor-workspaces')">← Back to Workspaces</button>
+      <div>
+        <button class="back-btn" @click="goBack">← Back</button>
+        <h2 class="inline">{{ factorName }}</h2>
+        <span v-if="libName" class="lib-tag">{{ libName }}</span>
+      </div>
+      <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Create Portfolio</button>
     </div>
 
     <div v-if="error" class="error-banner">{{ error }}</div>
+    <div v-else-if="loading" class="loading">Loading...</div>
 
-    <template v-if="result">
-      <!-- ═══ Summary ═══ -->
+    <template v-else-if="result">
+      <!-- ═══ IC Analysis ═══ -->
+      <div class="section-title" style="margin-top: 16px">IC Analysis</div>
+
       <div class="summary-bar">
         <div class="summary-factor">
-          <span class="summary-name" :title="result.description">{{ result.factor_name }}</span>
-          <span class="summary-badge" v-if="result.category">{{ result.category }}</span>
-          <span class="summary-coverage">{{ result.symbol_count }} stocks × {{ result.date_count }} days</span>
+          <span class="summary-name" :title="result.description || result.factor_name">{{ result.factor_name || factorName }}</span>
+          <span v-if="result.category" class="summary-badge">{{ result.category }}</span>
+          <span v-if="result.stock_pool" class="summary-badge">Stocks: {{ result.stock_pool }}</span>
+          <span v-if="result.factor_pool" class="summary-badge">Factors: {{ result.factor_pool }}</span>
           <button v-if="result.formula" class="formula-btn" @click="showFormula = !showFormula">
             {{ showFormula ? 'Hide' : 'Show' }} Formula
           </button>
@@ -192,16 +223,12 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 
       <div v-show="showFormula && result.formula" class="formula-inline mono">{{ result.formula }}</div>
 
-      <!-- ═══ IC Analysis ═══ -->
-      <div class="section-title">IC Analysis</div>
-
-      <div class="card card-chart">
+      <div class="card card-chart" style="margin-top: 12px">
         <div id="ic-chart" style="height: 220px;"></div>
       </div>
 
-      <!-- IC Stats + Decay + Distribution -->
-      <div class="grid grid-3">
-        <div class="card card-table">
+      <div class="grid grid-3" style="margin-top: 12px">
+        <div class="card">
           <div class="card-title">Statistics</div>
           <table class="af stat-table">
             <tbody>
@@ -217,7 +244,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
             </tbody>
           </table>
         </div>
-        <div class="card card-table">
+        <div class="card">
           <div class="card-title">IC Decay</div>
           <table class="af stat-table">
             <thead><tr><th>Lag</th><th>IC</th></tr></thead>
@@ -229,7 +256,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
             </tbody>
           </table>
           <div class="card-title" style="margin-top: 12px;">Periods</div>
-          <table class="af stat-table" v-if="result.period_stats.length">
+          <table class="af stat-table" v-if="result.period_stats && result.period_stats.length">
             <thead><tr><th>Period</th><th>IC</th><th>IR</th></tr></thead>
             <tbody>
               <tr v-for="p in result.period_stats" :key="p.period">
@@ -240,7 +267,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
             </tbody>
           </table>
         </div>
-        <div class="card card-table">
+        <div class="card">
           <div class="card-title">IC Distribution</div>
           <div class="histogram" v-if="result.ic_histogram.length">
             <div v-for="b in result.ic_histogram" :key="b.bin" class="hist-bar-row">
@@ -251,7 +278,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
               <span class="hist-count">{{ b.count }}</span>
             </div>
           </div>
-          <div v-else class="placeholder" style="padding: 24px;"><p>No histogram data.</p></div>
+          <div v-else class="placeholder">No data</div>
         </div>
       </div>
 
@@ -271,7 +298,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         </div>
       </div>
 
-      <div class="grid grid-2" v-if="result.nav && result.nav.length">
+      <div class="grid grid-2" v-if="result.nav && result.nav.length" style="margin-top: 12px">
         <div class="card card-chart">
           <div class="card-title">Group NAV</div>
           <div id="nav-chart" style="height: 260px;"></div>
@@ -282,10 +309,10 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         </div>
       </div>
 
-      <div class="grid grid-2" v-if="result.nav && result.nav.length">
+      <div class="grid grid-2" v-if="result.nav && result.nav.length" style="margin-top: 12px">
         <div class="card card-table">
           <div class="card-title">Group Performance</div>
-          <table class="af stat-table" v-if="result.group_summary.length">
+          <table class="af stat-table" v-if="result.group_summary && result.group_summary.length">
             <thead><tr><th>Group</th><th>Mean Ret</th><th>Ann.</th><th>Sharpe</th></tr></thead>
             <tbody>
               <tr v-for="g in result.group_summary" :key="g.group">
@@ -312,7 +339,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <!-- ═══ Robustness ═══ -->
       <div class="section-title">Robustness</div>
 
-      <div class="card card-table" v-if="result.peer_correlation.length">
+      <div class="card card-table" v-if="result.peer_correlation && result.peer_correlation.length">
         <div class="card-title">Factor Correlation</div>
         <div class="heatmap">
           <div v-for="p in result.peer_correlation" :key="p.factor" class="heatmap-row">
@@ -327,32 +354,30 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         </div>
       </div>
     </template>
-
-    <div v-else-if="!loading" class="placeholder">
-      <p>Select a factor and run analysis.</p>
-    </div>
   </div>
 </template>
 
 <style scoped>
-/* ── Section titles ── */
+.page-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.page-header h2 { margin: 0; font-size: 18px; font-family: var(--mono); }
+.back-btn { background: none; border: none; color: var(--text2); cursor: pointer; font-size: 12px; padding: 0; }
+.back-btn:hover { color: var(--text); }
+.lib-tag { font-size: 11px; color: var(--text2); background: var(--hover); padding: 2px 8px; border-radius: 4px; }
+
 .section-title {
   font-size: 13px; font-weight: 600; color: var(--text2);
   text-transform: uppercase; letter-spacing: 0.04em;
-  margin: 20px 0 10px;
-  padding-bottom: 6px;
+  margin: 20px 0 10px; padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
 }
 
-/* ── Summary bar ── */
 .summary-bar {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 16px;
-  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
 }
 .summary-metric-bar { margin-bottom: 12px; }
 .summary-factor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.summary-name { font-size: 14px; font-weight: 600; font-family: var(--mono); cursor: help; }
+.summary-name { font-size: 14px; font-weight: 600; font-family: var(--mono); }
 .summary-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--text2); }
 .summary-coverage { font-size: 11px; color: var(--text2); }
 .summary-metrics { display: flex; align-items: center; gap: 20px; }
@@ -371,21 +396,20 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
   white-space: pre-wrap; line-height: 1.6;
 }
 
-/* ── Card variants ── */
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+.card-title { font-size: 10px; text-transform: uppercase; color: var(--text2); font-weight: 600; margin-bottom: 10px; }
 .card-chart { min-height: 0; margin-bottom: 12px; }
+.card-table { padding: 10px; }
 
-/* ── Grid overrides (globals.css uses auto-fit which collapses) ── */
 .grid { display: grid; gap: 12px; margin-bottom: 12px; }
 .grid-3 { grid-template-columns: repeat(3, 1fr); }
 .grid-2 { grid-template-columns: repeat(2, 1fr); }
 @media (max-width: 1100px) { .grid-3 { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 800px) { .grid-3, .grid-2 { grid-template-columns: 1fr; } }
 
-/* ── Stat tables ── */
 .stat-table td { padding: 4px 8px; }
 .stat-table td.label { color: var(--text2); font-size: 11px; width: 120px; }
 
-/* ── Histogram ── */
 .histogram { display: flex; flex-direction: column; gap: 2px; }
 .hist-bar-row { display: flex; align-items: center; gap: 6px; }
 .hist-label { font-size: 10px; color: var(--text2); font-family: var(--mono); min-width: 65px; text-align: right; }
@@ -393,7 +417,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .hist-bar-fill { height: 100%; background: var(--primary); border-radius: 2px; }
 .hist-count { font-size: 10px; color: var(--text2); min-width: 20px; }
 
-/* ── Heatmap ── */
 .heatmap { display: flex; flex-direction: column; gap: 3px; }
 .heatmap-row { display: flex; align-items: center; gap: 6px; }
 .heatmap-label { font-size: 9px; color: var(--text2); font-family: var(--mono); min-width: 100px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -408,6 +431,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .score-weak { color: var(--red); }
 
 .error-banner { background: #fef2f2; color: #dc2626; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
-.placeholder { text-align: center; padding: 24px; color: var(--text2); font-size: 12px; }
-.placeholder p { margin: 0; }
+.loading { text-align: center; color: var(--text2); padding: 30px; }
+.placeholder { text-align: center; color: var(--text2); padding: 20px; font-size: 12px; }
 </style>

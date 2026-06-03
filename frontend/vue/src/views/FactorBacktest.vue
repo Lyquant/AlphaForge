@@ -8,7 +8,7 @@ const router = useRouter()
 
 const pools = ref<Array<{ id: string; name: string }>>([])
 const selectedPool = ref('')
-const startDate = ref('')
+const startDate = ref('2025-01-01')
 const endDate = ref('')
 const loading = ref(false)
 const error = ref('')

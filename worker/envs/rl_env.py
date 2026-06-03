@@ -12,6 +12,41 @@ from config import MODEL_DIR, ensure_dirs
 logger = logging.getLogger(__name__)
 
 
+class _TrainingCallback:
+    """Callback that emits per-step metrics during SB3 training."""
+
+    def __init__(self, progress_callback=None):
+        self.progress_callback = progress_callback
+        self.step = 0
+        self.total_steps = 0
+        self.losses = []
+        self.rewards = []
+        self.episode_rewards = []
+        self._current_ep_reward = 0.0
+
+    def on_step(self, locals_dict: dict, globals_dict: dict) -> bool:
+        self.step += 1
+        # Extract loss from the model
+        if 'loss' in locals_dict:
+            self.losses.append(float(locals_dict['loss']))
+        return True
+
+    def on_rollout_end(self, locals_dict: dict):
+        # Capture rollout metrics
+        if 'rollout/ep_rew_mean' in locals_dict:
+            self.rewards.append(float(locals_dict['rollout/ep_rew_mean']))
+
+    def on_training_end(self):
+        pass
+
+    def get_metrics(self) -> dict:
+        return {
+            "loss_curve": self.losses,
+            "reward_curve": self.rewards,
+            "total_steps": self.step,
+        }
+
+
 class RLEnv:
     """Reinforcement learning training via stable-baselines3."""
 
@@ -19,9 +54,9 @@ class RLEnv:
         self.run_id = run_id or "run_001"
         ensure_dirs()
 
-    def run(self, params: dict, data_path: str | None = None) -> tuple[dict, list[str]]:
+    def run(self, params: dict, data_path: str | None = None, progress_callback=None) -> tuple[dict, list[str]]:
         from stable_baselines3 import A2C, PPO
-        from stable_baselines3.common.vec_env import DummyVecEnv
+        from stable_baselines3.common.callbacks import BaseCallback
 
         algorithm = params.get("algorithm", "ppo").upper()
         model_class = {"PPO": PPO, "A2C": A2C}.get(algorithm, PPO)
@@ -34,7 +69,35 @@ class RLEnv:
         if gym_env is None:
             return {"sharpe": 0.0, "error": "env_creation_failed"}, []
 
-        vec_env = DummyVecEnv([lambda: gym_env])
+        # Create callback for per-step metrics
+        callback = _TrainingCallback(progress_callback=progress_callback)
+
+        class _ProgressCallback(BaseCallback):
+            """SB3 callback that tracks training progress and reports metrics."""
+
+            def __init__(self, cb, total_steps, progress_cb):
+                super().__init__(verbose=0)
+                self._cb = cb
+                self._total = total_steps
+                self._progress_cb = progress_cb
+
+            def _on_step(self) -> bool:
+                return self._cb.on_step(self.locals, self.globals)
+
+            def _on_rollout_end(self):
+                self._cb.on_rollout_end(self.locals)
+                # Report progress percentage
+                if self._progress_cb and self._total > 0:
+                    pct = min(100, int(self.num_timesteps / self._total * 100))
+                    try:
+                        self._progress_cb(float(pct))
+                    except Exception:
+                        pass
+
+            def _on_training_end(self):
+                self._cb.on_training_end()
+
+        sb3_callback = _ProgressCallback(callback, timesteps, progress_callback)
 
         obs_dim = gym_env.observation_space.shape[0]
         action_dim = gym_env.action_space.shape[0] if hasattr(gym_env.action_space, "shape") else gym_env.action_space.n
@@ -47,10 +110,15 @@ class RLEnv:
             "gamma": params.get("gamma", 0.99),
             "verbose": 0,
         }
+
+        from stable_baselines3.common.vec_env import DummyVecEnv
+        vec_env = DummyVecEnv([lambda: gym_env])
         model = model_class("MlpPolicy", vec_env, **config)
-        model.learn(total_timesteps=timesteps)
+        model.learn(total_timesteps=timesteps, callback=sb3_callback)
 
         env_metrics = gym_env.get_metrics() if hasattr(gym_env, "get_metrics") else {}
+        training_metrics = callback.get_metrics()
+
         metrics = {
             "sharpe": env_metrics.get("sharpe", 0.0),
             "total_return": env_metrics.get("total_return", 0.0),
@@ -59,6 +127,10 @@ class RLEnv:
             "timesteps": timesteps,
             "obs_dim": obs_dim,
             "action_dim": action_dim,
+            # Per-step training curves
+            "loss_curve": training_metrics["loss_curve"],
+            "reward_curve": training_metrics["reward_curve"],
+            "training_steps": training_metrics["total_steps"],
         }
 
         artifact_path = str(MODEL_DIR / f"{self.run_id}.pt")
@@ -109,13 +181,9 @@ def _fetch_daily_bars(sym: str, limit: int = 500) -> pd.DataFrame | None:
 
 
 def _build_env_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]] | None:
-    """Build factor_data (MultiIndex) and price_data (dict) from backend API.
-
-    Returns None if no bars can be fetched from any symbol.
-    """
+    """Build factor_data (MultiIndex) and price_data (dict) from backend API."""
     all_dfs = []
     price_data = {}
-
     for sym in universe:
         bar_df = _fetch_daily_bars(sym)
         if bar_df is None or bar_df.empty:
@@ -127,10 +195,8 @@ def _build_env_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.Dat
         std_c = bar_df["close"].std()
         factor_df["score"] = (bar_df["close"] - mean_c) / std_c if std_c > 0 else 0
         all_dfs.append(factor_df[["date", "instrument", "score"]])
-
     if not all_dfs:
         return None
-
     df = pd.concat(all_dfs, ignore_index=True)
     df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
     df = df.set_index(["date", "instrument"])

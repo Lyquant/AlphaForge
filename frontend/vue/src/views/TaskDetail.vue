@@ -47,12 +47,12 @@ const priorityLabel = computed(() => {
 })
 
 function typeBadge(type: string) {
-  const map: Record<string, string> = { training: 'purple', backtest: 'cyan', hpo: 'orange', factor_mining: 'green', factor_testing: 'blue', data_update: 'amber' }
+  const map: Record<string, string> = { training: 'purple', backtest: 'cyan', hpo: 'orange', factor_mining: 'green', factor_testing: 'blue', factor_compute: 'blue' }
   return map[type] || 'blue'
 }
 
 function typeLabel(type: string) {
-  const map: Record<string, string> = { training: 'Training', backtest: 'Backtest', hpo: 'HPO', factor_mining: 'Factor Mining', factor_testing: 'Factor Test', data_update: 'Data Update' }
+  const map: Record<string, string> = { training: 'Training', backtest: 'Backtest', hpo: 'HPO', factor_mining: 'Factor Mining', factor_testing: 'Factor Test', factor_compute: 'Factor Compute' }
   return map[type] || type
 }
 
@@ -79,7 +79,7 @@ function formatDuration(seconds?: number | null) {
 }
 
 function goBack() {
-  router.push('/schedule')
+  router.push('/tasks')
 }
 </script>
 
@@ -143,9 +143,6 @@ function goBack() {
           <template v-else-if="task.type === 'factor_mining' || task.type === 'factor_testing'">
             <div class="result-item"><span class="result-label">IC Mean</span><span class="result-value positive">{{ task.metrics?.ic_mean ? (task.metrics.ic_mean * 100).toFixed(2) + '%' : '—' }}</span></div>
             <div class="result-item"><span class="result-label">IC IR</span><span class="result-value purple">{{ task.metrics?.ic_ir?.toFixed(2) ?? '—' }}</span></div>
-          </template>
-          <template v-else-if="task.type === 'data_update'">
-            <div class="result-item"><span class="result-label">Records</span><span class="result-value">{{ task.metrics?.records?.toLocaleString() ?? '—' }}</span></div>
           </template>
           <div v-if="!task.metrics" class="no-results">
             {{ task.status === 'running' || task.status === 'queued' ? 'Task in progress...' : 'No results available' }}

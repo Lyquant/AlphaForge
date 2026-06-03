@@ -369,6 +369,12 @@ class XtDataWrapper:
         ed = _date_to_xt(end_date) if end_date else ""
 
         try:
+            # Download financial data first (like daily data pattern)
+            if hasattr(_xtdata, "download_financial_data"):
+                _xtdata.download_financial_data(
+                    [symbol], tables, start_time=sd, end_time=ed,
+                )
+
             result = _xtdata.get_financial_data(
                 [symbol],
                 tables,
@@ -390,7 +396,12 @@ class XtDataWrapper:
 
         for table in tables:
             table_data = raw.get(table, [])
-            if not table_data:
+            # Handle both DataFrame and list: skip if empty
+            if table_data is None:
+                continue
+            if hasattr(table_data, "empty") and table_data.empty:
+                continue
+            if isinstance(table_data, (list, tuple)) and not table_data:
                 continue
             # xtquant returns list of dicts or a DataFrame
             if hasattr(table_data, "to_dict"):

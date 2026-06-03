@@ -24,6 +24,7 @@ const topMenuItems = [
   { label: 'Dashboard', path: '/' },
   { label: 'Factors', path: '/factor' },
   { label: 'ML', path: '/ml' },
+  { label: 'Tasks', path: '/tasks' },
   { label: 'Trading', path: '/trading' },
   { label: 'Data', path: '/data' },
 ]
@@ -41,25 +42,33 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     ] },
   ],
   '/factor': [
-    { title: '', items: [
-      { key: 'FactorRegistry', label: 'Factor', path: '/factor-registry', icon: 'factors' },
-      { key: 'FactorResearch', label: 'Research', path: '/factor-research', icon: 'workspace' },
+    { title: 'Discovery', items: [
+      { key: 'FactorRegistry', label: 'Factors', path: '/factor-registry', icon: 'factors' },
+    ] },
+    { title: 'Tools', items: [
       { key: 'FactorMining', label: 'Mining', path: '/factor-mining', icon: 'mining' },
+      { key: 'FactorBacktest', label: 'Backtest', path: '/factor-backtest', icon: 'backtest' },
+      { key: 'FactorPortfolio', label: 'Portfolio', path: '/factor-portfolio', icon: 'compare' },
+      { key: 'ComputeMonitor', label: 'Compute', path: '/factor-compute', icon: 'pipeline' },
       { key: 'FactorPools', label: 'Pools', path: '/factor-pools', icon: 'compare' },
     ] },
   ],
   '/ml': [
-    { title: 'strategy', items: [
+    { title: 'Strategy', items: [
       { key: 'Strategies', label: 'Strategies', path: '/strategies', icon: 'strategies' },
       { key: 'Models', label: 'Models', path: '/models', icon: 'models' },
       { key: 'MLStrategy', label: 'ML Strategy', path: '/ml-strategy', icon: 'factory' },
     ] },
-    { title: 'training', items: [
+    { title: 'Training', items: [
       { key: 'Experiments', label: 'Experiments', path: '/experiments', icon: 'experiments' },
-      { key: 'Pipeline', label: 'Pipeline', path: '/pipeline', icon: 'pipeline' },
+      { key: 'ExperimentComparison', label: 'Compare', path: '/experiment-compare', icon: 'compare' },
       { key: 'TrainingEnvs', label: 'Training Envs', path: '/training-envs', icon: 'env' },
-      { key: 'Schedule', label: 'Schedule', path: '/schedule', icon: 'pipeline' },
-      { key: 'Monitor', label: 'Monitor', path: '/monitor', icon: 'models' },
+    ] },
+  ],
+  '/tasks': [
+    { title: '', items: [
+      { key: 'TasksQueue', label: 'Task Queue', path: '/tasks', icon: 'models' },
+      { key: 'Workers', label: 'Workers', path: '/workers', icon: 'env' },
     ] },
   ],
   '/trading': [
@@ -73,10 +82,9 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
   ],
   '/data': [
     { title: 'data', items: [
-      { key: 'DataUpdate', label: 'Data Update', path: '/data-update', icon: 'download' },
-      { key: 'DataCatalog', label: 'Data Catalog', path: '/data-catalog', icon: 'catalog' },
-      { key: 'DataQuality', label: 'Data Quality', path: '/data-quality', icon: 'quality' },
-      { key: 'DataStorage', label: 'Data Storage', path: '/data-storage', icon: 'storage' },
+      { key: 'DataOverview', label: 'Data Overview', path: '/data-overview', icon: 'download' },
+      { key: 'DataSettings', label: 'Settings', path: '/data-settings', icon: 'config' },
+      { key: 'DataHistory', label: 'Sync History', path: '/data-history', icon: 'history' },
       { key: 'StockPools', label: 'Stock Pools', path: '/data-pools', icon: 'strategies' },
     ] },
   ],
@@ -97,21 +105,22 @@ const activeKey = computed(() => {
   if (route.path.startsWith('/model/')) return 'Models'
   if (route.path.startsWith('/live-trading/')) return 'LiveTrading'
   if (route.path.startsWith('/paper-trading/')) return 'PaperTrading'
-  if (route.path.startsWith('/task/')) return 'Schedule'
-  if (route.path.startsWith('/factor/')) return 'FactorDetail'
-  if (route.path.startsWith('/factor-mining')) return 'FactorMining'
-  if (route.path === '/factor-registry') return 'FactorRegistry'
+  if (route.path.startsWith('/task/')) return 'TaskDetail'
+  if (route.path === '/workers') return 'Workers'
+  if (route.path === '/tasks') return 'TasksQueue'
+  if (route.path.startsWith('/monitor') || route.path.startsWith('/schedule') || route.path.startsWith('/pipeline')) return 'TasksQueue'
+  // Factor pages — order matters: specific paths before catch-all
+  if (route.path === '/factor-portfolio') return 'FactorPortfolio'
+  if (route.path === '/factor-compute') return 'ComputeMonitor'
+  if (route.path === '/factor-backtest' || route.path.startsWith('/factor-backtest/')) return 'FactorBacktest'
+  if (route.path === '/factor-mining') return 'FactorMining'
   if (route.path === '/factor-pools') return 'FactorPools'
-  if (route.path === '/factor-research') return 'FactorResearch'
-  if (route.path === '/factor-workspaces') return 'FactorResearch'
-  if (route.path.startsWith('/factor-workspaces/')) return 'FactorResearch'
-  if (route.path === '/factor-backtest') return 'FactorResearch'
-  if (route.path.startsWith('/factor-backtest/')) return 'FactorResearch'
+  if (route.path === '/factor-registry') return 'FactorRegistry'
+  if (route.path.startsWith('/factor/')) return 'FactorRegistry'  // detail page
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
-  if (route.path === '/data-update') return 'DataUpdate'
-  if (route.path === '/data-catalog') return 'DataCatalog'
-  if (route.path === '/data-quality') return 'DataQuality'
-  if (route.path === '/data-storage') return 'DataStorage'
+  if (route.path === '/data-overview') return 'DataOverview'
+  if (route.path === '/data-settings') return 'DataSettings'
+  if (route.path === '/data-history') return 'DataHistory'
   return route.name as string || 'Overview'
 })
 const activeTopPath = computed(() => activeTopMenu.value)
@@ -234,6 +243,10 @@ function navigate(path: string) {
               <path d="M2 12v1h10v-1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
               <path d="M7 1v8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
             </svg>
+            <svg v-else-if="item.icon === 'history'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M7 4v3.5l2 1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
             <svg v-else-if="item.icon === 'quality'" width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M7 1l1.5 3 3.5.5-2.5 2.5.5 3.5L7 9l-3 1.5.5-3.5L2 4.5 5.5 4 7 1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
             </svg>
@@ -241,6 +254,10 @@ function navigate(path: string) {
               <rect x="1" y="3" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/>
               <path d="M1 6h12" stroke="currentColor" stroke-width="1.2"/>
               <path d="M4 1v2M10 1v2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+            <svg v-else-if="item.icon === 'config'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
             </svg>
           </span>
           <span class="nav-label">{{ item.label }}</span>
