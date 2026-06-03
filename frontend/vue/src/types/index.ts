@@ -166,11 +166,6 @@ export interface Pool {
 
 export interface DataSettings {
   frequencies: Record<string, {
-    auto_sync: boolean
-    interval: number
-    sync_start: string
-    sync_end: string
-    days: number[]
     retention_days: number
   }>
 }

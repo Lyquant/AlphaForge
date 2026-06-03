@@ -429,9 +429,9 @@ def record_financial_update(data_type: str, symbol: str, row_count: int, status:
 # ── Data settings CRUD ───────────────────────────────────────────
 
 _DEFAULT_FREQ = {
-    "daily": {"auto_sync": True, "interval": 86400, "sync_start": "09:30", "sync_end": "15:30", "days": [1,2,3,4,5], "retention_days": 730},
-    "minute": {"auto_sync": True, "interval": 1800, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 90},
-    "tick": {"auto_sync": False, "interval": 300, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 30},
+    "daily": {"retention_days": 730},
+    "minute": {"retention_days": 90},
+    "tick": {"retention_days": 30},
 }
 
 _DEFAULT_SETTINGS = {"frequencies": _DEFAULT_FREQ}
@@ -452,6 +452,10 @@ def get_settings() -> dict:
             freq[fkey] = dict(fval)
         for k, v in fval.items():
             freq[fkey].setdefault(k, v)
+    # Strip legacy keys if present
+    for fkey in list(freq.keys()):
+        if isinstance(freq[fkey], dict):
+            freq[fkey] = {k: v for k, v in freq[fkey].items() if k in ("retention_days",)}
     return {"frequencies": freq}
 
 
@@ -462,6 +466,10 @@ def update_settings(s: dict) -> dict:
             freq[fkey] = dict(fval)
         for k, v in fval.items():
             freq[fkey].setdefault(k, v)
+    # Strip legacy keys
+    for fkey in list(freq.keys()):
+        if isinstance(freq[fkey], dict):
+            freq[fkey] = {k: v for k, v in freq[fkey].items() if k in ("retention_days",)}
     execute(
         "UPDATE data_settings SET frequencies = %s, updated_at = NOW() WHERE key = 'global'",
         (json.dumps(freq),),

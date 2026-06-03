@@ -212,6 +212,7 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
         state["progress"] = 100.0
         state["message"] = "No symbols to sync"
         state["last_sync"] = datetime.utcnow().isoformat()
+        record_sync_history(freq, "completed", 0, 0, 0, 0, "", "No symbols available")
         invalidate_data_cache()
         return
 
@@ -364,9 +365,39 @@ def _execute_sync(freq: str):
     qmt_url = os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
     today = date.today().strftime("%Y%m%d")
 
+    # Get symbols from DB, fall back to QMT universe if empty
+    symbols: list[str] = []
+    try:
+        rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")
+        symbols = [r["symbol"] for r in rows] if rows else []
+    except Exception:
+        logger.warning("Failed to query symbols from daily_bars")
+
+    if not symbols:
+        try:
+            rows = query("SELECT code FROM fundamental_stock_info ORDER BY code")
+            symbols = [r["code"] for r in rows] if rows else []
+        except Exception:
+            logger.warning("Failed to query symbols from fundamental_stock_info")
+
+    if not symbols:
+        import httpx
+        from backend.core.config import get_qmt_headers
+        try:
+            resp = httpx.get(f"{qmt_url}/api/history/universe", headers=get_qmt_headers(), timeout=30)
+            if resp.status_code == 200:
+                stocks = resp.json().get("stocks", [])
+                symbols = [s["code"] for s in stocks if s.get("code")]
+                logger.info(f"Fetched {len(symbols)} symbols from QMT universe")
+        except Exception as e:
+            logger.warning(f"Failed to fetch universe from QMT: {e}")
+
+    if not symbols:
+        logger.warning("No symbols found for sync — will still record history")
+
     thread = threading.Thread(
         target=_qmt_sync,
-        args=(freq, [], "", today, qmt_url, "5m"),
+        args=(freq, symbols, "", today, qmt_url, "5m"),
         daemon=True,
     )
     thread.start()
@@ -613,27 +644,22 @@ async def get_sync_status():
 # ── Settings endpoints ──
 
 class FreqConfig(BaseModel):
-    auto_sync: bool = True
-    interval: int = 86400
-    sync_start: str = "09:30"
-    sync_end: str = "15:30"
-    days: list[int] = [1,2,3,4,5]
     retention_days: int = 365
 
 
 class SettingsResponse(BaseModel):
     frequencies: dict[str, FreqConfig] = {
-        "daily": {"auto_sync": True, "interval": 86400, "sync_start": "09:30", "sync_end": "15:30", "days": [1,2,3,4,5], "retention_days": 730},
-        "minute": {"auto_sync": True, "interval": 1800, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 90},
-        "tick": {"auto_sync": False, "interval": 300, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 30},
+        "daily": FreqConfig(retention_days=730),
+        "minute": FreqConfig(retention_days=90),
+        "tick": FreqConfig(retention_days=30),
     }
 
 
 class SettingsUpdate(BaseModel):
     frequencies: dict[str, FreqConfig] = {
-        "daily": {"auto_sync": True, "interval": 86400, "sync_start": "09:30", "sync_end": "15:30", "days": [1,2,3,4,5], "retention_days": 730},
-        "minute": {"auto_sync": True, "interval": 1800, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 90},
-        "tick": {"auto_sync": False, "interval": 300, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 30},
+        "daily": FreqConfig(retention_days=730),
+        "minute": FreqConfig(retention_days=90),
+        "tick": FreqConfig(retention_days=30),
     }
 
 
@@ -884,18 +910,22 @@ async def get_daily_history(
 # ── Auto-sync background thread ──
 
 def _auto_sync_loop():
-    """Background thread: check settings hourly and auto-sync enabled frequencies."""
+    """Background thread: run daily + minute sync after market close (16:00)."""
     import time as _time
     _CHECK_INTERVAL = 3600  # check every hour
+    _last_sync_day = ""
 
     while True:
         try:
-            settings = get_settings()
-            freqs = settings.get("frequencies", {})
-            for freq in _VALID_TARGETS:
-                cfg = freqs.get(freq, {})
-                if cfg.get("auto_sync", False) and _sync_state[freq]["status"] != "running":
-                    _execute_sync(freq)
+            today = date.today().isoformat()
+            now = datetime.now()
+            # Run once per trading day, after market close (after 16:00, on weekdays)
+            if (now.hour >= 16 and _last_sync_day != today
+                    and now.weekday() < 5):  # Mon-Fri
+                logger.info(f"Auto-sync: triggering daily+minute sync for {today}")
+                _execute_sync("daily")
+                _execute_sync("minute")
+                _last_sync_day = today
         except Exception as e:
             logger.warning(f"Auto-sync check failed: {e}")
         _time.sleep(_CHECK_INTERVAL)

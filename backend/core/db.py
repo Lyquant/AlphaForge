@@ -688,7 +688,7 @@ CREATE INDEX IF NOT EXISTS idx_sync_history_status ON sync_run_history(status);
 
 CREATE TABLE IF NOT EXISTS data_settings (
     key             TEXT PRIMARY KEY,
-    frequencies     TEXT DEFAULT '{"daily":{"auto_sync":true,"retention_days":730,"start_date":"2020-01-01"},"minute":{"auto_sync":true,"retention_days":90,"start_date":"2020-01-01"},"tick":{"auto_sync":false,"retention_days":30,"start_date":"2020-01-01"}}',
+    frequencies     TEXT DEFAULT '{"daily":{"retention_days":730},"minute":{"retention_days":90},"tick":{"retention_days":30}}',
     updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -1028,7 +1028,7 @@ def init_schema():
                     # Add frequencies column
                     cur.execute("""
                         ALTER TABLE data_settings ADD COLUMN IF NOT EXISTS frequencies TEXT
-                        DEFAULT '{"daily":{"auto_sync":true,"retention_days":730,"start_date":"2020-01-01"},"minute":{"auto_sync":true,"retention_days":90,"start_date":"2020-01-01"},"tick":{"auto_sync":false,"retention_days":30,"start_date":"2020-01-01"}}'
+                        DEFAULT '{"daily":{"retention_days":730},"minute":{"retention_days":90},"tick":{"retention_days":30}}'
                     """)
                     cur.execute("UPDATE data_settings SET frequencies = %s WHERE key = 'global'", (json.dumps(freq),))
                     logger.info("Migrated data_settings to frequencies JSON column")
