@@ -2,8 +2,14 @@
 from __future__ import annotations
 
 import json
+import logging
 
-from backend.core.db import execute, query
+from backend.core.db import execute, execute_values, query
+
+logger = logging.getLogger(__name__)
+
+DAILY_BAR_COLS = ("symbol", "date", "period", "open", "high", "low", "close",
+                  "volume", "amount", "adjusted_close", "source")
 
 
 def _save_daily_pg(symbol: str, df, period: str = "1d") -> None:
@@ -49,6 +55,22 @@ def _save_daily_pg(symbol: str, df, period: str = "1d") -> None:
                 f"volume=EXCLUDED.volume,amount=EXCLUDED.amount,adjusted_close=EXCLUDED.adjusted_close,source=EXCLUDED.source",
                 tuple(flat),
             )
+
+
+def _batch_save_daily_pg(rows: list[tuple]) -> None:
+    """Bulk-insert accumulated daily bars using COPY protocol."""
+    if not rows:
+        return
+    cols = ",".join(DAILY_BAR_COLS)
+    sql = (
+        f"INSERT INTO daily_bars ({cols}) VALUES %s "
+        f"ON CONFLICT (symbol,date,period) DO UPDATE SET "
+        f"open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,"
+        f"close=EXCLUDED.close,volume=EXCLUDED.volume,"
+        f"amount=EXCLUDED.amount,adjusted_close=EXCLUDED.adjusted_close,"
+        f"source=EXCLUDED.source"
+    )
+    execute_values(sql, rows, page_size=10000)
 
 
 def _save_minute_pg(symbol: str, df, period: str) -> None:
@@ -162,96 +184,297 @@ def _save_tick_pg(symbol: str, ticks: list[dict]) -> None:
         )
 
 
-# ── Data sources CRUD ───────────────────────────────────────────────
+# ── Financial data persistence ─────────────────────────────────
 
-def get_sources() -> list[dict]:
-    rows = query("SELECT id, name, source_type, status, last_sync, params, created_at FROM data_sources ORDER BY name")
-    return [_row_to_source_dict(r) for r in rows] if rows else []
+def _save_financial_reports_json(
+    symbol: str, balance_records: list[dict], income_records: list[dict],
+    cashflow_records: list[dict], indicator_records: list[dict],
+    report_type: str = "annual",
+) -> None:
+    """将原始财报数据完整保存为 JSON 到 fundamental_financial_reports 表。"""
+
+    # Group records by report_date
+    all_records: dict[str, dict] = {}  # report_date -> {table: data}
+    for table, records in [
+        ("BalanceSheet", balance_records),
+        ("Income", income_records),
+        ("CashFlow", cashflow_records),
+        ("FinancialIndicator", indicator_records),
+    ]:
+        for r in records:
+            rd = str(r.get("report_date") or r.get("end_date") or r.get("date", ""))[:10]
+            if rd not in all_records:
+                all_records[rd] = {}
+            all_records[rd][table] = r
+
+    for report_date_str, tables_data in all_records.items():
+        data_json = json.dumps(tables_data, ensure_ascii=False, default=str)
+        try:
+            execute(
+                """INSERT INTO fundamental_financial_reports (code, report_date, report_type, data)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (code, report_date, report_type) DO UPDATE SET
+                       data = EXCLUDED.data,
+                       created_at = NOW()""",
+                (symbol, report_date_str[:10], report_type, data_json),
+            )
+        except Exception as e:
+            logger.error(f"_save_financial_reports_json({symbol}): {e}")
 
 
-def get_source(source_id: str) -> dict | None:
-    row = query("SELECT id, name, source_type, status, last_sync, params, created_at FROM data_sources WHERE id = %s", (source_id,))
-    return _row_to_source_dict(row[0]) if row else None
+def _save_balance_sheet_pg(symbol: str, records: list[dict], report_type: str = "annual") -> int:
+    """保存资产负债表数据到结构化表。"""
+    saved = 0
+    for r in records:
+        rd = str(r.get("report_date") or r.get("end_date") or r.get("date", ""))[:10]
+        if not rd:
+            continue
+        execute(
+            """INSERT INTO fundamental_balance_sheet
+               (code, report_date, report_type,
+                total_assets, current_assets, cash_and_equivalents,
+                accounts_receivable, inventory, fixed_assets,
+                intangible_assets, total_liabilities, current_liabilities,
+                non_current_liabilities, accounts_payable, short_term_debt,
+                long_term_debt, shareholders_equity, retained_earnings,
+                capital_reserve, minority_interest)
+               VALUES (%s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s)
+               ON CONFLICT (code, report_date, report_type) DO UPDATE SET
+                   total_assets=EXCLUDED.total_assets,
+                   current_assets=EXCLUDED.current_assets,
+                   cash_and_equivalents=EXCLUDED.cash_and_equivalents,
+                   accounts_receivable=EXCLUDED.accounts_receivable,
+                   inventory=EXCLUDED.inventory,
+                   fixed_assets=EXCLUDED.fixed_assets,
+                   intangible_assets=EXCLUDED.intangible_assets,
+                   total_liabilities=EXCLUDED.total_liabilities,
+                   current_liabilities=EXCLUDED.current_liabilities,
+                   non_current_liabilities=EXCLUDED.non_current_liabilities,
+                   accounts_payable=EXCLUDED.accounts_payable,
+                   short_term_debt=EXCLUDED.short_term_debt,
+                   long_term_debt=EXCLUDED.long_term_debt,
+                   shareholders_equity=EXCLUDED.shareholders_equity,
+                   retained_earnings=EXCLUDED.retained_earnings,
+                   capital_reserve=EXCLUDED.capital_reserve,
+                   minority_interest=EXCLUDED.minority_interest""",
+            (symbol, rd, report_type,
+             r.get("total_assets"), r.get("current_assets"), r.get("cash_and_equivalents"),
+             r.get("accounts_receivable"), r.get("inventory"), r.get("fixed_assets"),
+             r.get("intangible_assets"), r.get("total_liabilities"), r.get("current_liabilities"),
+             r.get("non_current_liabilities"), r.get("accounts_payable"), r.get("short_term_debt"),
+             r.get("long_term_debt"), r.get("shareholders_equity"), r.get("retained_earnings"),
+             r.get("capital_reserve"), r.get("minority_interest")),
+        )
+        saved += 1
+    return saved
 
 
-def create_source(name: str, source_type: str, config: dict = None) -> dict:
-    source_id = f"src-{uuid.uuid4().hex[:6]}"
+def _save_income_statement_pg(symbol: str, records: list[dict], report_type: str = "annual") -> int:
+    """保存利润表数据到结构化表。"""
+    saved = 0
+    for r in records:
+        rd = str(r.get("report_date") or r.get("end_date") or r.get("date", ""))[:10]
+        if not rd:
+            continue
+        execute(
+            """INSERT INTO fundamental_income_statement
+               (code, report_date, report_type,
+                revenue, cost_of_sales, selling_expense,
+                admin_expense, finance_expense, operating_profit,
+                total_profit, net_profit, net_profit_parent,
+                ebit, ebitda, eps_basic, eps_diluted)
+               VALUES (%s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,%s,%s)
+               ON CONFLICT (code, report_date, report_type) DO UPDATE SET
+                   revenue=EXCLUDED.revenue,
+                   cost_of_sales=EXCLUDED.cost_of_sales,
+                   selling_expense=EXCLUDED.selling_expense,
+                   admin_expense=EXCLUDED.admin_expense,
+                   finance_expense=EXCLUDED.finance_expense,
+                   operating_profit=EXCLUDED.operating_profit,
+                   total_profit=EXCLUDED.total_profit,
+                   net_profit=EXCLUDED.net_profit,
+                   net_profit_parent=EXCLUDED.net_profit_parent,
+                   ebit=EXCLUDED.ebit,
+                   ebitda=EXCLUDED.ebitda,
+                   eps_basic=EXCLUDED.eps_basic,
+                   eps_diluted=EXCLUDED.eps_diluted""",
+            (symbol, rd, report_type,
+             r.get("revenue"), r.get("cost_of_sales"), r.get("selling_expense"),
+             r.get("admin_expense"), r.get("finance_expense"), r.get("operating_profit"),
+             r.get("total_profit"), r.get("net_profit"), r.get("net_profit_parent"),
+             r.get("ebit"), r.get("ebitda"), r.get("eps_basic"), r.get("eps_diluted")),
+        )
+        saved += 1
+    return saved
+
+
+def _save_cash_flow_pg(symbol: str, records: list[dict], report_type: str = "annual") -> int:
+    """保存现金流量表数据到结构化表。"""
+    saved = 0
+    for r in records:
+        rd = str(r.get("report_date") or r.get("end_date") or r.get("date", ""))[:10]
+        if not rd:
+            continue
+        execute(
+            """INSERT INTO fundamental_cash_flow
+               (code, report_date, report_type,
+                operating_cash_flow, investing_cash_flow, financing_cash_flow,
+                free_cash_flow, operating_cash_flow_per_share)
+               VALUES (%s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s)
+               ON CONFLICT (code, report_date, report_type) DO UPDATE SET
+                   operating_cash_flow=EXCLUDED.operating_cash_flow,
+                   investing_cash_flow=EXCLUDED.investing_cash_flow,
+                   financing_cash_flow=EXCLUDED.financing_cash_flow,
+                   free_cash_flow=EXCLUDED.free_cash_flow,
+                   operating_cash_flow_per_share=EXCLUDED.operating_cash_flow_per_share""",
+            (symbol, rd, report_type,
+             r.get("operating_cash_flow"), r.get("investing_cash_flow"), r.get("financing_cash_flow"),
+             r.get("free_cash_flow"), r.get("operating_cash_flow_per_share")),
+        )
+        saved += 1
+    return saved
+
+
+def _save_financial_indicators_pg(symbol: str, records: list[dict], report_type: str = "annual") -> int:
+    """保存财务指标数据到结构化表。"""
+    saved = 0
+    for r in records:
+        rd = str(r.get("report_date") or r.get("end_date") or r.get("date", ""))[:10]
+        if not rd:
+            continue
+        execute(
+            """INSERT INTO fundamental_financial_indicators
+               (code, report_date, report_type,
+                roe, roa, gross_margin, net_margin,
+                debt_to_asset_ratio, current_ratio, quick_ratio,
+                revenue_growth, net_profit_growth,
+                asset_turnover, inventory_turnover, book_value_per_share)
+               VALUES (%s,%s,%s,
+                       %s,%s,%s,%s,
+                       %s,%s,%s,
+                       %s,%s,
+                       %s,%s,%s)
+               ON CONFLICT (code, report_date, report_type) DO UPDATE SET
+                   roe=EXCLUDED.roe,
+                   roa=EXCLUDED.roa,
+                   gross_margin=EXCLUDED.gross_margin,
+                   net_margin=EXCLUDED.net_margin,
+                   debt_to_asset_ratio=EXCLUDED.debt_to_asset_ratio,
+                   current_ratio=EXCLUDED.current_ratio,
+                   quick_ratio=EXCLUDED.quick_ratio,
+                   revenue_growth=EXCLUDED.revenue_growth,
+                   net_profit_growth=EXCLUDED.net_profit_growth,
+                   asset_turnover=EXCLUDED.asset_turnover,
+                   inventory_turnover=EXCLUDED.inventory_turnover,
+                   book_value_per_share=EXCLUDED.book_value_per_share""",
+            (symbol, rd, report_type,
+             r.get("roe"), r.get("roa"), r.get("gross_margin"), r.get("net_margin"),
+             r.get("debt_to_asset_ratio"), r.get("current_ratio"), r.get("quick_ratio"),
+             r.get("revenue_growth"), r.get("net_profit_growth"),
+             r.get("asset_turnover"), r.get("inventory_turnover"), r.get("book_value_per_share")),
+        )
+        saved += 1
+    return saved
+
+
+def _save_valuation_pg(symbol: str, records: list[dict]) -> int:
+    """保存估值数据到 fundamental_valuation 表。"""
+    saved = 0
+    for r in records:
+        d = str(r.get("date") or r.get("end_date") or r.get("report_date", ""))[:10]
+        if not d:
+            continue
+        execute(
+            """INSERT INTO fundamental_valuation (code, date, pe_ratio, pb_ratio, ps_ratio, dividend_yield, market_cap)
+               VALUES (%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT (code, date) DO UPDATE SET
+                   pe_ratio=EXCLUDED.pe_ratio,
+                   pb_ratio=EXCLUDED.pb_ratio,
+                   ps_ratio=EXCLUDED.ps_ratio,
+                   dividend_yield=EXCLUDED.dividend_yield,
+                   market_cap=EXCLUDED.market_cap""",
+            (symbol, d,
+             r.get("pe_ratio"), r.get("pb_ratio"), r.get("ps_ratio"),
+             r.get("dividend_yield"), r.get("market_cap")),
+        )
+        saved += 1
+    return saved
+
+
+def record_financial_update(data_type: str, symbol: str, row_count: int, status: str = "completed") -> None:
+    """记录财务数据更新追踪。"""
     execute(
-        "INSERT INTO data_sources (id, name, source_type, params, status, created_at) VALUES (%s,%s,%s,%s,%s,NOW())",
-        (source_id, name, source_type, json.dumps(config or {}), "active"),
+        """INSERT INTO fundamental_data_updates (data_type, symbol, last_update, row_count, status)
+           VALUES (%s, %s, NOW(), %s, %s)
+           ON CONFLICT (data_type, symbol) DO UPDATE SET
+               last_update = NOW(),
+               row_count = EXCLUDED.row_count,
+               status = EXCLUDED.status""",
+        (data_type, symbol, row_count, status),
     )
-    return get_source(source_id)
 
 
-def delete_source(source_id: str) -> bool:
-    execute("DELETE FROM data_sources WHERE id = %s", (source_id,))
-    return True
+# ── Data settings CRUD ───────────────────────────────────────────
+
+_DEFAULT_FREQ = {
+    "daily": {"auto_sync": True, "interval": 86400, "sync_start": "09:30", "sync_end": "15:30", "days": [1,2,3,4,5], "retention_days": 730},
+    "minute": {"auto_sync": True, "interval": 1800, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 90},
+    "tick": {"auto_sync": False, "interval": 300, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 30},
+}
+
+_DEFAULT_SETTINGS = {"frequencies": _DEFAULT_FREQ}
 
 
-# ── Sync jobs ──────────────────────────────────────────────────────
-
-def list_sync_jobs(status: str | None = None) -> list[dict]:
-    sql = "SELECT * FROM sync_jobs ORDER BY created_at DESC"
-    params = []
-    if status:
-        sql = "SELECT * FROM sync_jobs WHERE status = %s ORDER BY created_at DESC"
-        params = [status]
-    rows = query(sql, tuple(params))
-    return [_row_to_job_dict(r) for r in rows] if rows else []
-
-
-def get_sync_job(job_id: str) -> dict | None:
-    row = query("SELECT * FROM sync_jobs WHERE id = %s", (job_id,))
-    return _row_to_job_dict(row[0]) if row else None
-
-
-def update_job_progress(job_id: str, progress: float) -> None:
-    execute("UPDATE sync_jobs SET progress = %s WHERE id = %s", (progress, job_id))
+def get_settings() -> dict:
+    rows = query("SELECT * FROM data_settings WHERE key = 'global'")
+    if not rows:
+        return dict(_DEFAULT_SETTINGS)
+    r = rows[0]
+    freq = r.get("frequencies")
+    if isinstance(freq, str):
+        freq = json.loads(freq)
+    if not isinstance(freq, dict):
+        freq = dict(_DEFAULT_FREQ)
+    for fkey, fval in _DEFAULT_FREQ.items():
+        if fkey not in freq:
+            freq[fkey] = dict(fval)
+        for k, v in fval.items():
+            freq[fkey].setdefault(k, v)
+    return {"frequencies": freq}
 
 
-def update_job_status(job_id: str, status: str, progress: float | None = None, error: str | None = None) -> None:
-    if progress is not None and error is not None:
-        execute("UPDATE sync_jobs SET status = %s, progress = %s, error = %s WHERE id = %s",
-                (status, progress, error, job_id))
-    elif progress is not None:
-        execute("UPDATE sync_jobs SET status = %s, progress = %s WHERE id = %s",
-                (status, progress, job_id))
-    else:
-        execute("UPDATE sync_jobs SET status = %s WHERE id = %s", (status, job_id))
+def update_settings(s: dict) -> dict:
+    freq = s.get("frequencies", {})
+    for fkey, fval in _DEFAULT_FREQ.items():
+        if fkey not in freq:
+            freq[fkey] = dict(fval)
+        for k, v in fval.items():
+            freq[fkey].setdefault(k, v)
+    execute(
+        "UPDATE data_settings SET frequencies = %s, updated_at = NOW() WHERE key = 'global'",
+        (json.dumps(freq),),
+    )
+    return {"frequencies": freq}
 
 
-def cancel_sync_job(job_id: str) -> bool:
-    update_job_status(job_id, "cancelled")
-    return True
+# ── History helpers ──────────────────────────────────────────────
 
-
-def _row_to_source_dict(r: dict) -> dict:
-    return {
-        "id": r["id"],
-        "name": r["name"],
-        "source_type": r["source_type"],
-        "status": r.get("status", "active"),
-        "last_sync": str(r["last_sync"]) if r.get("last_sync") else None,
-        "records": 0,
-        "coverage": "",
-        "created_at": str(r["created_at"]) if r.get("created_at") else None,
-    }
-
-
-def _row_to_job_dict(r: dict) -> dict:
-    params = json.loads(r["params"]) if isinstance(r.get("params"), str) else (r.get("params") or {})
-    return {
-        "id": r["id"],
-        "name": r["name"],
-        "source_id": r.get("source_id", ""),
-        "target": r.get("target_table", ""),
-        "status": r.get("status", "pending"),
-        "progress": r.get("progress", 0),
-        "error": r.get("error"),
-        "last_run": str(r["last_run"]) if r.get("last_run") else None,
-        "next_run": str(r["next_run"]) if r.get("next_run") else None,
-        "params": params,
-        "created_at": str(r["created_at"]) if r.get("created_at") else None,
-    }
-
-import uuid
+def record_sync_history(target: str, status: str, stored: int, skipped: int, failed: int, duration_sec: int, log: str = "", error: str = "") -> None:
+    execute(
+        """INSERT INTO sync_run_history (task_id, task_name, target, status, progress, started_at, finished_at,
+           symbols_stored, symbols_skipped, symbols_failed, log, error)
+           VALUES (%s, %s, %s, %s, %s, NOW(), NOW(), %s, %s, %s, %s, %s)""",
+        (target, f"sync_{target}", target, status, 100.0, stored, skipped, failed, log, error),
+    )

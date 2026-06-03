@@ -152,6 +152,114 @@ async def get_tick_history(
 
 
 # ---------------------------------------------------------------------------
+# Financial data pull endpoints (AlphaForge → QMT)
+# ---------------------------------------------------------------------------
+
+_REPORT_TYPES = {
+    "annual": "0",    # 年报
+    "q1": "1",        # 一季报
+    "mid": "2",       # 中报
+    "q3": "3",        # 三季报
+    "all": "0123",    # 全部
+}
+
+
+def _normalize_report_type(rt: str) -> str:
+    """Convert report type string to xtquant format."""
+    return _REPORT_TYPES.get(rt.lower(), rt)
+
+
+@app.get("/api/financial/balance")
+async def get_financial_balance(
+    symbol: str = Query(..., description="股票代码，如 000001.SZ"),
+    start_date: str = Query("", description="开始日期 YYYYMMDD"),
+    end_date: str = Query("", description="结束日期 YYYYMMDD"),
+    report_type: str = Query("0", description="0=年报 1=一季报 2=中报 3=三季报 0123=全部"),
+):
+    """获取资产负债表数据。"""
+    rt = _normalize_report_type(report_type)
+    data = await asyncio.to_thread(xt.get_balance_sheet, symbol, start_date, end_date, rt)
+    return {"symbol": symbol, "report_type": rt, "records": data, "count": len(data)}
+
+
+@app.get("/api/financial/income")
+async def get_financial_income(
+    symbol: str = Query(...),
+    start_date: str = Query(""),
+    end_date: str = Query(""),
+    report_type: str = Query("0"),
+):
+    """获取利润表数据。"""
+    rt = _normalize_report_type(report_type)
+    data = await asyncio.to_thread(xt.get_income_statement, symbol, start_date, end_date, rt)
+    return {"symbol": symbol, "report_type": rt, "records": data, "count": len(data)}
+
+
+@app.get("/api/financial/cashflow")
+async def get_financial_cashflow(
+    symbol: str = Query(...),
+    start_date: str = Query(""),
+    end_date: str = Query(""),
+    report_type: str = Query("0"),
+):
+    """获取现金流量表数据。"""
+    rt = _normalize_report_type(report_type)
+    data = await asyncio.to_thread(xt.get_cash_flow, symbol, start_date, end_date, rt)
+    return {"symbol": symbol, "report_type": rt, "records": data, "count": len(data)}
+
+
+@app.get("/api/financial/indicators")
+async def get_financial_indicators(
+    symbol: str = Query(...),
+    start_date: str = Query(""),
+    end_date: str = Query(""),
+    report_type: str = Query("0"),
+):
+    """获取财务指标数据（ROE/ROA/毛利率等）。"""
+    rt = _normalize_report_type(report_type)
+    data = await asyncio.to_thread(xt.get_financial_indicators, symbol, start_date, end_date, rt)
+    return {"symbol": symbol, "report_type": rt, "records": data, "count": len(data)}
+
+
+@app.get("/api/financial/all")
+async def get_financial_all(
+    symbol: str = Query(...),
+    start_date: str = Query(""),
+    end_date: str = Query(""),
+    report_type: str = Query("0"),
+):
+    """一次性获取全部财报数据（资产负债表+利润表+现金流量表+财务指标）。"""
+    rt = _normalize_report_type(report_type)
+    data = await asyncio.to_thread(xt.get_financial_data, symbol, None, start_date, end_date, rt)
+    return {"symbol": symbol, "report_type": rt, "records": data}
+
+
+@app.get("/api/financial/stock-info")
+async def get_financial_stock_info(symbol: str = Query(...)):
+    """获取股票基本信息。"""
+    import asyncio as _aio
+    detail = await _aio.to_thread(xt.get_stock_list, "沪深A股")
+    for s in detail:
+        if s["code"] == symbol or s["code"] == xt._normalize_code(symbol):
+            return s
+    return {"code": symbol, "name": "", "market": "", "industry": "", "list_date": None}
+
+
+@app.get("/api/financial/valuation")
+async def get_financial_valuation(
+    symbol: str = Query(...),
+    start_date: str = Query(""),
+    end_date: str = Query(""),
+):
+    """获取估值数据（PE/PB/PS等），从财务指标中提取。"""
+    rt = "0"
+    sd = start_date or "20100101"
+    ed = end_date or ""
+    data = await asyncio.to_thread(xt.get_financial_indicators, symbol, sd, ed, rt)
+    return {"symbol": symbol, "records": data, "count": len(data)}
+
+
+# ---------------------------------------------------------------------------
 # Server pull endpoints — AlphaForge 服务端主动从这里拉取数据
 # ---------------------------------------------------------------------------
 

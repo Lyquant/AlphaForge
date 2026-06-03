@@ -335,6 +335,120 @@ class XtDataWrapper:
         except Exception as e:
             logger.error(f"subscribe_realtime failed: {e}")
 
+    # ── Financial data methods ─────────────────────────────────────────
+
+    def get_financial_data(
+        self,
+        symbol: str,
+        tables: list[str] | None = None,
+        start_date: str = "",
+        end_date: str = "",
+        report_type: str = "0",
+    ) -> dict[str, list[dict]]:
+        """获取财报数据（资产负债表/利润表/现金流量表/财务指标）。
+
+        Args:
+            symbol: 股票代码，如 '000001.SZ'
+            tables: 表名列表，默认全量 ['BalanceSheet','Income','CashFlow','FinancialIndicator']
+            start_date: 开始日期 YYYYMMDD
+            end_date: 结束日期 YYYYMMDD
+            report_type: '0'=年报, '1'=一季报, '2'=中报, '3'=三季报, '0123'=全部
+
+        Returns:
+            dict: {table_name: [record_dict, ...]}
+        """
+        if not _xt_available or not self.connected:
+            logger.warning(f"get_financial_data({symbol}): xtquant not available")
+            return {}
+
+        if tables is None:
+            tables = ["BalanceSheet", "Income", "CashFlow", "FinancialIndicator"]
+
+        symbol = self._normalize_code(symbol)
+        sd = _date_to_xt(start_date) if start_date else "20100101"
+        ed = _date_to_xt(end_date) if end_date else ""
+
+        try:
+            result = _xtdata.get_financial_data(
+                [symbol],
+                tables,
+                start_time=sd,
+                end_time=ed,
+                report_type=report_type,
+            )
+        except Exception as e:
+            logger.error(f"get_financial_data({symbol}): {e}")
+            return {}
+
+        if not result or symbol not in result:
+            logger.warning(f"get_financial_data({symbol}): no data returned")
+            return {}
+
+        # xtquant returns {symbol: {table_name: DataFrame_or_list, ...}}
+        raw = result[symbol]
+        out: dict[str, list[dict]] = {}
+
+        for table in tables:
+            table_data = raw.get(table, [])
+            if not table_data:
+                continue
+            # xtquant returns list of dicts or a DataFrame
+            if hasattr(table_data, "to_dict"):
+                records = table_data.to_dict(orient="records")
+            elif isinstance(table_data, list):
+                records = table_data
+            else:
+                records = []
+            out[table] = records
+
+        logger.info(f"get_financial_data({symbol}): got {len(out)} tables "
+                     f"({', '.join(f'{t}={len(r)}' for t, r in out.items())})")
+        return out
+
+    def get_balance_sheet(
+        self,
+        symbol: str,
+        start_date: str = "",
+        end_date: str = "",
+        report_type: str = "0",
+    ) -> list[dict]:
+        """获取资产负债表数据。"""
+        result = self.get_financial_data(symbol, ["BalanceSheet"], start_date, end_date, report_type)
+        return result.get("BalanceSheet", [])
+
+    def get_income_statement(
+        self,
+        symbol: str,
+        start_date: str = "",
+        end_date: str = "",
+        report_type: str = "0",
+    ) -> list[dict]:
+        """获取利润表数据。"""
+        result = self.get_financial_data(symbol, ["Income"], start_date, end_date, report_type)
+        return result.get("Income", [])
+
+    def get_cash_flow(
+        self,
+        symbol: str,
+        start_date: str = "",
+        end_date: str = "",
+        report_type: str = "0",
+    ) -> list[dict]:
+        """获取现金流量表数据。"""
+        result = self.get_financial_data(symbol, ["CashFlow"], start_date, end_date, report_type)
+        return result.get("CashFlow", [])
+
+    def get_financial_indicators(
+        self,
+        symbol: str,
+        start_date: str = "",
+        end_date: str = "",
+        report_type: str = "0",
+    ) -> list[dict]:
+        """获取财务指标数据（ROE/ROA/毛利率等）。"""
+        result = self.get_financial_data(symbol, ["FinancialIndicator"], start_date, end_date, report_type)
+        return result.get("FinancialIndicator", [])
+
     @staticmethod
     def _df_to_bars(symbol: str, data) -> list[dict]:
         """将 xtquant get_market_data 返回的 dict 转换为 Bar 列表。

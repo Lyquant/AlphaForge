@@ -348,6 +348,36 @@ CREATE TABLE IF NOT EXISTS factor_ic_timeseries (
 );
 CREATE INDEX IF NOT EXISTS idx_ic_ts_factor ON factor_ic_timeseries (factor_name, stock_pool, date);
 
+-- Compute job history (persistent task tracking)
+
+CREATE TABLE IF NOT EXISTS compute_jobs (
+    id              TEXT PRIMARY KEY,
+    library_id      TEXT NOT NULL,
+    library_name    TEXT NOT NULL,
+    stock_pool      TEXT DEFAULT '',
+    factor_pool     TEXT DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'running',
+    progress        DOUBLE PRECISION DEFAULT 0,
+    total_factors   INT DEFAULT 0,
+    computed_factors INT DEFAULT 0,
+    params_json     TEXT DEFAULT '{}',
+    error           TEXT DEFAULT '',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    started_at      TIMESTAMPTZ DEFAULT NOW(),
+    completed_at    TIMESTAMPTZ,
+    duration_seconds REAL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_compute_jobs_status ON compute_jobs (status);
+CREATE INDEX IF NOT EXISTS idx_compute_jobs_created ON compute_jobs (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS compute_job_logs (
+    id              BIGSERIAL PRIMARY KEY,
+    job_id          TEXT NOT NULL REFERENCES compute_jobs(id) ON DELETE CASCADE,
+    log_ts          TEXT NOT NULL,
+    log_msg         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_compute_job_logs_job_id ON compute_job_logs(job_id);
+
 -- Factor economic cache (group returns, NAV, LS cumulative — computed on-demand)
 
 CREATE TABLE IF NOT EXISTS factor_economic_cache (
@@ -633,33 +663,34 @@ CREATE TABLE IF NOT EXISTS sync_jobs (
     created_at      TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS sync_run_history (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         TEXT,
+    task_name       TEXT,
+    target          TEXT,
+    status          TEXT,
+    progress        DOUBLE PRECISION DEFAULT 0,
+    started_at      TIMESTAMPTZ,
+    finished_at     TIMESTAMPTZ,
+    symbols_stored  INT DEFAULT 0,
+    symbols_skipped INT DEFAULT 0,
+    symbols_failed  INT DEFAULT 0,
+    duration_sec    INT DEFAULT 0,
+    log             TEXT DEFAULT '',
+    error           TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sync_history_target ON sync_run_history(target);
+CREATE INDEX IF NOT EXISTS idx_sync_history_status ON sync_run_history(status);
+
 -- ═══════════════════════════════════════════════════════════
--- Data quality
+-- Data settings (single row, key = 'global')
 -- ═══════════════════════════════════════════════════════════
 
-CREATE TABLE IF NOT EXISTS data_quality_issues (
-    id              SERIAL PRIMARY KEY,
-    symbol          TEXT NOT NULL,
-    issue_type      TEXT NOT NULL,
-    category        TEXT NOT NULL,
-    severity        TEXT NOT NULL DEFAULT 'medium',
-    description     TEXT NOT NULL,
-    details         TEXT DEFAULT '{}',
-    status          TEXT NOT NULL DEFAULT 'open',
-    detected_at     TIMESTAMPTZ DEFAULT NOW(),
-    resolved_at     TIMESTAMPTZ
+CREATE TABLE IF NOT EXISTS data_settings (
+    key             TEXT PRIMARY KEY,
+    frequencies     TEXT DEFAULT '{"daily":{"auto_sync":true,"retention_days":730,"start_date":"2020-01-01"},"minute":{"auto_sync":true,"retention_days":90,"start_date":"2020-01-01"},"tick":{"auto_sync":false,"retention_days":30,"start_date":"2020-01-01"}}',
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_quality_symbol ON data_quality_issues(symbol);
-CREATE INDEX IF NOT EXISTS idx_quality_status ON data_quality_issues(status);
-CREATE INDEX IF NOT EXISTS idx_quality_severity ON data_quality_issues(severity);
-
-CREATE TABLE IF NOT EXISTS data_quality_checks (
-    id              SERIAL PRIMARY KEY,
-    symbol          TEXT NOT NULL,
-    issues_found    INT DEFAULT 0,
-    checked_at      TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_quality_checks_symbol ON data_quality_checks(symbol);
 
 -- ═══════════════════════════════════════════════════════════
 -- QMT health
@@ -830,6 +861,93 @@ CREATE TABLE IF NOT EXISTS fundamental_data_updates (
 );
 
 -- ═══════════════════════════════════════════════════════════
+-- Structured financial data tables (for ML factor computation)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS fundamental_balance_sheet (
+    code            TEXT NOT NULL,
+    report_date     DATE NOT NULL,
+    report_type     TEXT DEFAULT 'annual',
+    total_assets            DOUBLE PRECISION,
+    current_assets          DOUBLE PRECISION,
+    cash_and_equivalents    DOUBLE PRECISION,
+    accounts_receivable     DOUBLE PRECISION,
+    inventory               DOUBLE PRECISION,
+    fixed_assets            DOUBLE PRECISION,
+    intangible_assets       DOUBLE PRECISION,
+    total_liabilities       DOUBLE PRECISION,
+    current_liabilities     DOUBLE PRECISION,
+    non_current_liabilities DOUBLE PRECISION,
+    accounts_payable        DOUBLE PRECISION,
+    short_term_debt         DOUBLE PRECISION,
+    long_term_debt          DOUBLE PRECISION,
+    shareholders_equity     DOUBLE PRECISION,
+    retained_earnings       DOUBLE PRECISION,
+    capital_reserve         DOUBLE PRECISION,
+    minority_interest       DOUBLE PRECISION,
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (code, report_date, report_type)
+);
+CREATE INDEX IF NOT EXISTS idx_balance_sheet_code ON fundamental_balance_sheet(code);
+
+CREATE TABLE IF NOT EXISTS fundamental_income_statement (
+    code            TEXT NOT NULL,
+    report_date     DATE NOT NULL,
+    report_type     TEXT DEFAULT 'annual',
+    revenue                 DOUBLE PRECISION,
+    cost_of_sales           DOUBLE PRECISION,
+    selling_expense         DOUBLE PRECISION,
+    admin_expense           DOUBLE PRECISION,
+    finance_expense         DOUBLE PRECISION,
+    operating_profit        DOUBLE PRECISION,
+    total_profit            DOUBLE PRECISION,
+    net_profit              DOUBLE PRECISION,
+    net_profit_parent       DOUBLE PRECISION,
+    ebit                    DOUBLE PRECISION,
+    ebitda                  DOUBLE PRECISION,
+    eps_basic               DOUBLE PRECISION,
+    eps_diluted             DOUBLE PRECISION,
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (code, report_date, report_type)
+);
+CREATE INDEX IF NOT EXISTS idx_income_statement_code ON fundamental_income_statement(code);
+
+CREATE TABLE IF NOT EXISTS fundamental_cash_flow (
+    code            TEXT NOT NULL,
+    report_date     DATE NOT NULL,
+    report_type     TEXT DEFAULT 'annual',
+    operating_cash_flow         DOUBLE PRECISION,
+    investing_cash_flow         DOUBLE PRECISION,
+    financing_cash_flow         DOUBLE PRECISION,
+    free_cash_flow              DOUBLE PRECISION,
+    operating_cash_flow_per_share DOUBLE PRECISION,
+    created_at          TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (code, report_date, report_type)
+);
+CREATE INDEX IF NOT EXISTS idx_cash_flow_code ON fundamental_cash_flow(code);
+
+CREATE TABLE IF NOT EXISTS fundamental_financial_indicators (
+    code                TEXT NOT NULL,
+    report_date         DATE NOT NULL,
+    report_type         TEXT DEFAULT 'annual',
+    roe                 DOUBLE PRECISION,
+    roa                 DOUBLE PRECISION,
+    gross_margin        DOUBLE PRECISION,
+    net_margin          DOUBLE PRECISION,
+    debt_to_asset_ratio DOUBLE PRECISION,
+    current_ratio       DOUBLE PRECISION,
+    quick_ratio         DOUBLE PRECISION,
+    revenue_growth      DOUBLE PRECISION,
+    net_profit_growth   DOUBLE PRECISION,
+    asset_turnover      DOUBLE PRECISION,
+    inventory_turnover  DOUBLE PRECISION,
+    book_value_per_share DOUBLE PRECISION,
+    created_at          TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (code, report_date, report_type)
+);
+CREATE INDEX IF NOT EXISTS idx_financial_indicators_code ON fundamental_financial_indicators(code);
+
+-- ═══════════════════════════════════════════════════════════
 -- Factor schema migrations (idempotent, safe to re-run)
 -- ═══════════════════════════════════════════════════════════
 ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS group_summary;
@@ -867,6 +985,55 @@ def init_schema():
         try:
             cur = conn.cursor()
             cur.execute(_SCHEMA_SQL)
+            # Migrate old columns -> single frequencies JSON column
+            try:
+                cur.execute("""
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'data_settings' AND column_name != 'key' AND column_name != 'updated_at' AND column_name != 'frequencies'
+                """)
+                old_cols = [r[0] for r in cur.fetchall() or []]
+                if old_cols:
+                    # Read old values
+                    cur.execute("SELECT * FROM data_settings WHERE key = 'global'")
+                    old = cur.fetchone()
+                    auto_sync = old_dict = {}
+                    retention_days = {}
+                    start_date = "2020-01-01"
+                    if old:
+                        if "auto_sync" in dict(zip(cur.description, [None]*len(cur.description))):
+                            pass  # handled below
+                        row = dict(zip([d.name for d in cur.description], old))
+                        as_raw = row.get("auto_sync", "")
+                        if isinstance(as_raw, str):
+                            try:
+                                as_raw = json.loads(as_raw)
+                            except Exception:
+                                as_raw = {"daily": True, "minute": True, "tick": False}
+                        elif isinstance(as_raw, bool):
+                            as_raw = {"daily": as_raw, "minute": as_raw, "tick": as_raw}
+                        auto_sync = as_raw
+                        retention_days = row.get("retention_days", {})
+                        if isinstance(retention_days, str):
+                            retention_days = json.loads(retention_days)
+                        start_date = row.get("start_date", "2020-01-01")
+
+                    freq = {
+                        "daily": {"auto_sync": auto_sync.get("daily", True), "retention_days": retention_days.get("daily", 730), "start_date": start_date},
+                        "minute": {"auto_sync": auto_sync.get("minute", True), "retention_days": retention_days.get("minute", 90), "start_date": start_date},
+                        "tick": {"auto_sync": auto_sync.get("tick", False), "retention_days": retention_days.get("tick", 30), "start_date": start_date},
+                    }
+                    # Drop old columns
+                    for col in old_cols:
+                        cur.execute(f"ALTER TABLE data_settings DROP COLUMN IF EXISTS {col}")
+                    # Add frequencies column
+                    cur.execute("""
+                        ALTER TABLE data_settings ADD COLUMN IF NOT EXISTS frequencies TEXT
+                        DEFAULT '{"daily":{"auto_sync":true,"retention_days":730,"start_date":"2020-01-01"},"minute":{"auto_sync":true,"retention_days":90,"start_date":"2020-01-01"},"tick":{"auto_sync":false,"retention_days":30,"start_date":"2020-01-01"}}'
+                    """)
+                    cur.execute("UPDATE data_settings SET frequencies = %s WHERE key = 'global'", (json.dumps(freq),))
+                    logger.info("Migrated data_settings to frequencies JSON column")
+            except Exception as e:
+                logger.debug(f"data_settings migration skipped: {e}")
             try:
                 cur.execute("SELECT extname FROM pg_extension WHERE extname = 'timescaledb'")
                 if cur.fetchone():

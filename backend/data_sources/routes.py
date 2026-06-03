@@ -1,6 +1,7 @@
-"""AlphaForge Data Source Management — API routes for data sources and sync jobs.
+"""AlphaForge Data Source Management — API routes for data sync and catalog.
 
-PostgreSQL + TimescaleDB only.
+Simplified: no sync_task CRUD, no scheduler, no sources CRUD.
+Just: sync now, sync status, settings, catalog, history.
 """
 
 import json
@@ -8,770 +9,900 @@ import logging
 import os
 import threading
 import time
-import uuid
 from datetime import date, datetime
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from backend.core.db import execute, query
 from backend.data_sources.repository import (
-    _save_daily_pg, _save_minute_pg, _save_tick_pg,
-    get_sources, get_source, create_source, delete_source,
-    list_sync_jobs, get_sync_job, update_job_progress, update_job_status, cancel_sync_job,
-    _row_to_source_dict, _row_to_job_dict,
+    _batch_save_daily_pg,
+    # Financial data persistence
+    _save_balance_sheet_pg,
+    _save_cash_flow_pg,
+    _save_financial_indicators_pg,
+    _save_financial_reports_json,
+    _save_income_statement_pg,
+    _save_valuation_pg,
+    get_settings,
+    record_financial_update,
+    record_sync_history,
+    update_settings,
 )
-
-from .sources.qmt_client import QMTClient
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/data", tags=["data"])
 
-# Rate limits
-MAX_SYNC_DAYS = 730
-MAX_SYNC_SYMBOLS = 100
+_VALID_TARGETS = ["daily", "minute", "tick"]
+
+_FINANCIAL_TARGETS = ["balance_sheet", "income_statement", "cash_flow", "indicators", "valuation"]
+_FINANCIAL_LABELS = {
+    "balance_sheet": "资产负债表",
+    "income_statement": "利润表",
+    "cash_flow": "现金流量表",
+    "indicators": "财务指标",
+    "valuation": "估值数据",
+}
+_FINANCIAL_REPORT_TYPES = {"annual": "0", "q1": "1", "mid": "2", "q3": "3", "all": "0123"}
+
+# ── In-memory sync state ──
+_sync_state: dict = {
+    "daily": {"status": "idle", "progress": 0.0, "last_sync": None, "message": ""},
+    "minute": {"status": "idle", "progress": 0.0, "last_sync": None, "message": ""},
+    "tick": {"status": "idle", "progress": 0.0, "last_sync": None, "message": ""},
+}
+
+# ── In-memory cache for catalog queries ──
+_catalog_cache: dict = {"symbols": None, "daily_min": "", "daily_max": "", "total_records": 0, "total_symbols": 0, "at": 0}
+_storage_cache: dict = {"data": None, "at": 0}
+_CACHE_TTL = 300
+
+_TARGET_DATE_COL = {"daily": "date", "minute": "datetime", "tick": "time"}
 
 
-class SourceCreate(BaseModel):
-    """Payload for creating a new data source."""
-    name: str = Field(..., min_length=1, max_length=128)
-    source_type: str
-    config: dict = {}
+def invalidate_data_cache():
+    _catalog_cache["symbols"] = None
+    _catalog_cache["at"] = 0
+    _storage_cache["data"] = None
+    _storage_cache["at"] = 0
 
 
-class SourceResponse(BaseModel):
-    """Serialized data source."""
-    id: str
-    name: str
-    source_type: str
-    status: str  # active, inactive, error, syncing
-    last_sync: str | None = None
-    records: int = 0
-    coverage: str = ""
-    created_at: str
+def _compute_and_cache():
+    daily_min = query("SELECT date FROM daily_bars ORDER BY date ASC LIMIT 1")
+    daily_max = query("SELECT date FROM daily_bars ORDER BY date DESC LIMIT 1")
+    daily_count = query("SELECT COUNT(*) as c FROM daily_bars")
+    daily_syms = query("SELECT COUNT(DISTINCT symbol) as c FROM daily_bars")
+
+    syms = daily_syms[0]["c"] if daily_syms else 0
+    _catalog_cache["total_symbols"] = syms
+    _catalog_cache["total_records"] = daily_count[0]["c"] if daily_count else 0
+    _catalog_cache["daily_min"] = str(daily_min[0]["date"]) if daily_min else ""
+    _catalog_cache["daily_max"] = str(daily_max[0]["date"]) if daily_max else ""
+
+    if syms > 0:
+        rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")
+        _catalog_cache["symbols"] = [r["symbol"] for r in rows]
+    else:
+        _catalog_cache["symbols"] = []
+
+    minute_min = query("SELECT datetime FROM minute_bars ORDER BY datetime ASC LIMIT 1")
+    minute_max = query("SELECT datetime FROM minute_bars ORDER BY datetime DESC LIMIT 1")
+    minute_count = query("SELECT COUNT(*) as c FROM minute_bars")
+    minute_syms = query("SELECT COUNT(DISTINCT symbol) as c FROM minute_bars")
+    _catalog_cache["minute"] = {
+        "symbols": minute_syms[0]["c"] if minute_syms else 0,
+        "records": minute_count[0]["c"] if minute_count else 0,
+        "start_date": str(minute_min[0]["datetime"]) if minute_min else "",
+        "end_date": str(minute_max[0]["datetime"]) if minute_max else "",
+    }
+
+    tick_min = query("SELECT time FROM tick_bars ORDER BY time ASC LIMIT 1")
+    tick_max = query("SELECT time FROM tick_bars ORDER BY time DESC LIMIT 1")
+    tick_count = query("SELECT COUNT(*) as c FROM tick_bars")
+    tick_syms = query("SELECT COUNT(DISTINCT symbol) as c FROM tick_bars")
+    _catalog_cache["tick"] = {
+        "symbols": tick_syms[0]["c"] if tick_syms else 0,
+        "records": tick_count[0]["c"] if tick_count else 0,
+        "start_date": str(tick_min[0]["time"]) if tick_min else "",
+        "end_date": str(tick_max[0]["time"]) if tick_max else "",
+    }
+
+    _catalog_cache["at"] = time.time()
 
 
-class SyncJobCreate(BaseModel):
-    """Payload for starting a sync job."""
-    source_id: str
-    target: str
-    symbols: list[str] = []
-    pool_id: str = ""
-    start_date: str = ""
-    end_date: str = ""
-    minute_freq: str = "5m"  # 1m, 5m, 15m, 30m, 60m
+def _cached_catalog(offset: int = 0, limit: int = 50):
+    age = time.time() - _catalog_cache["at"]
+    if age >= _CACHE_TTL or _catalog_cache["symbols"] is None:
+        _compute_and_cache()
+
+    symbols = _catalog_cache["symbols"] or []
+    page = symbols[offset: offset + limit]
+    records = _catalog_cache["total_records"]
+    syms = _catalog_cache["total_symbols"]
+
+    assets = []
+    for sym in page:
+        assets.append({
+            "symbol": sym, "type": "daily",
+            "start_date": _catalog_cache["daily_min"],
+            "end_date": _catalog_cache["daily_max"],
+            "records": records // max(syms, 1) if syms else 0,
+            "size_mb": 0, "status": "ready",
+        })
+
+    summary = {
+        "daily": {
+            "symbols": syms,
+            "records": records,
+            "start_date": _catalog_cache["daily_min"],
+            "end_date": _catalog_cache["daily_max"],
+        },
+        "minute": _catalog_cache.get("minute", {"symbols": 0, "records": 0, "start_date": "", "end_date": ""}),
+        "tick": _catalog_cache.get("tick", {"symbols": 0, "records": 0, "start_date": "", "end_date": ""}),
+    }
+
+    return {"assets": assets, "total": syms, "summary": summary}
 
 
-class SyncJobResponse(BaseModel):
-    """Serialized sync job."""
-    id: str
-    source_id: str
-    target: str
-    status: str  # pending, running, completed, failed, cancelled
-    progress: float = 0.0
-    symbols: list[str] = []
-    start_date: str = ""
-    end_date: str = ""
-    created_at: str
-    updated_at: str
-    error: str | None = None
+# ── Sync helpers ──
+
+def _append_log(job_id: str, msg: str):
+    """Append a log line — no-op with in-memory state (logs go to _sync_state)."""
+    pass
 
 
-class TestConnectionResponse(BaseModel):
-    """Result of a connection test."""
-    ok: bool
-    source_id: str
-    latency_ms: float = 0.0
-    message: str
+def _next_day(d: str) -> str:
+    s = d.replace("-", "")
+    dt = date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+    from datetime import timedelta
+    return (dt + timedelta(days=1)).strftime("%Y%m%d")
 
 
-class SyncJobListResponse(BaseModel):
-    """List of sync jobs."""
-    jobs: list[SyncJobResponse]
-    total: int
+def _global_max_date(target: str) -> str | None:
+    col = _TARGET_DATE_COL.get(target)
+    if not col:
+        return None
+    rows = query(f"SELECT MAX({col}) as d FROM {target}_bars")
+    if not rows or not rows[0]["d"]:
+        return None
+    d = rows[0]["d"]
+    return str(d).replace("-", "")[:8] if isinstance(d, str) else d.strftime("%Y%m%d")
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_timestamp() -> str:
-    return datetime.utcnow().isoformat(timespec="seconds") + "Z"
-
-
-def _parse_date(s: str) -> date:
-    """Parse YYYY-MM-DD or YYYYMMDD to date object."""
-    s = s.replace("-", "")
-    return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
-
-
-def _validate_sync_params(symbols: list[str], start_date: str, end_date: str) -> str | None:
-    """Return error message if params exceed limits, else None."""
-    if len(symbols) > MAX_SYNC_SYMBOLS:
-        return f"Too many symbols: {len(symbols)} (max {MAX_SYNC_SYMBOLS})"
-    if start_date and end_date:
-        try:
-            days = (_parse_date(end_date) - _parse_date(start_date)).days
-            if days > MAX_SYNC_DAYS:
-                return f"Date range too large: {days} days (max {MAX_SYNC_DAYS})"
-        except Exception:
-            pass
-    return None
+def _bulk_latest_dates(symbols: list[str], target: str) -> dict[str, str | None]:
+    """Get the latest stored date for many symbols in one query."""
+    col = _TARGET_DATE_COL.get(target)
+    if not col or not symbols:
+        return {}
+    chunk_size = 1000
+    result: dict[str, str | None] = {}
+    for i in range(0, len(symbols), chunk_size):
+        chunk = symbols[i:i + chunk_size]
+        placeholders = ",".join("%s" for _ in chunk)
+        rows = query(
+            f"SELECT symbol, MAX({col}) as d FROM {target}_bars "
+            f"WHERE symbol IN ({placeholders}) GROUP BY symbol",
+            tuple(chunk),
+        )
+        for r in rows:
+            if r["d"]:
+                d = r["d"]
+                result[r["symbol"]] = str(d).replace("-", "")[:8] if isinstance(d, str) else d.strftime("%Y%m%d")
+            else:
+                result[r["symbol"]] = None
+        for sym in chunk:
+            result.setdefault(sym, None)
+    return result
 
 
-def _simulate_sync(job_id: str, symbol_count: int) -> None:
-    """Background thread that simulates a sync job with progress updates."""
-    steps = max(symbol_count, 10)
-    for i in range(1, steps + 1):
-        rows = query("SELECT status FROM sync_jobs WHERE id = %s", (job_id,))
-        if not rows or rows[0]["status"] == "cancelled":
-            return
-        _update_job_progress(job_id, round(i / steps * 100, 1))
-        time.sleep(0.3)
-
-    rows = query("SELECT status FROM sync_jobs WHERE id = %s", (job_id,))
-    if rows and rows[0]["status"] != "cancelled":
-        _update_job_status(job_id, "completed", progress=100.0)
-
-
-def _qmt_sync(job_id: str, symbols: list[str], start_date: str, end_date: str, target: str, qmt_url: str, minute_freq: str = "5m") -> None:
-    """Background thread that pulls data from QMT and persists to PostgreSQL."""
+def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt_url: str, minute_freq: str = "5m") -> None:
+    """Pull data from QMT and persist to PostgreSQL in a background thread."""
     import httpx
-    import pandas as pd
 
-    err = _validate_sync_params(symbols, start_date, end_date)
-    if err:
-        _update_job_status(job_id, "failed", error=err)
-        logger.error(f"QMT sync validation failed: {err}")
+    state = _sync_state[freq]
+    state["status"] = "running"
+    state["progress"] = 0.0
+    state["message"] = "Starting sync..."
+    state["last_sync"] = None
+
+    incremental = not start_date
+    total_symbols = len(symbols) if symbols else 0
+    if total_symbols == 0:
+        state["status"] = "completed"
+        state["progress"] = 100.0
+        state["message"] = "No symbols to sync"
+        state["last_sync"] = datetime.utcnow().isoformat()
+        invalidate_data_cache()
         return
 
-    try:
-        total_symbols = len(symbols) if symbols else 0
-        stored_bars = 0
-        empty_count = 0
-        fail_count = 0
-        sync_errors = []
+    state["message"] = f"Syncing {freq} data for {total_symbols} symbols..."
+    default_start = (date.today() - __import__("datetime", fromlist=["timedelta"]).timedelta(days=30)).strftime("%Y%m%d")
 
+    from backend.core.config import get_qmt_headers
+    qmt_h = get_qmt_headers()
+    stored_bars = 0
+    empty_count = 0
+    fail_count = 0
+    skip_count = 0
+    sync_errors: list[str] = []
+    log_lines: list[str] = []
+    pending_bars: list[tuple] = []
+    start_time = time.time()
+
+    if incremental:
+        gmax = _global_max_date(freq)
+        if gmax and gmax > end_date:
+            state["status"] = "completed"
+            state["progress"] = 100.0
+            state["message"] = f"All symbols already past {end_date}"
+            state["last_sync"] = datetime.utcnow().isoformat()
+            invalidate_data_cache()
+            return
+        latest_dates = _bulk_latest_dates(symbols, freq)
+    else:
+        latest_dates = {}
+
+    def _flush_bars():
+        nonlocal pending_bars
+        if not pending_bars:
+            return
+        try:
+            _batch_save_daily_pg(pending_bars)
+            pending_bars.clear()
+        except Exception as e:
+            logger.error(f"Batch write failed ({len(pending_bars)} rows): {e}")
+            pending_bars.clear()
+
+    with httpx.Client(timeout=120) as http_client:
         for i, symbol in enumerate(symbols, 1):
-            rows = query("SELECT status FROM sync_jobs WHERE id = %s", (job_id,))
-            if not rows or rows[0]["status"] == "cancelled":
-                return
+            if i % 50 == 0:
+                pass  # no cancellation check needed for simplified version
 
-            progress = round(i / total_symbols * 100, 1) if total_symbols > 0 else 50.0
-            _update_job_progress(job_id, progress)
+            if i % 100 == 0 or i == total_symbols:
+                state["progress"] = round(i / total_symbols * 100, 1)
+                state["message"] = f"{i}/{total_symbols} symbols"
+
+            if incremental:
+                latest = latest_dates.get(symbol)
+                if latest and latest >= end_date:
+                    skip_count += 1
+                    continue
+                eff_start = _next_day(latest) if latest else default_start
+            else:
+                eff_start = start_date
 
             try:
-                from backend.core.config import get_qmt_headers
-                qmt_h = get_qmt_headers()
-                with httpx.Client(timeout=120) as http_client:
-                    if target == "daily":
-                        resp = http_client.get(
-                            f"{qmt_url}/api/history/daily",
-                            params={"symbol": symbol, "start_date": start_date, "end_date": end_date},
-                            headers=qmt_h,
-                        )
-                    elif target == "minute":
-                        resp = http_client.get(
-                            f"{qmt_url}/api/history/minute",
-                            params={"symbol": symbol, "start_date": start_date, "end_date": end_date, "period": minute_freq},
-                            headers=qmt_h,
-                        )
-                    elif target == "tick":
-                        resp = http_client.get(
-                            f"{qmt_url}/api/history/tick",
-                            params={"symbol": symbol, "start_date": start_date, "end_date": end_date},
-                            headers=qmt_h,
-                        )
-                    else:
-                        fail_count += 1
-                        sync_errors.append(f"{symbol}: unknown target '{target}'")
-                        continue
+                if freq == "daily":
+                    resp = http_client.get(
+                        f"{qmt_url}/api/history/daily",
+                        params={"symbol": symbol, "start_date": eff_start, "end_date": end_date},
+                        headers=qmt_h,
+                    )
+                elif freq == "minute":
+                    resp = http_client.get(
+                        f"{qmt_url}/api/history/minute",
+                        params={"symbol": symbol, "start_date": eff_start, "end_date": end_date, "period": minute_freq},
+                        headers=qmt_h,
+                    )
+                elif freq == "tick":
+                    resp = http_client.get(
+                        f"{qmt_url}/api/history/tick",
+                        params={"symbol": symbol, "start_date": eff_start, "end_date": end_date},
+                        headers=qmt_h,
+                    )
+                else:
+                    fail_count += 1
+                    sync_errors.append(f"{symbol}: unknown freq '{freq}'")
+                    continue
 
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        bars = data.get("bars", [])
-                        if bars:
-                            df = pd.DataFrame(bars)
-                            try:
-                                if target == "daily":
-                                    _save_daily_pg(symbol, df, period="1d")
-                                elif target == "minute":
-                                    period = data.get("freq", minute_freq).replace("m", "min")
-                                    _save_minute_pg(symbol, df, period)
-                                elif target == "tick":
-                                    _save_tick_pg(symbol, bars)
-                                stored_bars += len(bars)
-                                logger.info(f"QMT sync: {symbol} -> {len(bars)} bars persisted")
-                            except Exception as e:
-                                fail_count += 1
-                                sync_errors.append(f"{symbol}: persist error: {e}")
-                                logger.error(f"QMT persist failed for {symbol}: {e}")
-                        else:
-                            empty_count += 1
+                if resp.status_code == 200:
+                    data = resp.json()
+                    bars = data.get("bars", [])
+                    if bars:
+                        for b in bars:
+                            dt = b.get("datetime") or b.get("date", "")
+                            pending_bars.append((
+                                symbol,
+                                str(dt)[:10],
+                                "1d" if freq == "daily" else data.get("freq", minute_freq).replace("m", "min"),
+                                float(b["open"]) if b.get("open") is not None else None,
+                                float(b["high"]) if b.get("high") is not None else None,
+                                float(b["low"]) if b.get("low") is not None else None,
+                                float(b["close"]) if b.get("close") is not None else None,
+                                float(b["volume"]) if b.get("volume") is not None else None,
+                                float(b["amount"]) if b.get("amount") is not None else None,
+                                float(b["adjusted_close"]) if b.get("adjusted_close") is not None else None,
+                                "qmt",
+                            ))
+                        stored_bars += len(bars)
+                        log_lines.append(f"{symbol}->{len(bars)}")
+                        if i % 100 == 0 and pending_bars:
+                            _flush_bars()
                     else:
-                        fail_count += 1
-                        sync_errors.append(f"{symbol}: HTTP {resp.status_code}")
-                        logger.warning(f"QMT sync: {symbol} -> HTTP {resp.status_code}")
-
+                        empty_count += 1
+                else:
+                    fail_count += 1
+                    sync_errors.append(f"{symbol}: HTTP {resp.status_code}")
             except Exception as e:
                 fail_count += 1
                 sync_errors.append(f"{symbol}: {e}")
-                logger.warning(f"QMT sync failed for {symbol}: {e}")
+
+    _flush_bars()
+
+    duration_sec = int(time.time() - start_time)
+    status = "completed" if stored_bars > 0 or empty_count > 0 else "failed"
+    state["status"] = status
+    state["progress"] = 100.0
+    state["last_sync"] = datetime.utcnow().isoformat()
+    state["message"] = f"{stored_bars} bars stored, {empty_count} empty, {fail_count} failed, {skip_count} skipped"
+    invalidate_data_cache()
+
+    # Record to history table
+    err_text = f"{len(sync_errors)} errors: {'; '.join(sync_errors[:5])}" if sync_errors else ""
+    log_text = "\n".join(log_lines) if log_lines else ""
+    record_sync_history(freq, status, stored_bars, skip_count, fail_count, duration_sec, log_text, err_text)
+
+    # Apply retention policy
+    try:
+        settings = get_settings()
+        freq_cfg = settings.get("frequencies", {}).get(freq, {})
+        retention_days = freq_cfg.get("retention_days", 365)
+        from datetime import timedelta
+        cutoff = (date.today() - timedelta(days=retention_days)).isoformat()
+        col = _TARGET_DATE_COL.get(freq, "date")
+        execute(f"DELETE FROM {freq}_bars WHERE {col} < %s", (cutoff,))
+        logger.info(f"Retention: pruned data older than {cutoff} from {freq}_bars")
+    except Exception as e:
+        logger.warning(f"Retention policy cleanup failed: {e}")
+
+
+def _execute_sync(freq: str):
+    """Start a sync in a background thread."""
+    if _sync_state[freq]["status"] == "running":
+        return  # already running
+
+    qmt_url = os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
+    today = date.today().strftime("%Y%m%d")
+
+    thread = threading.Thread(
+        target=_qmt_sync,
+        args=(freq, [], "", today, qmt_url, "5m"),
+        daemon=True,
+    )
+    thread.start()
+
+
+# ── Financial data sync ─────────────────────────────────────────
+
+_FINANCIAL_SYNC_STATE: dict = {
+    "status": "idle", "progress": 0.0, "message": "", "last_sync": None,
+}
+
+
+def _qmt_sync_financial(symbols: list[str], qmt_url: str, report_type: str = "annual") -> None:
+    """Pull financial/valuation data from QMT and persist to PostgreSQL."""
+    import httpx
+
+    from backend.core.config import get_qmt_headers
+
+    state = _FINANCIAL_SYNC_STATE
+    state["status"] = "running"
+    state["progress"] = 0.0
+    state["message"] = "Starting financial data sync..."
+    state["last_sync"] = None
+
+    total = len(symbols)
+    if total == 0:
+        state["status"] = "completed"
+        state["progress"] = 100.0
+        state["message"] = "No symbols to sync"
+        state["last_sync"] = datetime.utcnow().isoformat()
+        return
+
+    qmt_h = get_qmt_headers()
+    rt_code = _FINANCIAL_REPORT_TYPES.get(report_type, "0")
+    sync_start = time.time()
+
+    # Stats counters
+    counts = {t: 0 for t in _FINANCIAL_TARGETS}
+
+    with httpx.Client(timeout=120.0) as client:
+        for i, symbol in enumerate(symbols, 1):
+            if i % 50 == 0:
+                state["progress"] = round(i / total * 100, 1)
+                state["message"] = f"{i}/{total} — {symbol}"
+
+            try:
+                # Fetch all financial data in one call
+                resp = client.get(
+                    f"{qmt_url}/api/financial/all",
+                    params={
+                        "symbol": symbol,
+                        "start_date": "",
+                        "end_date": "",
+                        "report_type": rt_code,
+                    },
+                    headers=qmt_h,
+                    timeout=60.0,
+                )
+                if resp.status_code != 200:
+                    logger.warning(f"[financial] {symbol}: HTTP {resp.status_code}")
+                    continue
+
+                raw = resp.json()
+                records: dict = raw.get("records", {})
+
+                # Parse each table type
+                balance_records = records.get("BalanceSheet", [])
+                income_records = records.get("Income", [])
+                cashflow_records = records.get("CashFlow", [])
+                indicator_records = records.get("FinancialIndicator", [])
+
+                if not any([balance_records, income_records, cashflow_records, indicator_records]):
+                    continue
+
+                # Save structured data
+                c = _save_balance_sheet_pg(symbol, balance_records, report_type)
+                counts["balance_sheet"] += c
+
+                c = _save_income_statement_pg(symbol, income_records, report_type)
+                counts["income_statement"] += c
+
+                c = _save_cash_flow_pg(symbol, cashflow_records, report_type)
+                counts["cash_flow"] += c
+
+                c = _save_financial_indicators_pg(symbol, indicator_records, report_type)
+                counts["indicators"] += c
+
+                # Save raw JSON for completeness
+                _save_financial_reports_json(
+                    symbol, balance_records, income_records,
+                    cashflow_records, indicator_records, report_type,
+                )
+
+                # Also try to fetch/update valuation data from indicators
+                if indicator_records:
+                    valuation_rows = []
+                    for ind in indicator_records:
+                        rd = str(ind.get("report_date") or ind.get("end_date") or ind.get("date", ""))[:10]
+                        if rd:
+                            valuation_rows.append({
+                                "date": rd,
+                                "pe_ratio": ind.get("pe_ratio") or ind.get("pe"),
+                                "pb_ratio": ind.get("pb_ratio") or ind.get("pb"),
+                                "ps_ratio": ind.get("ps_ratio") or ind.get("ps"),
+                                "dividend_yield": ind.get("dividend_yield") or ind.get("dividendyield"),
+                                "market_cap": ind.get("market_cap") or ind.get("marketcap"),
+                            })
+                    if valuation_rows:
+                        c = _save_valuation_pg(symbol, valuation_rows)
+                        counts["valuation"] += c
+
+            except Exception as e:
+                logger.error(f"[financial] {symbol}: {e}")
                 continue
 
-        rows = query("SELECT status FROM sync_jobs WHERE id = %s", (job_id,))
-        if rows and rows[0]["status"] != "cancelled":
-            _update_job_status(job_id, "completed", progress=100.0)
-            if sync_errors:
-                execute(
-                    "UPDATE sync_jobs SET error = %s WHERE id = %s",
-                    (f"{len(sync_errors)} errors: {'; '.join(sync_errors[:5])}", job_id),
-                )
-            logger.info(f"QMT sync done: {stored_bars} bars stored, {empty_count} empty, {fail_count} failed")
+    duration = int(time.time() - sync_start)
+    total_records = sum(counts.values())
+    status = "completed" if total_records > 0 else "failed"
+    state["status"] = status
+    state["progress"] = 100.0
+    state["last_sync"] = datetime.utcnow().isoformat()
+    state["message"] = f"Saved {total_records} records ({', '.join(f'{k}={v}' for k,v in counts.items() if v>0)})"
 
-    except Exception as e:
-        _update_job_status(job_id, "failed", error=str(e))
-        logger.error(f"QMT sync job {job_id} failed: {e}")
+    # Record update tracking
+    for dtype, cnt in counts.items():
+        if cnt > 0:
+            record_financial_update(dtype, f"batch_{dtype}", cnt, "completed")
+
+    logger.info(f"Financial sync completed: {state['message']} in {duration}s")
 
 
-# ---------------------------------------------------------------------------
-# Data catalog endpoints
-# ---------------------------------------------------------------------------
+def _execute_financial_sync(report_type: str = "annual"):
+    """Start financial data sync in background thread."""
+    if _FINANCIAL_SYNC_STATE["status"] == "running":
+        return
+
+    qmt_url = os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
+    # Get symbols from the stock pool or default universe
+    try:
+        rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")
+        symbols = [r["symbol"] for r in rows] if rows else []
+        if not symbols:
+            symbols = query("SELECT code FROM fundamental_stock_info ORDER BY code")
+            symbols = [r["code"] for r in symbols] if symbols else []
+    except Exception:
+        symbols = []
+
+    if not symbols:
+        state = _FINANCIAL_SYNC_STATE
+        state["status"] = "completed"
+        state["progress"] = 100.0
+        state["message"] = "No symbols available — sync stock list first"
+        state["last_sync"] = datetime.utcnow().isoformat()
+        return
+
+    thread = threading.Thread(
+        target=_qmt_sync_financial,
+        args=(symbols, qmt_url, report_type),
+        daemon=True,
+    )
+    thread.start()
+
+
+# ── Catalog endpoints ──
 
 @router.get("/catalog")
-async def list_catalog():
-    """List all stored data assets (daily + minute + tick + factors)."""
-    assets = []
-    rows = query(
-        "SELECT symbol, period, MIN(date) as start_date, MAX(date) as end_date, "
-        "COUNT(*) as records FROM daily_bars GROUP BY symbol, period"
-    )
-    for r in rows:
-        assets.append({
-            "symbol": r["symbol"],
-            "type": f"daily_{r['period']}",
-            "start_date": str(r["start_date"]) if r["start_date"] else "",
-            "end_date": str(r["end_date"]) if r["end_date"] else "",
-            "records": int(r["records"]),
-            "size_mb": 0,
-            "status": "ready",
-        })
-    rows = query(
-        "SELECT symbol, period, MIN(datetime) as start_date, MAX(datetime) as end_date, "
-        "COUNT(*) as records FROM minute_bars GROUP BY symbol, period"
-    )
-    for r in rows:
-        assets.append({
-            "symbol": r["symbol"],
-            "type": f"minute_{r['period']}",
-            "start_date": str(r["start_date"]) if r["start_date"] else "",
-            "end_date": str(r["end_date"]) if r["end_date"] else "",
-            "records": int(r["records"]),
-            "size_mb": 0,
-            "status": "ready",
-        })
-    rows = query(
-        "SELECT DISTINCT factor_name, MIN(date) as start_date, MAX(date) as end_date, "
-        "COUNT(*) as records FROM factor_values GROUP BY factor_name"
-    )
-    for r in rows:
-        assets.append({
-            "symbol": r["factor_name"],
-            "type": "factor",
-            "start_date": str(r["start_date"]) if r["start_date"] else "",
-            "end_date": str(r["end_date"]) if r["end_date"] else "",
-            "records": int(r["records"]),
-            "size_mb": 0,
-            "status": "ready",
-        })
-    return {"assets": assets, "total": len(assets)}
+async def list_catalog(offset: int = 0, limit: int = 50):
+    return _cached_catalog(offset=offset, limit=limit)
 
 
 @router.get("/catalog/summary")
 async def catalog_summary():
-    """Return data summary with row counts and date ranges."""
-    daily = query("SELECT COUNT(*) as c, COUNT(DISTINCT symbol) as s, MIN(date) as mn, MAX(date) as mx FROM daily_bars")[0]
-    minute = query("SELECT COUNT(*) as c, COUNT(DISTINCT symbol) as s FROM minute_bars")[0]
-    factor = query("SELECT COUNT(*) as c, COUNT(DISTINCT factor_name) as n FROM factor_values")[0]
+    daily_min = query("SELECT date FROM daily_bars ORDER BY date ASC LIMIT 1")
+    daily_max = query("SELECT date FROM daily_bars ORDER BY date DESC LIMIT 1")
+    daily_count = query("SELECT COUNT(*) as c FROM daily_bars")
+    daily_syms = query("SELECT COUNT(DISTINCT symbol) as c FROM daily_bars")
+    factor_count = query("SELECT COUNT(*) as c FROM factor_values")
+    factor_names = query("SELECT COUNT(DISTINCT factor_name) as c FROM factor_values")
+
     return {
-        "daily_bars": {"rows": int(daily.get("c", 0)), "symbols": int(daily.get("s", 0)), "range": [str(daily.get("mn")), str(daily.get("mx"))]},
-        "minute_bars": {"rows": int(minute.get("c", 0)), "symbols": int(minute.get("s", 0))},
-        "factor_values": {"rows": int(factor.get("c", 0)), "factors": int(factor.get("n", 0))},
+        "daily_bars": {
+            "rows": int(daily_count[0]["c"]) if daily_count else 0,
+            "symbols": int(daily_syms[0]["c"]) if daily_syms else 0,
+            "range": [
+                str(daily_min[0]["date"]) if daily_min else "",
+                str(daily_max[0]["date"]) if daily_max else "",
+            ],
+        },
+        "minute_bars": {"rows": 0, "symbols": 0},
+        "factor_values": {
+            "rows": int(factor_count[0]["c"]) if factor_count else 0,
+            "factors": int(factor_names[0]["c"]) if factor_names else 0,
+        },
     }
 
 
 @router.get("/catalog/stats")
 async def catalog_stats():
-    """Return catalog stats: asset counts by type, top symbols, etc."""
     rows = query("SELECT source, COUNT(DISTINCT symbol) as symbols, COUNT(*) as records FROM daily_bars GROUP BY source")
     by_source = {r["source"]: {"symbols": int(r["symbols"]), "records": int(r["records"])} for r in rows}
     return {"by_source": by_source}
 
 
-# ---------------------------------------------------------------------------
-# Storage stats endpoints
-# ---------------------------------------------------------------------------
+# ── Sync endpoints ──
 
-@router.get("/storage/stats")
-async def storage_stats():
-    """Return storage statistics from PostgreSQL tables."""
-    daily_count = query("SELECT COUNT(*) as c FROM daily_bars")
-    daily_rows = daily_count[0]["c"] if daily_count else 0
-    daily_symbols = query("SELECT COUNT(DISTINCT symbol) as c FROM daily_bars")
-    daily_syms = daily_symbols[0]["c"] if daily_symbols else 0
-    minute_count = query("SELECT COUNT(*) as c FROM minute_bars")
-    minute_rows = minute_count[0]["c"] if minute_count else 0
-    tick_count = query("SELECT COUNT(*) as c FROM tick_bars")
-    tick_rows = tick_count[0]["c"] if tick_count else 0
-    tick_symbols = query("SELECT COUNT(DISTINCT symbol) as c FROM tick_bars")
-    tick_syms = tick_symbols[0]["c"] if tick_symbols else 0
-    factor_count = query("SELECT COUNT(*) as c FROM factor_values")
-    factor_rows = factor_count[0]["c"] if factor_count else 0
-    total_records = daily_rows + minute_rows + tick_rows + factor_rows
-    size_sql = """
-        SELECT relname as table_name, pg_total_relation_size(c.oid) as total_bytes
-        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND c.relname IN ('daily_bars', 'minute_bars', 'tick_bars', 'factor_values')
-    """
-    size_rows = query(size_sql)
-    total_bytes = sum(int(r.get("total_bytes", 0)) for r in size_rows)
-    return {
-        "total_mb": round(total_bytes / (1024 * 1024), 1),
-        "total_records": int(total_records),
-        "daily_bars": {"rows": int(daily_rows), "symbols": int(daily_syms)},
-        "minute_bars": {"rows": int(minute_rows)},
-        "tick_bars": {"rows": int(tick_rows), "symbols": int(tick_syms)},
-        "factor_values": {"rows": int(factor_rows)},
-    }
+class SyncRequest(BaseModel):
+    frequency: str = "daily"
 
 
-@router.get("/storage/volumes")
-async def list_volumes():
-    """List storage volumes with real stats from PostgreSQL."""
-    daily_count = query("SELECT COUNT(*) as c FROM daily_bars")
-    daily_rows = int(daily_count[0]["c"]) if daily_count else 0
-    minute_count = query("SELECT COUNT(*) as c FROM minute_bars")
-    minute_rows = int(minute_count[0]["c"]) if minute_count else 0
-    tick_count = query("SELECT COUNT(*) as c FROM tick_bars")
-    tick_rows = int(tick_count[0]["c"]) if tick_count else 0
-    factor_count = query("SELECT COUNT(*) as c FROM factor_values")
-    factor_rows = int(factor_count[0]["c"]) if factor_count else 0
-    return {
-        "volumes": [
-            {"id": "daily_bars", "type": "daily_bars", "format": "hypertable", "rows": daily_rows, "status": "healthy"},
-            {"id": "minute_bars", "type": "minute_bars", "format": "hypertable", "rows": minute_rows, "status": "healthy"},
-            {"id": "tick_bars", "type": "tick_bars", "format": "hypertable", "rows": tick_rows, "status": "healthy"},
-            {"id": "factor_values", "type": "factor_values", "format": "hypertable", "rows": factor_rows, "status": "healthy"},
-        ],
-        "total": 4,
-        "total_records": daily_rows + minute_rows + tick_rows + factor_rows,
-    }
+@router.post("/sync")
+async def trigger_sync(payload: SyncRequest):
+    """Manually trigger a data sync for the given frequency."""
+    if payload.frequency not in _VALID_TARGETS:
+        raise HTTPException(status_code=400, detail=f"Invalid frequency. Allowed: {_VALID_TARGETS}")
+    if _sync_state[payload.frequency]["status"] == "running":
+        raise HTTPException(status_code=409, detail="Sync already running for this frequency")
+    _execute_sync(payload.frequency)
+    return {"ok": True, "frequency": payload.frequency}
 
 
-# ---------------------------------------------------------------------------
-# Fundamental data endpoints
-# ---------------------------------------------------------------------------
-
-@router.get("/fundamentals/stocks")
-async def list_stocks(market: str = ""):
-    """List stocks with basic info."""
-    sql = "SELECT * FROM fundamental_stock_info"
-    params: tuple = ()
-    if market:
-        sql += " WHERE market = %s"
-        params = (market,)
-    sql += " ORDER BY name"
-    rows = query(sql, params)
-    return {"stocks": rows, "total": len(rows)}
-
-
-@router.get("/fundamentals/stocks/{code}")
-async def get_stock(code: str):
-    """Get stock info by code."""
-    rows = query("SELECT * FROM fundamental_stock_info WHERE code = %s", (code,))
-    if not rows:
-        raise HTTPException(status_code=404, detail="Stock not found")
-    return rows[0]
-
-
-@router.get("/fundamentals/financial/{code}")
-async def get_financial_reports(code: str, report_type: str = "annual", limit: int = 10):
-    """Get financial reports for a stock."""
-    rows = query(
-        "SELECT * FROM fundamental_financial_reports "
-        "WHERE code = %s AND report_type = %s "
-        "ORDER BY report_date DESC LIMIT %s",
-        (code, report_type, limit),
-    )
-    return {"code": code, "report_type": report_type, "reports": rows, "total": len(rows)}
-
-
-@router.get("/fundamentals/valuation/{code}")
-async def get_valuation(code: str, start_date: str = "", end_date: str = "", limit: int = 30):
-    """Get valuation data for a stock."""
-    if start_date and end_date:
-        rows = query(
-            "SELECT * FROM fundamental_valuation "
-            "WHERE code = %s AND date BETWEEN %s AND %s "
-            "ORDER BY date DESC LIMIT %s",
-            (code, start_date, end_date, limit),
-        )
-    else:
-        rows = query(
-            "SELECT * FROM fundamental_valuation "
-            "WHERE code = %s ORDER BY date DESC LIMIT %s",
-            (code, limit),
-        )
-    return {"code": code, "records": len(rows), "data": rows}
-
-
-@router.get("/fundamentals/valuation/scan")
-async def scan_valuation(min_pe: float = 0, max_pe: float = 100, min_pb: float = 0, max_pb: float = 100, limit: int = 50):
-    """Scan stocks by valuation criteria."""
-    rows = query(
-        "SELECT v.code, s.name, v.date, v.pe_ratio, v.pb_ratio, "
-        "v.ps_ratio, v.dividend_yield, v.market_cap "
-        "FROM fundamental_valuation v "
-        "LEFT JOIN fundamental_stock_info s ON v.code = s.code "
-        "WHERE v.pe_ratio BETWEEN %s AND %s "
-        "AND v.pb_ratio BETWEEN %s AND %s "
-        "AND v.date = (SELECT MAX(date) FROM fundamental_valuation v2 WHERE v2.code = v.code) "
-        "ORDER BY v.pe_ratio ASC LIMIT %s",
-        (min_pe, max_pe, min_pb, max_pb, limit),
-    )
-    return {"stocks": rows, "total": len(rows)}
-
-@router.get("/sources", response_model=list[SourceResponse])
-async def list_sources():
-    """List all registered data sources."""
-    rows = query("SELECT * FROM data_sources ORDER BY created_at DESC")
-    return [_row_to_source_dict(r) for r in rows]
-
-
-@router.post("/sources", response_model=SourceResponse, status_code=201)
-async def create_source(payload: SourceCreate):
-    """Register a new data source."""
-    if payload.source_type not in _VALID_SOURCE_TYPES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid source_type '{payload.source_type}'. "
-                   f"Allowed: {sorted(_VALID_SOURCE_TYPES)}",
-        )
-
-    source_id = uuid.uuid4().hex[:12]
-    source = {
-        "id": source_id,
-        "name": payload.name,
-        "source_type": payload.source_type,
-        "status": "active",
-        "last_sync": None,
-        "records": 0,
-        "coverage": "",
-        "created_at": _make_timestamp(),
-        "config": payload.config,
-    }
-    execute(
-        """INSERT INTO data_sources (name, source_type, credentials, enabled, params)
-           VALUES (%s, %s, %s, %s, %s)""",
-        (
-            source["name"], source["source_type"],
-            json.dumps(source.get("config", {})),
-            source.get("status", "active") == "active",
-            json.dumps({}),
-        ),
-    )
-    logger.info(f"Data source '{source_id}' ({payload.name}) created")
-    return source
-
-
-@router.delete("/sources/{source_id}")
-async def delete_source(source_id: str):
-    """Delete a data source. Fails if sync jobs are running."""
-    existing = _row_to_source_dict(query("SELECT * FROM data_sources WHERE name = %s", (source_id,))[0]) if query("SELECT * FROM data_sources WHERE name = %s", (source_id,)) else None
-    if not existing:
-        raise HTTPException(status_code=404, detail="Source not found")
-    running = query(
-        "SELECT id FROM sync_jobs WHERE source_id = %s AND status IN ('running', 'pending')",
-        (source_id,),
-    )
-    if running:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot delete source with {len(running)} running/pending sync job(s)",
-        )
-
-    execute("DELETE FROM data_sources WHERE name = %s", (source_id,))
-    logger.info(f"Data source '{source_id}' deleted")
-    return {"ok": True}
-
-
-@router.post("/ensure")
-def ensure_data(payload: dict):
-    """Check data sufficiency and auto-fetch from QMT if insufficient.
-
-    Body: { symbols: [str], start_date?: str, end_date?: str, max_age_days?: int, min_symbols?: int }
-    """
-    from .fetcher import ensure_daily_bars
-
-    symbols = payload.get("symbols", [])
-    start_date = payload.get("start_date", "2020-01-01")
-    end_date = payload.get("end_date", "")
-    max_age_days = payload.get("max_age_days", 1)
-    min_symbols = payload.get("min_symbols", 5)
-
-    result = ensure_daily_bars(symbols, start_date, end_date, max_age_days, min_symbols)
+@router.get("/sync-status")
+async def get_sync_status():
+    """Return current sync status for all frequencies."""
+    result = []
+    for freq in _VALID_TARGETS:
+        s = _sync_state[freq]
+        # Auto-reset stuck running tasks (>30 min with no progress update)
+        if s["status"] == "running" and s.get("_started_at"):
+            elapsed = time.time() - s["_started_at"]
+            if elapsed > 1800:
+                s["status"] = "idle"
+                s["progress"] = 0.0
+                s["message"] = "Stuck task reset"
+        result.append({
+            "frequency": freq,
+            "status": s["status"],
+            "progress": s["progress"],
+            "message": s["message"],
+            "last_sync": s["last_sync"],
+        })
     return result
 
 
-@router.post("/sources/{source_id}/test-connection", response_model=TestConnectionResponse)
-async def test_connection(source_id: str):
-    """Test connectivity to a data source."""
-    import time as _time
+# ── Settings endpoints ──
 
-    rows = query("SELECT * FROM data_sources WHERE name = %s", (source_id,))
-    if not rows:
-        raise HTTPException(status_code=404, detail="Source not found")
-    source = _row_to_source_dict(rows[0])
-
-    if source["source_type"] == "qmt":
-        qmt_url = source.get("config", {}).get("qmt_url") or os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
-        try:
-            client = QMTClient(base_url=qmt_url, timeout=10)
-            start = _time.monotonic()
-            health = await client.health()
-            latency_ms = round((_time.monotonic() - start) * 1000, 1)
-            if health.get("status") == "ok":
-                return TestConnectionResponse(
-                    ok=True, source_id=source_id, latency_ms=latency_ms,
-                    message=f"QMT connected (xtquant={health.get('xtquant_connected')}, trading={health.get('trading_connected')})",
-                )
-        except Exception as e:
-            return TestConnectionResponse(ok=False, source_id=source_id, message=str(e))
-
-    latencies = {"akshare": 45, "baostock": 120, "tushare": 80,
-                 "wind": 35, "joinquant": 60, "qmt": 25}
-    latency = latencies.get(source["source_type"], 50)
-    return TestConnectionResponse(
-        ok=True,
-        source_id=source_id,
-        latency_ms=latency,
-        message=f"Successfully connected to {source['name']} ({source['source_type']})",
-    )
+class FreqConfig(BaseModel):
+    auto_sync: bool = True
+    interval: int = 86400
+    sync_start: str = "09:30"
+    sync_end: str = "15:30"
+    days: list[int] = [1,2,3,4,5]
+    retention_days: int = 365
 
 
-@router.post("/sources/{source_id}/sync", response_model=SyncJobResponse, status_code=202)
-async def start_sync(source_id: str, payload: SyncJobCreate):
-    """Start a data synchronization job."""
-    rows = query("SELECT * FROM data_sources WHERE name = %s", (source_id,))
-    if not rows:
-        raise HTTPException(status_code=404, detail="Source not found")
-    source = _row_to_source_dict(rows[0])
-
-    if payload.target not in _VALID_TARGETS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid target '{payload.target}'. Allowed: {sorted(_VALID_TARGETS)}",
-        )
-
-    source_type = source["source_type"]
-
-    # Resolve symbols from pool if pool_id is provided
-    symbols = payload.symbols or []
-    if payload.pool_id:
-        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s", (payload.pool_id,))
-        if not pool_rows:
-            raise HTTPException(status_code=404, detail=f"Stock pool '{payload.pool_id}' not found")
-        pool_syms = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
-        symbols = pool_syms
-
-    # Check for running jobs
-    running = query(
-        "SELECT id FROM sync_jobs WHERE source_id = %s AND target_table = %s AND status IN ('running', 'pending')",
-        (source_id, payload.target),
-    )
-    if running:
-        raise HTTPException(
-            status_code=409,
-            detail=f"A sync job for '{payload.target}' is already running on this source",
-        )
-
-    job_id = f"job_{uuid.uuid4().hex[:8]}"
-    now = _make_timestamp()
-
-    # Validate rate limits
-    if symbols and len(symbols) > MAX_SYNC_SYMBOLS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Too many symbols: {len(payload.symbols)} (max {MAX_SYNC_SYMBOLS}).",
-        )
-    if payload.start_date and payload.end_date:
-        try:
-            s = payload.start_date.replace("-", "")
-            e = payload.end_date.replace("-", "")
-            days = (date(int(e[:4]), int(e[4:6]), int(e[6:8])) - date(int(s[:4]), int(s[4:6]), int(s[6:8]))).days
-            if days > MAX_SYNC_DAYS:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Date range too large: {days} days (max {MAX_SYNC_DAYS}).",
-                )
-        except HTTPException:
-            raise
-        except Exception:
-            pass
-
-    job = {
-        "id": job_id,
-        "source_id": source_id,
-        "target": payload.target,
-        "status": "running",
-        "progress": 0.0,
-        "symbols": symbols,
-        "start_date": payload.start_date,
-        "end_date": payload.end_date,
-        "created_at": now,
-        "updated_at": now,
-        "error": None,
+class SettingsResponse(BaseModel):
+    frequencies: dict[str, FreqConfig] = {
+        "daily": {"auto_sync": True, "interval": 86400, "sync_start": "09:30", "sync_end": "15:30", "days": [1,2,3,4,5], "retention_days": 730},
+        "minute": {"auto_sync": True, "interval": 1800, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 90},
+        "tick": {"auto_sync": False, "interval": 300, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 30},
     }
 
-    execute(
-        """INSERT INTO sync_jobs
-        (id, name, source_id, target_table, frequency, status, params, last_run, next_run, error, created_at)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (
-            job_id, f"Sync {payload.target}", source_id,
-            payload.target, "daily",
-            "running", json.dumps({
-                "symbols": symbols,
-                "start_date": payload.start_date,
-                "end_date": payload.end_date,
-                "minute_freq": payload.minute_freq,
-            }),
-            now, None,
-            None, now,
-        ),
-    )
-    execute(
-        "UPDATE data_sources SET last_sync = NOW() WHERE name = %s",
-        (source_id,),
-    )
 
-    symbol_count = len(symbols) if symbols else 10
+class SettingsUpdate(BaseModel):
+    frequencies: dict[str, FreqConfig] = {
+        "daily": {"auto_sync": True, "interval": 86400, "sync_start": "09:30", "sync_end": "15:30", "days": [1,2,3,4,5], "retention_days": 730},
+        "minute": {"auto_sync": True, "interval": 1800, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 90},
+        "tick": {"auto_sync": False, "interval": 300, "sync_start": "09:30", "sync_end": "15:00", "days": [1,2,3,4,5], "retention_days": 30},
+    }
 
-    if source_type == "qmt":
-        qmt_url = source.get("config", {}).get("qmt_url") or os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
-        thread = threading.Thread(
-            target=_qmt_sync,
-            args=(job_id, symbols, payload.start_date, payload.end_date, payload.target, qmt_url, payload.minute_freq),
-            daemon=True,
+
+@router.get("/settings", response_model=SettingsResponse)
+async def get_data_settings():
+    return get_settings()
+
+
+@router.put("/settings", response_model=SettingsResponse)
+async def update_data_settings(payload: SettingsUpdate):
+    return update_settings(payload.model_dump())
+
+
+# ── History ──
+
+class HistoryEntry(BaseModel):
+    id: int
+    frequency: str = ""
+    status: str
+    started_at: str = ""
+    finished_at: str = ""
+    duration_sec: int = 0
+    symbols_stored: int = 0
+    symbols_skipped: int = 0
+    symbols_failed: int = 0
+    log: str = ""
+    error: str = ""
+
+
+@router.get("/sync-history", response_model=list[HistoryEntry])
+async def list_sync_history(frequency: str | None = None, limit: int = 50):
+    if frequency and frequency not in _VALID_TARGETS:
+        raise HTTPException(status_code=400, detail=f"Invalid frequency. Allowed: {_VALID_TARGETS}")
+    if frequency:
+        rows = query(
+            "SELECT * FROM sync_run_history WHERE target = %s ORDER BY id DESC LIMIT %s",
+            (frequency, limit),
         )
     else:
-        thread = threading.Thread(
-            target=_simulate_sync, args=(job_id, symbol_count), daemon=True
+        rows = query(
+            "SELECT * FROM sync_run_history ORDER BY id DESC LIMIT %s",
+            (limit,),
         )
-    thread.start()
-
-    logger.info(f"Sync job '{job_id}' started for source '{source_id}', target '{payload.target}'")
-    return job
-
-
-# ---------------------------------------------------------------------------
-# Sync job endpoints
-# ---------------------------------------------------------------------------
-
-@router.get("/sync-jobs", response_model=SyncJobListResponse)
-async def list_sync_jobs(source_id: str | None = None):
-    """List sync jobs, optionally filtered by source_id."""
-    if source_id:
-        rows = query("SELECT * FROM data_sources WHERE name = %s", (source_id,))
-        if not rows:
-            raise HTTPException(status_code=404, detail="Source not found")
-        rows = query("SELECT * FROM sync_jobs WHERE source_id = %s ORDER BY created_at DESC", (source_id,))
-    else:
-        rows = query("SELECT * FROM sync_jobs ORDER BY created_at DESC")
-    jobs = [
-        {
-            "id": r["id"],
-            "source_id": r.get("source_id", ""),
-            "target": r.get("target_table", ""),
-            "status": r["status"],
-            "progress": float(r.get("progress", 0) or 0),            "symbols": json.loads(r["params"]).get("symbols", []) if isinstance(r.get("params"), str) else [],
-            "start_date": json.loads(r["params"]).get("start_date", "") if isinstance(r.get("params"), str) else "",
-            "end_date": json.loads(r["params"]).get("end_date", "") if isinstance(r.get("params"), str) else "",
-            "created_at": str(r["created_at"]),
-            "updated_at": str(r.get("last_run", r["created_at"])),
-            "error": r.get("error"),
-        }
-        for r in rows
-    ]
-    return SyncJobListResponse(
-        jobs=[SyncJobResponse(**j) for j in jobs],
-        total=len(jobs),
-    )
-
-
-@router.get("/sync-jobs/{job_id}", response_model=SyncJobResponse)
-async def get_sync_job(job_id: str):
-    """Get detail for a specific sync job."""
-    rows = query("SELECT * FROM sync_jobs WHERE id = %s", (job_id,))
-    if not rows:
-        raise HTTPException(status_code=404, detail="Sync job not found")
-    r = rows[0]
-    return SyncJobResponse(
+    return [HistoryEntry(
         id=r["id"],
-        source_id=r.get("source_id", ""),
-        target=r.get("target_table", ""),
-        status=r["status"],
-        progress=float(r.get("progress", 0) or 0),
-        symbols=json.loads(r["params"]).get("symbols", []) if isinstance(r.get("params"), str) else [],
-        start_date=json.loads(r["params"]).get("start_date", "") if isinstance(r.get("params"), str) else "",
-        end_date=json.loads(r["params"]).get("end_date", "") if isinstance(r.get("params"), str) else "",
-        created_at=str(r["created_at"]),
-        updated_at=str(r.get("last_run", r["created_at"])),
-        error=r.get("error"),
+        frequency=r.get("target", ""),
+        status=r["status"] or "",
+        started_at=str(r["started_at"]) if r.get("started_at") else "",
+        finished_at=str(r["finished_at"]) if r.get("finished_at") else "",
+        duration_sec=r.get("duration_sec") or 0,
+        symbols_stored=r.get("symbols_stored") or 0,
+        symbols_skipped=r.get("symbols_skipped") or 0,
+        symbols_failed=r.get("symbols_failed") or 0,
+        log=r.get("log") or "",
+        error=r.get("error") or "",
+    ) for r in rows]
+
+
+# ── Financial data sync endpoints ──
+
+_FINANCIAL_REPORT_TYPES_LIST = list(_FINANCIAL_REPORT_TYPES.keys())
+
+
+@router.post("/sync/financial")
+async def trigger_financial_sync(report_type: str = "annual"):
+    """触发财务数据同步（后台线程执行）。"""
+    if _FINANCIAL_SYNC_STATE["status"] == "running":
+        raise HTTPException(status_code=409, detail="Financial sync already running")
+    if report_type not in _FINANCIAL_REPORT_TYPES_LIST and report_type not in ("0", "1", "2", "3", "0123"):
+        raise HTTPException(status_code=400, detail=f"Invalid report_type. Allowed: {_FINANCIAL_REPORT_TYPES_LIST}")
+    _execute_financial_sync(report_type)
+    return {"ok": True, "report_type": report_type}
+
+
+@router.get("/sync/financial/status")
+async def get_financial_sync_status():
+    """返回财务数据同步状态。"""
+    s = _FINANCIAL_SYNC_STATE
+    return {
+        "status": s["status"],
+        "progress": s["progress"],
+        "message": s["message"],
+        "last_sync": s["last_sync"],
+    }
+
+
+# ── Financial data query endpoints ──
+
+@router.get("/financial/balance")
+async def query_balance_sheet(
+    code: str = Query(..., description="股票代码"),
+    report_type: str = Query("annual", description="annual/q1/mid/q3"),
+    limit: int = Query(10, ge=1, le=100),
+):
+    """查询资产负债表数据。"""
+    rows = query(
+        """SELECT * FROM fundamental_balance_sheet
+           WHERE code = %s AND report_type = %s
+           ORDER BY report_date DESC LIMIT %s""",
+        (code, report_type, limit),
     )
+    return [dict(r) for r in rows] if rows else []
 
 
-@router.post("/sync-jobs/{job_id}/cancel", response_model=SyncJobResponse)
-async def cancel_sync_job(job_id: str):
-    """Cancel a running or pending sync job."""
-    rows = query("SELECT * FROM sync_jobs WHERE id = %s", (job_id,))
-    if not rows:
-        raise HTTPException(status_code=404, detail="Sync job not found")
-    r = rows[0]
-    if r["status"] in ("completed", "failed", "cancelled"):
-        raise HTTPException(status_code=400, detail=f"Cannot cancel job with status '{r['status']}'")
-    execute("UPDATE sync_jobs SET status = 'cancelled' WHERE id = %s", (job_id,))
-    execute("UPDATE data_sources SET status = 'active' WHERE name = %s", (r.get("source_id", ""),))
-    updated = query("SELECT * FROM sync_jobs WHERE id = %s", (job_id,))[0]
-    return SyncJobResponse(
-        id=updated["id"], source_id=updated.get("source_id", ""), target=updated.get("target_table", ""),
-        status=updated["status"], progress=0.0,
-        symbols=json.loads(updated["params"]).get("symbols", []) if isinstance(updated.get("params"), str) else [],
-        start_date=json.loads(updated["params"]).get("start_date", "") if isinstance(updated.get("params"), str) else "",
-        end_date=json.loads(updated["params"]).get("end_date", "") if isinstance(updated.get("params"), str) else "",
-        created_at=str(updated["created_at"]), updated_at=str(updated.get("last_run", updated["created_at"])),
-        error=updated.get("error"),
+@router.get("/financial/income")
+async def query_income_statement(
+    code: str = Query(..., description="股票代码"),
+    report_type: str = Query("annual", description="annual/q1/mid/q3"),
+    limit: int = Query(10, ge=1, le=100),
+):
+    """查询利润表数据。"""
+    rows = query(
+        """SELECT * FROM fundamental_income_statement
+           WHERE code = %s AND report_type = %s
+           ORDER BY report_date DESC LIMIT %s""",
+        (code, report_type, limit),
     )
+    return [dict(r) for r in rows] if rows else []
 
 
-# ---------------------------------------------------------------------------
-# Training data endpoints (worker reads from here)
-# ---------------------------------------------------------------------------
+@router.get("/financial/cashflow")
+async def query_cash_flow(
+    code: str = Query(..., description="股票代码"),
+    report_type: str = Query("annual", description="annual/q1/mid/q3"),
+    limit: int = Query(10, ge=1, le=100),
+):
+    """查询现金流量表数据。"""
+    rows = query(
+        """SELECT * FROM fundamental_cash_flow
+           WHERE code = %s AND report_type = %s
+           ORDER BY report_date DESC LIMIT %s""",
+        (code, report_type, limit),
+    )
+    return [dict(r) for r in rows] if rows else []
+
+
+@router.get("/financial/indicators")
+async def query_financial_indicators(
+    code: str = Query(..., description="股票代码"),
+    report_type: str = Query("annual", description="annual/q1/mid/q3"),
+    limit: int = Query(10, ge=1, le=100),
+):
+    """查询财务指标（ROE/ROA/毛利率等）。"""
+    rows = query(
+        """SELECT * FROM fundamental_financial_indicators
+           WHERE code = %s AND report_type = %s
+           ORDER BY report_date DESC LIMIT %s""",
+        (code, report_type, limit),
+    )
+    return [dict(r) for r in rows] if rows else []
+
+
+@router.get("/financial/valuation")
+async def query_valuation(
+    code: str = Query(..., description="股票代码"),
+    start_date: str = Query("", description="开始日期 YYYY-MM-DD"),
+    end_date: str = Query("", description="结束日期 YYYY-MM-DD"),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """查询估值数据（PE/PB/PS等）。"""
+    conditions = ["code = %s"]
+    params: list = [code]
+    if start_date:
+        conditions.append("date >= %s")
+        params.append(start_date)
+    if end_date:
+        conditions.append("date <= %s")
+        params.append(end_date)
+    where = " AND ".join(conditions)
+    rows = query(
+        f"SELECT * FROM fundamental_valuation WHERE {where} ORDER BY date DESC LIMIT %s",
+        (*params, limit),
+    )
+    return [dict(r) for r in rows] if rows else []
+
+
+@router.get("/financial/stock-info")
+async def query_stock_info(code: str = Query(..., description="股票代码")):
+    """查询股票基本信息。"""
+    rows = query(
+        "SELECT * FROM fundamental_stock_info WHERE code = %s",
+        (code,),
+    )
+    if rows:
+        return dict(rows[0])
+    return {}
+
+
+@router.get("/financial/reports-json")
+async def query_financial_reports_json(
+    code: str = Query(..., description="股票代码"),
+    report_type: str = Query("annual", description="annual/q1/mid/q3"),
+    limit: int = Query(5, ge=1, le=50),
+):
+    """查询原始完整财报 JSON 数据。"""
+    rows = query(
+        """SELECT * FROM fundamental_financial_reports
+           WHERE code = %s AND report_type = %s
+           ORDER BY report_date DESC LIMIT %s""",
+        (code, report_type, limit),
+    )
+    result = []
+    for r in rows:
+        d = dict(r)
+        if isinstance(d.get("data"), str):
+            try:
+                d["data"] = json.loads(d["data"])
+            except (json.JSONDecodeError, TypeError):
+                pass
+        result.append(d)
+    return result
+
+
+@router.get("/financial/updates")
+async def query_financial_updates(
+    data_type: str = Query("", description="数据类型，空=全部"),
+    limit: int = Query(50, ge=1, le=500),
+):
+    """查询财务数据更新追踪记录。"""
+    if data_type:
+        rows = query(
+            "SELECT * FROM fundamental_data_updates WHERE data_type = %s ORDER BY last_update DESC LIMIT %s",
+            (data_type, limit),
+        )
+    else:
+        rows = query(
+            "SELECT * FROM fundamental_data_updates ORDER BY last_update DESC LIMIT %s",
+            (limit,),
+        )
+    return [dict(r) for r in rows] if rows else []
+
+
+# ── Training data endpoints (worker reads from here) ──
 
 @router.get("/history/daily")
 async def get_daily_history(
     symbol: str = Query(..., description="Stock symbol"),
     limit: int = Query(500, ge=1, le=2000, description="Max bars to return"),
 ):
-    """Worker reads daily bars from PostgreSQL for training.
-
-    This is the primary data source for training workers — no Parquet needed.
-    """
     rows = query(
         "SELECT date, open, high, low, close, volume, amount FROM daily_bars "
         "WHERE symbol = %s ORDER BY date DESC LIMIT %s",
         (symbol, limit),
     )
-    # Reverse to ascending order
     return [dict(r) for r in reversed(rows)] if rows else []
+
+
+# ── Auto-sync background thread ──
+
+def _auto_sync_loop():
+    """Background thread: check settings hourly and auto-sync enabled frequencies."""
+    import time as _time
+    _CHECK_INTERVAL = 3600  # check every hour
+
+    while True:
+        try:
+            settings = get_settings()
+            freqs = settings.get("frequencies", {})
+            for freq in _VALID_TARGETS:
+                cfg = freqs.get(freq, {})
+                if cfg.get("auto_sync", False) and _sync_state[freq]["status"] != "running":
+                    _execute_sync(freq)
+        except Exception as e:
+            logger.warning(f"Auto-sync check failed: {e}")
+        _time.sleep(_CHECK_INTERVAL)
+
+
+def start_auto_sync():
+    """Call from app startup to begin the auto-sync loop."""
+    thread = threading.Thread(target=_auto_sync_loop, daemon=True)
+    thread.start()
+    logger.info("Auto-sync background loop started")
