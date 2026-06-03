@@ -12,6 +12,7 @@ const startDate = ref('2025-01-01')
 const endDate = ref('')
 const loading = ref(false)
 const error = ref('')
+const hasRun = ref(false)
 
 interface BatchResult {
   factor_name: string
@@ -38,6 +39,7 @@ async function runBatch() {
   loading.value = true
   error.value = ''
   results.value = []
+  hasRun.value = true
   try {
     const resp = await factorBacktestApi.batch({
       stock_pool: selectedPool.value || undefined,
@@ -63,7 +65,7 @@ function goDetail(factor: string) {
   router.push(`/factor-backtest/${encodeURIComponent(factor)}`)
 }
 
-onMounted(() => { loadPools(); runBatch() })
+onMounted(() => { loadPools() })
 </script>
 
 <template>
@@ -132,11 +134,13 @@ onMounted(() => { loadPools(); runBatch() })
     </template>
 
     <div v-else-if="loading" class="placeholder">
-      <p>Loading backtest results...</p>
+      <p>Running batch backtest for all active factors...</p>
     </div>
 
     <div v-else class="placeholder">
-      <p>No backtest results.</p>
+      <p>No backtest results yet.</p>
+      <p class="hint">Configure your stock pool and date range, then click <strong>Run Backtest</strong> to evaluate all active factors.</p>
+      <button class="btn btn-primary btn-sm" @click="runBatch" style="margin-top: 12px;">Run Backtest</button>
     </div>
   </div>
 </template>
@@ -167,4 +171,5 @@ onMounted(() => { loadPools(); runBatch() })
 
 .error-banner { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; font-size: 12px; }
 .placeholder { text-align: center; color: var(--text2); font-size: 13px; padding: 60px; }
+.hint { font-size: 12px; margin-top: 4px; color: var(--text2); }
 </style>

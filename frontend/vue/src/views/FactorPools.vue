@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { factorsApi } from '../services/factors'
+
+const router = useRouter()
 
 interface FactorPool {
   id: string
@@ -93,12 +96,25 @@ function fmtDate(d: string | null) {
   if (!d) return '—'
   return d.slice(5, 16).replace('T', ' ')
 }
+
+function goToFactor(name: string) { router.push(`/factor/${encodeURIComponent(name)}`) }
+function testPool(pool: FactorPool) {
+  router.push({ path: '/factor-backtest', query: { factor_pool: pool.name } })
+}
+
+const stats = computed(() => ({
+  total: pools.value.length,
+  factors: pools.value.reduce((sum, p) => sum + (p.factor_names?.length || 0), 0),
+}))
 </script>
 
 <template>
   <div>
     <div class="page-header">
-      <h2>Factor Pools</h2>
+      <div>
+        <h2>Factor Pools</h2>
+        <span class="stats">{{ stats.total }} pools ({{ stats.factors }} total factors)</span>
+      </div>
       <button class="btn btn-primary btn-sm" @click="openCreate">+ New Pool</button>
     </div>
 
@@ -115,9 +131,9 @@ function fmtDate(d: string | null) {
             <th style="width:80px">ID</th>
             <th>Name</th>
             <th>Description</th>
-            <th>Factors</th>
+            <th>Factors ({{ pools.reduce((s,p) => s + (p.factor_names?.length||0), 0) }})</th>
             <th>Created</th>
-            <th style="width:80px">Actions</th>
+            <th style="width:120px">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -127,13 +143,14 @@ function fmtDate(d: string | null) {
             <td class="desc-cell">{{ p.description || '—' }}</td>
             <td>
               <div class="factor-tags">
-                <span v-for="fid in p.factor_ids.slice(0, 6)" :key="fid" class="factor-tag">{{ fid }}</span>
-                <span v-if="p.factor_ids.length > 6" class="factor-tag more">+{{ p.factor_ids.length - 6 }}</span>
-                <span v-if="!p.factor_ids.length" class="tag-empty">All factors</span>
+                <span v-for="fname in p.factor_names.slice(0, 6)" :key="fname" class="factor-tag" @click="goToFactor(fname)">{{ fname }}</span>
+                <span v-if="p.factor_names.length > 6" class="factor-tag more">+{{ p.factor_names.length - 6 }}</span>
+                <span v-if="!p.factor_names.length" class="tag-empty">All factors</span>
               </div>
             </td>
             <td class="date-cell">{{ fmtDate(p.created_at) }}</td>
             <td class="actions-cell">
+              <button class="btn btn-xs" @click="testPool(p)">Test</button>
               <button class="btn btn-xs" @click="openEdit(p)">Edit</button>
               <button class="btn btn-xs btn-danger" @click="deletePool(p)">Del</button>
             </td>
@@ -177,6 +194,8 @@ function fmtDate(d: string | null) {
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .page-header h2 { margin: 0; font-size: 18px; }
+.stats { font-size: 11px; color: var(--text2); margin-left: 12px; }
+.header-actions { display: flex; align-items: center; gap: 8px; }
 
 .table-card { overflow-x: auto; }
 .pool-table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -192,7 +211,8 @@ function fmtDate(d: string | null) {
 .actions-cell { white-space: nowrap; }
 
 .factor-tags { display: flex; flex-wrap: wrap; gap: 3px; }
-.factor-tag { font-size: 9px; padding: 1px 5px; border-radius: 3px; background: var(--hover); color: var(--text2); font-family: var(--mono); }
+.factor-tag { font-size: 9px; padding: 1px 5px; border-radius: 3px; background: var(--hover); color: var(--text2); font-family: var(--mono); cursor: pointer; }
+.factor-tag:hover { background: var(--primary); color: white; }
 .factor-tag.more { background: var(--primary); color: white; }
 .tag-empty { font-size: 10px; color: var(--text2); }
 

@@ -30,6 +30,7 @@ async function loadData() {
     const jobsRes = await miningApi.listJobs()
     jobs.value = ((jobsRes as any).jobs || []).map((j: any) => {
       const params = j.params || {}; const metrics = j.metrics || {}
+      const jobError = metrics.error || j.error || null
       const results = (metrics.top_factors || []).map((tf: any) => ({
         name: tf.name, category: 'mining', ic_mean: tf.ic_mean || 0, ic_ir: tf.ic_ir || 0,
         ic_positive_ratio: tf.ic_positive_ratio || 0, score: tf.score || 0, passed: true,
@@ -40,7 +41,7 @@ async function loadData() {
         progress: j.progress ?? 0, created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
         completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
         total_candidates: metrics.total_candidates || 0, passed: metrics.passed || 0,
-        results: results.sort((a: any, b: any) => b.score - a.score), error: j.error,
+        results: results.sort((a: any, b: any) => b.score - a.score), error: jobError,
       }
     })
   } catch { jobs.value = [] } finally { loading.value = false }
@@ -68,6 +69,23 @@ function toggleExpand(jobId: string) {
 }
 
 function goToAnalysis(factorName: string) { router.push(`/factor/${encodeURIComponent(factorName)}`) }
+
+async function retryJob(job: MiningJob) {
+  if (!confirm(`Retry mining job "${job.name}"?`)) return
+  submitting.value = true
+  try {
+    await miningApi.createJob({
+      name: `${job.name}-retry`,
+      stock_pool: job.stock_pool === 'all' ? '' : job.stock_pool,
+      min_abs_ic: 0.02, min_ir: 0.15, min_symbols: 50,
+    })
+    await loadData()
+  } catch (e: any) {
+    alert('Retry failed: ' + (e?.response?.data?.detail || 'Unknown error'))
+  } finally {
+    submitting.value = false
+  }
+}
 
 const { start: startPolling, stop: stopPolling } = usePolling(async () => {
   const hasRunning = jobs.value.some(j => j.status === 'running')
@@ -130,7 +148,10 @@ onUnmounted(stopPolling)
           </div>
         </div>
 
-        <div v-if="job.error" class="error-msg">Error: {{ job.error }}</div>
+        <div v-if="job.error" class="error-msg">
+          <span class="error-icon">!</span> {{ job.error }}
+          <button class="btn btn-xs btn-retry" @click.stop="retryJob(job)">Retry</button>
+        </div>
 
         <div v-if="expandedJobs.has(job.id)" class="results-section">
           <div v-if="job.status === 'running' && job.results.length > 0" class="live-results">
@@ -213,7 +234,9 @@ onUnmounted(stopPolling)
 .progress-fill { height: 100%; background: var(--primary); border-radius: 2px; transition: width 0.3s; }
 .progress-stats { display: flex; gap: 16px; font-size: 11px; color: var(--text2); margin-top: 4px; }
 .pass-count { color: #059669; }
-.error-msg { font-size: 11px; color: #dc2626; margin-top: 8px; }
+.error-msg { font-size: 11px; color: #dc2626; margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+.error-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #dc2626; color: white; font-size: 10px; font-weight: 700; flex-shrink: 0; }
+.btn-retry { background: #f59e0b; color: #000; }
 .results-section { margin-top: 12px; }
 .results-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 11px; color: var(--text2); }
 .live-indicator { color: #dc2626; font-weight: 600; animation: pulse 1.5s infinite; }

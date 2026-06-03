@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from backend.core.db import execute, query
 from backend.data_sources.repository import (
     _batch_save_daily_pg,
+    _batch_save_minute_pg,
     # Financial data persistence
     _save_balance_sheet_pg,
     _save_cash_flow_pg,
@@ -248,10 +249,13 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
         if not pending_bars:
             return
         try:
-            _batch_save_daily_pg(pending_bars)
+            if freq == "daily":
+                _batch_save_daily_pg(pending_bars)
+            elif freq == "minute":
+                _batch_save_minute_pg(pending_bars)
             pending_bars.clear()
         except Exception as e:
-            logger.error(f"Batch write failed ({len(pending_bars)} rows): {e}")
+            logger.error(f"Batch write failed for {freq} ({len(pending_bars)} rows): {e}")
             pending_bars.clear()
 
     with httpx.Client(timeout=120) as http_client:
@@ -300,21 +304,35 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
                     data = resp.json()
                     bars = data.get("bars", [])
                     if bars:
+                        period_val = "1d" if freq == "daily" else data.get("freq", minute_freq).replace("m", "min")
                         for b in bars:
                             dt = b.get("datetime") or b.get("date", "")
-                            pending_bars.append((
-                                symbol,
-                                str(dt)[:10],
-                                "1d" if freq == "daily" else data.get("freq", minute_freq).replace("m", "min"),
-                                float(b["open"]) if b.get("open") is not None else None,
-                                float(b["high"]) if b.get("high") is not None else None,
-                                float(b["low"]) if b.get("low") is not None else None,
-                                float(b["close"]) if b.get("close") is not None else None,
-                                float(b["volume"]) if b.get("volume") is not None else None,
-                                float(b["amount"]) if b.get("amount") is not None else None,
-                                float(b["adjusted_close"]) if b.get("adjusted_close") is not None else None,
-                                "qmt",
-                            ))
+                            if freq == "daily":
+                                pending_bars.append((
+                                    symbol,
+                                    str(dt)[:10],
+                                    period_val,
+                                    float(b["open"]) if b.get("open") is not None else None,
+                                    float(b["high"]) if b.get("high") is not None else None,
+                                    float(b["low"]) if b.get("low") is not None else None,
+                                    float(b["close"]) if b.get("close") is not None else None,
+                                    float(b["volume"]) if b.get("volume") is not None else None,
+                                    float(b["amount"]) if b.get("amount") is not None else None,
+                                    float(b["adjusted_close"]) if b.get("adjusted_close") is not None else None,
+                                    "qmt",
+                                ))
+                            else:
+                                pending_bars.append((
+                                    symbol,
+                                    str(dt),
+                                    period_val,
+                                    float(b["open"]) if b.get("open") is not None else None,
+                                    float(b["high"]) if b.get("high") is not None else None,
+                                    float(b["low"]) if b.get("low") is not None else None,
+                                    float(b["close"]) if b.get("close") is not None else None,
+                                    float(b["volume"]) if b.get("volume") is not None else None,
+                                    float(b["amount"]) if b.get("amount") is not None else None,
+                                ))
                         stored_bars += len(bars)
                         log_lines.append(f"{symbol}->{len(bars)}")
                         if i % 100 == 0 and pending_bars:

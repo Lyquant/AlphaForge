@@ -97,6 +97,20 @@ onUnmounted(stop)
       <div class="stat-card"><span class="stat-label">Strategy</span><span class="stat-value mono">{{ statusData.strategy?.type || '—' }}</span></div>
     </div>
 
+    <!-- Deployed factor config -->
+    <div class="card factor-config-card" v-if="statusData?.strategy?.factors">
+      <div class="config-header">
+        <h4>Deployed Factor Portfolio</h4>
+        <span class="config-badge">{{ statusData.strategy.method }} &middot; Top {{ statusData.strategy.top_n }}</span>
+      </div>
+      <div class="factor-tags">
+        <span v-for="f in statusData.strategy.factors" :key="f" class="factor-tag" @click="router.push(`/factor/${encodeURIComponent(f)}`)">{{ f }}</span>
+      </div>
+      <div class="config-cash">
+        <span>Available Cash: {{ fmtCurrency(statusData.strategy.cash) }}</span>
+      </div>
+    </div>
+
     <div class="card chart-card">
       <div ref="equityChart.chartRef" style="width: 100%; height: 260px;"></div>
     </div>
@@ -149,6 +163,15 @@ onUnmounted(stop)
 .stat-value { font-size: 16px; font-weight: 700; }
 .status-text.running { color: #16a34a; }
 .status-text.stopped { color: #999; }
+
+.factor-config-card { margin-bottom: 16px; }
+.config-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.config-header h4 { margin: 0; font-size: 11px; text-transform: uppercase; color: var(--text2); font-weight: 600; }
+.config-badge { font-size: 10px; background: var(--primary); color: white; padding: 2px 8px; border-radius: 3px; }
+.factor-tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px; }
+.factor-tag { font-size: 10px; padding: 3px 8px; border-radius: 4px; background: var(--hover); color: var(--text2); font-family: var(--mono); cursor: pointer; }
+.factor-tag:hover { background: var(--primary); color: white; }
+.config-cash { padding: 6px 10px; font-size: 11px; color: var(--text2); border-top: 1px solid var(--border); }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .chart-card { padding: 12px; margin-bottom: 16px; }
 .table-card { margin-bottom: 16px; }

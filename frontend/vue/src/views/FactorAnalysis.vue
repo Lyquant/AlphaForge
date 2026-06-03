@@ -196,7 +196,10 @@ function handleResize() {
         <h2 class="inline">{{ factorName }}</h2>
         <span v-if="libName" class="lib-tag">{{ libName }}</span>
       </div>
-      <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Create Portfolio</button>
+      <div class="header-actions">
+        <button class="btn btn-sm" @click="runBacktest">Backtest</button>
+        <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Portfolio</button>
+      </div>
     </div>
 
     <div v-if="error" class="error-banner">{{ error }}</div>

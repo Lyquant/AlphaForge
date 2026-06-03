@@ -513,7 +513,7 @@ class FactorPipeline:
                 if save:
                     total_rows += len(result_df)
                     self._save_factors_pg_batched(result_df, batch_factor_names)
-                    all_processed_symbols = list(bars_df.index.get_level_values("symbol").unique())
+                    all_processed_symbols = list(bars_df.index.get_level_values(1).unique())
 
                     logger.info(f"Batch {batch_idx + 1}/{total_batches} saved: {len(all_processed_symbols)} stocks × {len(batch_factor_names)} factors")
 

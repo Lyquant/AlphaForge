@@ -116,6 +116,24 @@ def _save_minute_pg(symbol: str, df, period: str) -> None:
             )
 
 
+_MINUTE_BAR_COLS = ("symbol", "datetime", "period", "open", "high", "low", "close", "volume", "amount")
+
+
+def _batch_save_minute_pg(rows: list[tuple]) -> None:
+    """Bulk-insert accumulated minute bars using COPY protocol."""
+    if not rows:
+        return
+    cols = ",".join(_MINUTE_BAR_COLS)
+    sql = (
+        f"INSERT INTO minute_bars ({cols}) VALUES %s "
+        f"ON CONFLICT (symbol,period,datetime) DO UPDATE SET "
+        f"open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,"
+        f"close=EXCLUDED.close,volume=EXCLUDED.volume,"
+        f"amount=EXCLUDED.amount"
+    )
+    execute_values(sql, rows, page_size=10000)
+
+
 def _save_tick_pg(symbol: str, ticks: list[dict]) -> None:
     """Insert tick data into PostgreSQL tick_bars table."""
     import pandas as pd

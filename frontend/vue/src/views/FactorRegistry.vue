@@ -148,7 +148,7 @@ const computeMsg = computed(() => {
             <th>Source</th>
             <th>Status</th>
             <th>Created</th>
-            <th style="width:60px"></th>
+            <th style="width:140px"></th>
           </tr>
         </thead>
         <tbody>
@@ -162,6 +162,8 @@ const computeMsg = computed(() => {
             <td><span class="status-badge" :class="'status-' + f.status" @click="toggleStatus(f.factor)" style="cursor:pointer" :title="'Click to ' + (f.status === 'active' ? 'deactivate' : 'activate')">{{ f.status }}</span></td>
             <td class="date-cell">{{ fmtDate(f.created_at) }}</td>
             <td class="actions-cell" @click.stop>
+              <button class="btn btn-xs" @click="router.push(`/factor-backtest/${encodeURIComponent(f.factor)}`)" title="Backtest">BT</button>
+              <button class="btn btn-xs" @click="router.push({ path: '/factor-portfolio', query: { factors: f.factor } })" title="Portfolio">PF</button>
               <button class="btn btn-xs" @click="copyToClipboard(f.factor)" title="Copy">Copy</button>
             </td>
           </tr>
