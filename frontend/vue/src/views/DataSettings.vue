@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { settingsApi, syncApi } from '@/services/data'
+import { settingsApi, syncApi, financialApi } from '@/services/data'
 import type { DataSettings } from '@/types'
 
 const settings = ref<DataSettings>({
@@ -40,6 +40,24 @@ const WEEK_DAYS = [
   { value: 5, label: 'Fri' },
   { value: 6, label: 'Sat' },
   { value: 0, label: 'Sun' },
+]
+
+// ── Financial data sync ──
+const finSync = ref<{ status: string; progress: number; message: string; last_sync: string | null }>({
+  status: 'idle',
+  progress: 0,
+  message: '',
+  last_sync: null,
+})
+const syncingFin = ref(false)
+const finPollTimer = ref<ReturnType<typeof setInterval> | null>(null)
+
+const FINANCIAL_TYPES = [
+  { key: 'balance_sheet', label: 'Balance Sheet' },
+  { key: 'income_statement', label: 'Income Statement' },
+  { key: 'cash_flow', label: 'Cash Flow' },
+  { key: 'indicators', label: 'Indicators' },
+  { key: 'valuation', label: 'Valuation' },
 ]
 
 function toggleDay(freqKey: string, day: number) {
@@ -90,7 +108,37 @@ async function triggerSync(freq: string) {
   }
 }
 
-onMounted(() => { load() })
+async function loadFinSyncStatus() {
+  try {
+    finSync.value = await financialApi.syncStatus()
+  } catch { /* ignore */ }
+}
+
+async function triggerFinSync() {
+  syncingFin.value = true
+  try {
+    await financialApi.triggerSync('annual')
+    if (finPollTimer.value) clearInterval(finPollTimer.value)
+    finPollTimer.value = setInterval(async () => {
+      await loadFinSyncStatus()
+      if (finSync.value.status !== 'running' && finPollTimer.value) {
+        clearInterval(finPollTimer.value)
+        finPollTimer.value = null
+        syncingFin.value = false
+      }
+    }, 3000)
+  } catch (e: any) {
+    alert(e.response?.data?.detail || 'Failed to start financial sync')
+    syncingFin.value = false
+  }
+}
+
+function fmtLastSync(ts: string | null) {
+  if (!ts) return 'Never'
+  return ts.slice(0, 19).replace('T', ' ')
+}
+
+onMounted(() => { load(); loadFinSyncStatus() })
 </script>
 
 <template>
@@ -111,7 +159,6 @@ onMounted(() => { load() })
       <div v-for="f in FREQ" :key="f.key" class="section">
         <h3>{{ f.label }}</h3>
         <div class="card">
-          <!-- Auto sync -->
           <div class="setting-row">
             <span class="setting-label">Auto sync</span>
             <label class="toggle-label">
@@ -120,7 +167,6 @@ onMounted(() => { load() })
             </label>
           </div>
 
-          <!-- Interval -->
           <div v-if="settings.frequencies[f.key].auto_sync" class="setting-row">
             <span class="setting-label">Interval</span>
             <select v-model.number="settings.frequencies[f.key].interval" class="select-input">
@@ -128,7 +174,6 @@ onMounted(() => { load() })
             </select>
           </div>
 
-          <!-- Sync window -->
           <div v-if="settings.frequencies[f.key].auto_sync" class="setting-row">
             <span class="setting-label">Sync window</span>
             <div class="time-range">
@@ -138,7 +183,6 @@ onMounted(() => { load() })
             </div>
           </div>
 
-          <!-- Days -->
           <div v-if="settings.frequencies[f.key].auto_sync" class="setting-row days-row">
             <span class="setting-label">Days</span>
             <div class="day-chips">
@@ -150,10 +194,8 @@ onMounted(() => { load() })
             </div>
           </div>
 
-          <!-- Divider -->
           <div class="divider" v-if="settings.frequencies[f.key].auto_sync"></div>
 
-          <!-- Retention -->
           <div class="setting-row">
             <span class="setting-label">Retention</span>
             <span class="retention-group">
@@ -175,14 +217,14 @@ onMounted(() => { load() })
         <h3>Financial Data</h3>
         <div class="card">
           <div class="setting-row">
-            <span class="setting-label">同步状态</span>
+            <span class="setting-label">Status</span>
             <span :class="['status-badge', finSync.status]">
-              {{ { idle: '空闲', running: '同步中...', completed: '已完成', failed: '失败' }[finSync.status] || finSync.status }}
+              {{ { idle: 'Idle', running: 'Syncing...', completed: 'Completed', failed: 'Failed' }[finSync.status] || finSync.status }}
             </span>
           </div>
 
           <div v-if="finSync.status === 'running'" class="setting-row">
-            <span class="setting-label">进度</span>
+            <span class="setting-label">Progress</span>
             <div class="progress-bar-container">
               <div class="progress-bar" :style="{ width: finSync.progress + '%' }"></div>
               <span class="progress-text">{{ finSync.progress }}%</span>
@@ -190,19 +232,19 @@ onMounted(() => { load() })
           </div>
 
           <div class="setting-row">
-            <span class="setting-label">最近同步</span>
+            <span class="setting-label">Last Sync</span>
             <span class="value-text">{{ fmtLastSync(finSync.last_sync) }}</span>
           </div>
 
           <div class="setting-row" v-if="finSync.message">
-            <span class="setting-label">消息</span>
+            <span class="setting-label">Message</span>
             <span class="value-text mono" style="font-size: 10px;">{{ finSync.message }}</span>
           </div>
 
           <div class="divider"></div>
 
           <div class="setting-row">
-            <span class="setting-label">数据类型</span>
+            <span class="setting-label">Data Types</span>
             <div class="tag-group">
               <span v-for="t in FINANCIAL_TYPES" :key="t.key" class="info-tag">{{ t.label }}</span>
             </div>
@@ -210,7 +252,7 @@ onMounted(() => { load() })
 
           <div class="card-actions">
             <button class="btn btn-xs" :disabled="syncingFin || finSync.status === 'running'" @click="triggerFinSync">
-              {{ finSync.status === 'running' ? '同步中...' : '触发财务同步' }}
+              {{ finSync.status === 'running' ? 'Syncing...' : 'Sync Financial Data' }}
             </button>
           </div>
         </div>

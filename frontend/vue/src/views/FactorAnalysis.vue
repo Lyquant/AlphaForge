@@ -18,6 +18,10 @@ function createPortfolio() {
   router.push({ path: '/factor-portfolio', query: { factors: factorName.value } })
 }
 
+function runBacktest() {
+  router.push(`/factor-backtest/${encodeURIComponent(factorName.value)}`)
+}
+
 let icChart: echarts.ECharts | null = null
 let navChart: echarts.ECharts | null = null
 let lsChart: echarts.ECharts | null = null
