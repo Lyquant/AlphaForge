@@ -69,6 +69,8 @@ function toggleExpand(jobId: string) {
 }
 
 function goToAnalysis(factorName: string) { router.push(`/factor/${encodeURIComponent(factorName)}`) }
+function goToPortfolio(factors: string[]) { router.push({ path: '/factor-portfolio', query: { factors: factors.join(',') } }) }
+function goToBacktest(factorName: string) { router.push(`/factor-backtest/${encodeURIComponent(factorName)}`) }
 
 async function retryJob(job: MiningJob) {
   if (!confirm(`Retry mining job "${job.name}"?`)) return
