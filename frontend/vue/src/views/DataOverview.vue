@@ -33,14 +33,11 @@ const allPeriods = [
   { value: 'tick', label: 'Tick' },
 ]
 
+// filteredAssets only filters by searchQuery since type-specific data comes from API
 const filteredAssets = computed(() => {
-  let result = [...assets.value]
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    result = result.filter(a => a.symbol.toLowerCase().includes(q))
-  }
-  if (typeFilter.value) result = result.filter(a => a.type === typeFilter.value)
-  return result
+  if (!searchQuery.value) return assets.value
+  const q = searchQuery.value.toLowerCase()
+  return assets.value.filter(a => a.symbol.toLowerCase().includes(q))
 })
 
 const activeType = computed(() => typeFilter.value || 'daily')
@@ -89,12 +86,13 @@ function freqBadgeClass(f: string) {
   return { daily: 'blue', minute: 'purple', tick: 'orange' }[f] || 'grey'
 }
 
+// Watch type filter: reset page and reload
 function onTypeChange(event: Event) {
   const newType = (event.target as HTMLSelectElement).value
-  // Set loading immediately before any re-render
-  catalogLoading.value = true
   typeFilter.value = newType
   page.value = 0
+  assets.value = []       // clear stale data immediately
+  catalogLoading.value = true
   loadCatalog()
 }
 
