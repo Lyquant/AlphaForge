@@ -158,7 +158,7 @@ def _cached_catalog(offset: int = 0, limit: int = 50, type_filter: str | None = 
         symbols = _catalog_cache["symbols"] or []
         page = symbols[offset: offset + limit]
         records = _catalog_cache["total_records"]
-        syms = _catalog_cache["total_symbols"]
+        total = _catalog_cache["total_symbols"]
 
         assets = []
         for sym in page:
@@ -166,7 +166,7 @@ def _cached_catalog(offset: int = 0, limit: int = 50, type_filter: str | None = 
                 "symbol": sym, "type": "daily",
                 "start_date": _catalog_cache["daily_min"],
                 "end_date": _catalog_cache["daily_max"],
-                "records": records // max(syms, 1) if syms else 0,
+                "records": records // max(total, 1) if total else 0,
                 "size_mb": 0, "status": "ready",
             })
 
