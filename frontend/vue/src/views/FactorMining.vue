@@ -72,6 +72,25 @@ function goToAnalysis(factorName: string) { router.push(`/factor/${encodeURIComp
 function goToPortfolio(factors: string[]) { router.push({ path: '/factor-portfolio', query: { factors: factors.join(',') } }) }
 function goToBacktest(factorName: string) { router.push(`/factor-backtest/${encodeURIComponent(factorName)}`) }
 
+async function deployPassedFactors(factors: string[]) {
+  // Load paper accounts and navigate to portfolio for deploy
+  try {
+    const accts = (await (await import('../services/data')).paperApi.listAccounts()) as any[]
+    const accounts = Array.isArray(accts) ? accts : (accts as any).accounts || []
+    if (accounts.length === 0) {
+      alert('No paper accounts found. Create one first in Paper Trading.')
+      return
+    }
+    // Navigate to portfolio with deploy param for first account
+    router.push({
+      path: '/factor-portfolio',
+      query: { factors: factors.slice(0, 10).join(','), deploy: accounts[0].id },
+    })
+  } catch (e) {
+    alert('Failed to load paper accounts')
+  }
+}
+
 async function retryJob(job: MiningJob) {
   if (!confirm(`Retry mining job "${job.name}"?`)) return
   submitting.value = true
@@ -178,9 +197,15 @@ onUnmounted(stopPolling)
           <div v-else-if="job.status === 'completed' && job.results.length > 0" class="completed-results">
             <div class="results-header"><span>{{ job.results.length }} factors evaluated</span><span class="pass-summary"><strong class="pass-count">{{ job.passed }}</strong> passed screening</span></div>
             <div v-if="job.results.some(r => r.passed)" class="factor-group">
-              <h4 class="group-title">✓ Passed Factors ({{ job.passed }})</h4>
+              <h4 class="group-title">
+                ✓ Passed Factors ({{ job.passed }})
+                <span class="action-group">
+                  <button class="btn btn-xs btn-portfolio" @click="goToPortfolio(job.results.filter(r => r.passed).map(r => r.name))" title="Build portfolio with these factors">Portfolio</button>
+                  <button class="btn btn-xs btn-deploy" @click="deployPassedFactors(job.results.filter(r => r.passed).map(r => r.name))" title="Deploy to paper trading account">Deploy</button>
+                </span>
+              </h4>
               <table>
-                <thead><tr><th>#</th><th>Factor</th><th>Category</th><th>IC Mean</th><th>IC IR</th><th>Hit Rate</th><th>Score</th><th>Symbols</th><th>Action</th></tr></thead>
+                <thead><tr><th>#</th><th>Factor</th><th>Category</th><th>IC Mean</th><th>IC IR</th><th>Hit Rate</th><th>Score</th><th>Action</th></tr></thead>
                 <tbody>
                   <tr v-for="(r, idx) in job.results.filter(r => r.passed)" :key="r.name" class="passed-row">
                     <td>{{ idx + 1 }}</td>
@@ -190,8 +215,10 @@ onUnmounted(stopPolling)
                     <td :class="r.ic_ir >= 0 ? 'pos' : 'neg'">{{ r.ic_ir.toFixed(4) }}</td>
                     <td>{{ (r.ic_positive_ratio * 100).toFixed(1) }}%</td>
                     <td><strong>{{ r.score.toFixed(1) }}</strong></td>
-                    <td>{{ r.symbol_count }}</td>
-                    <td><button class="btn btn-xs" @click="goToAnalysis(r.name)">Analyze</button></td>
+                    <td class="factor-actions">
+                      <button class="btn btn-xs" @click="goToBacktest(r.name)">BT</button>
+                      <button class="btn btn-xs" @click="goToAnalysis(r.name)">Analyze</button>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -277,4 +304,8 @@ td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
 .btn-primary { background: var(--primary); color: white; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-xs { padding: 2px 7px; font-size: 10px; background: var(--primary); color: white; }
+.btn-portfolio { background: #8b5cf6; color: white; }
+.btn-deploy { background: #059669; color: white; }
+.factor-actions { display: flex; gap: 4px; }
+.action-group { margin-left: 8px; display: inline-flex; gap: 4px; }
 </style>

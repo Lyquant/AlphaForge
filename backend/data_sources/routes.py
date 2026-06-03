@@ -701,22 +701,23 @@ async def get_sync_status():
 # ── Settings endpoints ──
 
 class FreqConfig(BaseModel):
+    auto_sync: bool = True
     retention_days: int = 365
 
 
 class SettingsResponse(BaseModel):
     frequencies: dict[str, FreqConfig] = {
-        "daily": FreqConfig(retention_days=730),
-        "minute": FreqConfig(retention_days=90),
-        "tick": FreqConfig(retention_days=30),
+        "daily": FreqConfig(retention_days=730, auto_sync=True),
+        "minute": FreqConfig(retention_days=90, auto_sync=True),
+        "tick": FreqConfig(retention_days=30, auto_sync=False),
     }
 
 
 class SettingsUpdate(BaseModel):
     frequencies: dict[str, FreqConfig] = {
-        "daily": FreqConfig(retention_days=730),
-        "minute": FreqConfig(retention_days=90),
-        "tick": FreqConfig(retention_days=30),
+        "daily": FreqConfig(retention_days=730, auto_sync=True),
+        "minute": FreqConfig(retention_days=90, auto_sync=True),
+        "tick": FreqConfig(retention_days=30, auto_sync=False),
     }
 
 
@@ -969,19 +970,21 @@ async def get_daily_history(
 def _auto_sync_loop():
     """Background thread: run daily + minute sync after market close (16:00)."""
     import time as _time
-    _CHECK_INTERVAL = 3600  # check every hour
+    _CHECK_INTERVAL = 3600
     _last_sync_day = ""
 
     while True:
         try:
             today = date.today().isoformat()
             now = datetime.now()
-            # Run once per trading day, after market close (after 16:00, on weekdays)
-            if (now.hour >= 16 and _last_sync_day != today
-                    and now.weekday() < 5):  # Mon-Fri
-                logger.info(f"Auto-sync: triggering daily+minute sync for {today}")
-                _execute_sync("daily")
-                _execute_sync("minute")
+            if (now.hour >= 16 and _last_sync_day != today and now.weekday() < 5):
+                settings = get_settings()
+                freqs = settings.get("frequencies", {})
+                for f in ("daily", "minute"):
+                    cfg = freqs.get(f, {})
+                    if cfg.get("auto_sync", True):
+                        logger.info(f"Auto-sync: triggering {f} sync for {today}")
+                        _execute_sync(f)
                 _last_sync_day = today
         except Exception as e:
             logger.warning(f"Auto-sync check failed: {e}")

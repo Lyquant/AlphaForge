@@ -65,6 +65,21 @@ function goDetail(factor: string) {
   router.push(`/factor-backtest/${encodeURIComponent(factor)}`)
 }
 
+async function deployFactorToPaper(factor: string) {
+  try {
+    const { paperApi } = await import('../services/data')
+    const accts = await paperApi.listAccounts() as any
+    const accounts = Array.isArray(accts) ? accts : (accts as any).accounts || []
+    if (accounts.length === 0) {
+      alert('No paper accounts found. Create one in Paper Trading first.')
+      return
+    }
+    router.push({ path: '/factor-portfolio', query: { factors: factor, deploy: accounts[0].id } })
+  } catch {
+    alert('Failed to load paper accounts')
+  }
+}
+
 onMounted(() => { loadPools() })
 </script>
 
@@ -127,7 +142,10 @@ onMounted(() => { loadPools() })
             <td>{{ (r.hit_rate * 100).toFixed(1) }}%</td>
             <td class="negative">{{ (r.max_drawdown * 100).toFixed(2) }}%</td>
             <td :class="scoreClass(r.score)">{{ r.score.toFixed(0) }}</td>
-            <td class="arrow-cell">→</td>
+            <td class="arrow-cell">
+              <button class="btn btn-xs btn-deploy-bt" @click.stop="deployFactorToPaper(r.factor_name)" title="Deploy to paper trading">Deploy</button>
+              →
+            </td>
           </tr>
         </tbody>
       </table>
@@ -164,7 +182,8 @@ onMounted(() => { loadPools() })
 .bt-row { cursor: pointer; }
 .bt-row:hover { background: var(--hover); }
 .factor-cell { font-family: var(--mono); font-size: 11px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.arrow-cell { color: var(--text2); text-align: center; }
+.arrow-cell { color: var(--text2); text-align: center; display: flex; align-items: center; justify-content: center; gap: 4px; }
+.btn-deploy-bt { background: #059669; color: white; font-size: 9px; padding: 1px 5px; }
 
 .positive { color: #059669; }
 .negative { color: #dc2626; }

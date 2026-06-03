@@ -5,9 +5,9 @@ import type { DataSettings } from '@/types'
 
 const settings = ref<DataSettings>({
   frequencies: {
-    daily: { retention_days: 730 },
-    minute: { retention_days: 90 },
-    tick: { retention_days: 30 },
+    daily: { auto_sync: true, retention_days: 730 },
+    minute: { auto_sync: true, retention_days: 90 },
+    tick: { auto_sync: false, retention_days: 30 },
   },
 })
 
@@ -123,8 +123,8 @@ onMounted(() => { load(); loadFinSyncStatus() })
           <thead>
             <tr>
               <th>Frequency</th>
+              <th>Auto</th>
               <th>Retention (days)</th>
-              <th>Last Sync</th>
               <th></th>
             </tr>
           </thead>
@@ -132,10 +132,15 @@ onMounted(() => { load(); loadFinSyncStatus() })
             <tr v-for="f in FREQ" :key="f.key">
               <td><span class="badge" :class="f.key">{{ f.label }}</span></td>
               <td>
+                <label class="toggle-label">
+                  <input type="checkbox" v-model="settings.frequencies[f.key].auto_sync" />
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                </label>
+              </td>
+              <td>
                 <input type="number" v-model.number="settings.frequencies[f.key].retention_days"
                   class="num-input" min="0" />
               </td>
-              <td class="muted">Auto after market close</td>
               <td class="actions-cell">
                 <button class="btn btn-xs" :disabled="syncingFreq === f.key" @click="triggerSync(f.key)">
                   {{ syncingFreq === f.key ? 'Syncing...' : 'Sync' }}
@@ -144,7 +149,7 @@ onMounted(() => { load(); loadFinSyncStatus() })
             </tr>
           </tbody>
         </table>
-        <p class="hint">Daily and Minute sync run automatically after market close (weekdays 16:00+).</p>
+        <p class="hint">Auto-sync runs after market close (weekdays 16:00+). Disable for frequencies you don't need.</p>
       </div>
 
       <!-- ── Financial Sync ── -->
@@ -221,6 +226,13 @@ onMounted(() => { load(); loadFinSyncStatus() })
 .fin-row .label { font-size: 12px; color: var(--text2); }
 .fin-tags { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
 .info-tag { font-size: 10px; padding: 2px 6px; background: #f0fdf4; color: #166534; border-radius: 4px; border: 1px solid #bbf7d0; }
+
+.toggle-label { display: inline-flex; align-items: center; cursor: pointer; }
+.toggle-label input { display: none; }
+.toggle-track { width: 28px; height: 14px; background: #ccc; border-radius: 7px; position: relative; transition: background 0.2s; }
+.toggle-label input:checked + .toggle-track { background: var(--primary); }
+.toggle-thumb { width: 10px; height: 10px; background: white; border-radius: 50%; position: absolute; top: 2px; left: 2px; transition: left 0.2s; }
+.toggle-label input:checked + .toggle-track .toggle-thumb { left: 16px; }
 
 .status-badge { font-size: 11px; padding: 2px 8px; border-radius: 4px; font-weight: 500; }
 .status-badge.idle { background: #f3f4f6; color: #6b7280; }
