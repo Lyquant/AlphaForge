@@ -61,6 +61,12 @@ function fmtDate(d: string) {
   return d.slice(0, 10)
 }
 
+function fmtDt(d: string, type: string) {
+  if (!d) return '-'
+  if (type === 'daily') return d.slice(0, 10)
+  return d.slice(0, 16).replace('T', ' ')  // show YYYY-MM-DD HH:MM
+}
+
 function goToPage(p: number) {
   if (p < 0 || p >= totalPages.value) return
   page.value = p
@@ -147,8 +153,8 @@ onMounted(() => { loadCatalog() })
             </td>
             <td><span class="badge" :class="freqBadgeClass(a.type)">{{ a.type }}</span></td>
             <td>{{ getExchange(a.symbol) }}</td>
-            <td class="date-cell">{{ a.start_date?.slice(0, 10) || '-' }}</td>
-            <td class="date-cell">{{ a.end_date?.slice(0, 10) || '-' }}</td>
+            <td class="date-cell">{{ fmtDt(a.start_date, a.type) }}</td>
+            <td class="date-cell">{{ fmtDt(a.end_date, a.type) }}</td>
             <td class="number-cell">{{ a.records?.toLocaleString() || 0 }}</td>
             <td><span class="badge green">{{ a.status }}</span></td>
           </tr>

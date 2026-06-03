@@ -48,6 +48,8 @@ const routes = [
   { path: '/data', redirect: '/data-overview' },
   { path: '/data-overview', name: 'DataOverview', component: () => import('../views/DataOverview.vue'), meta: { topMenu: '/data' } },
   { path: '/data-overview/:symbol', name: 'StockDetail', component: () => import('../views/StockDetail.vue'), meta: { topMenu: '/data' } },
+  { path: '/data-overview/:symbol/financial', name: 'StockFinancial', component: () => import('../views/FinancialOverview.vue'), meta: { topMenu: '/data' } },
+  { path: '/financial', name: 'FinancialOverview', component: () => import('../views/FinancialOverview.vue'), meta: { topMenu: '/data' } },
   { path: '/data-settings', name: 'DataSettings', component: () => import('../views/DataSettings.vue'), meta: { topMenu: '/data' } },
   { path: '/data-history', name: 'DataHistory', component: () => import('../views/DataHistory.vue'), meta: { topMenu: '/data' } },
   { path: '/data-pools', name: 'StockPools', component: () => import('../views/StockPool.vue'), meta: { topMenu: '/data' } },

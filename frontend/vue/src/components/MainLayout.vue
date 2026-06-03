@@ -83,6 +83,7 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
   '/data': [
     { title: 'data', items: [
       { key: 'DataOverview', label: 'Data Overview', path: '/data-overview', icon: 'download' },
+      { key: 'FinancialOverview', label: 'Financial Data', path: '/financial', icon: 'data' },
       { key: 'DataSettings', label: 'Settings', path: '/data-settings', icon: 'config' },
       { key: 'DataHistory', label: 'Sync History', path: '/data-history', icon: 'history' },
       { key: 'StockPools', label: 'Stock Pools', path: '/data-pools', icon: 'strategies' },
@@ -121,6 +122,7 @@ const activeKey = computed(() => {
   if (route.path === '/data-overview') return 'DataOverview'
   if (route.path === '/data-settings') return 'DataSettings'
   if (route.path === '/data-history') return 'DataHistory'
+  if (route.path === '/financial') return 'FinancialOverview'
   return route.name as string || 'Overview'
 })
 const activeTopPath = computed(() => activeTopMenu.value)
