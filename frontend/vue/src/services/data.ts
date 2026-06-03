@@ -32,7 +32,7 @@ export const settingsApi = {
 }
 
 export const catalogApi = {
-  list: (offset = 0, limit = 50) => api.get('/data/catalog', { params: { offset, limit } }).then(r => (r as any) as { assets: any[]; total: number; summary: any }),
+  list: (offset = 0, limit = 50, type?: string) => api.get('/data/catalog', { params: { offset, limit, type: type || '' } }).then(r => (r as any) as { assets: any[]; total: number; summary: any }),
   summary: () => api.get('/data/catalog/summary'),
   stats: () => api.get('/data/catalog/stats'),
 }

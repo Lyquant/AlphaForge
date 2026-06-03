@@ -111,30 +111,69 @@ def _compute_and_cache():
     _catalog_cache["at"] = time.time()
 
 
-def _cached_catalog(offset: int = 0, limit: int = 50):
+def _cached_catalog(offset: int = 0, limit: int = 50, type_filter: str | None = None):
     age = time.time() - _catalog_cache["at"]
     if age >= _CACHE_TTL or _catalog_cache["symbols"] is None:
         _compute_and_cache()
 
-    symbols = _catalog_cache["symbols"] or []
-    page = symbols[offset: offset + limit]
-    records = _catalog_cache["total_records"]
-    syms = _catalog_cache["total_symbols"]
+    tf = type_filter or "daily"
+    if tf in ("minute", "tick"):
+        # Query symbols from the specific table
+        col = _TARGET_DATE_COL.get(tf, "date")
+        tbl = f"{tf}_bars"
+        try:
+            sym_rows = query(f"SELECT DISTINCT symbol FROM {tbl} ORDER BY symbol")
+            sym_list = [r["symbol"] for r in sym_rows] if sym_rows else []
+        except Exception:
+            sym_list = []
+        total = len(sym_list)
+        page = sym_list[offset: offset + limit]
 
-    assets = []
-    for sym in page:
-        assets.append({
-            "symbol": sym, "type": "daily",
-            "start_date": _catalog_cache["daily_min"],
-            "end_date": _catalog_cache["daily_max"],
-            "records": records // max(syms, 1) if syms else 0,
-            "size_mb": 0, "status": "ready",
-        })
+        # Get date range
+        try:
+            mn = query(f"SELECT MIN({col}) as d FROM {tbl}")
+            mx = query(f"SELECT MAX({col}) as d FROM {tbl}")
+            start_dt = str(mn[0]["d"])[:19] if mn and mn[0]["d"] else ""
+            end_dt = str(mx[0]["d"])[:19] if mx and mx[0]["d"] else ""
+        except Exception:
+            start_dt = ""
+            end_dt = ""
+
+        try:
+            cnt = query(f"SELECT COUNT(*) as c FROM {tbl}")
+            total_records = cnt[0]["c"] if cnt else 0
+        except Exception:
+            total_records = 0
+
+        assets = []
+        for sym in page:
+            assets.append({
+                "symbol": sym, "type": tf,
+                "start_date": start_dt,
+                "end_date": end_dt,
+                "records": total_records // max(total, 1) if total else 0,
+                "size_mb": 0, "status": "ready",
+            })
+    else:
+        symbols = _catalog_cache["symbols"] or []
+        page = symbols[offset: offset + limit]
+        records = _catalog_cache["total_records"]
+        syms = _catalog_cache["total_symbols"]
+
+        assets = []
+        for sym in page:
+            assets.append({
+                "symbol": sym, "type": "daily",
+                "start_date": _catalog_cache["daily_min"],
+                "end_date": _catalog_cache["daily_max"],
+                "records": records // max(syms, 1) if syms else 0,
+                "size_mb": 0, "status": "ready",
+            })
 
     summary = {
         "daily": {
-            "symbols": syms,
-            "records": records,
+            "symbols": _catalog_cache["total_symbols"],
+            "records": _catalog_cache["total_records"],
             "start_date": _catalog_cache["daily_min"],
             "end_date": _catalog_cache["daily_max"],
         },
@@ -142,7 +181,7 @@ def _cached_catalog(offset: int = 0, limit: int = 50):
         "tick": _catalog_cache.get("tick", {"symbols": 0, "records": 0, "start_date": "", "end_date": ""}),
     }
 
-    return {"assets": assets, "total": syms, "summary": summary}
+    return {"assets": assets, "total": total, "summary": summary}
 
 
 # ── Sync helpers ──
@@ -582,8 +621,8 @@ def _execute_financial_sync(report_type: str = "annual"):
 # ── Catalog endpoints ──
 
 @router.get("/catalog")
-async def list_catalog(offset: int = 0, limit: int = 50):
-    return _cached_catalog(offset=offset, limit=limit)
+async def list_catalog(offset: int = 0, limit: int = 50, type: str = Query("", description="Filter by type: daily/minute/tick")):
+    return _cached_catalog(offset=offset, limit=limit, type_filter=type or None)
 
 
 @router.get("/catalog/summary")
