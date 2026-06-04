@@ -16,8 +16,8 @@ QMT_SERVER_PORT = 9000
 # HTTP server port
 QMT_HTTP_PORT = int(os.environ.get("QMT_HTTP_PORT", "9000"))
 
-# HTTP server bind address — defaults to localhost for security
-QMT_HTTP_HOST = os.environ.get("QMT_HTTP_HOST", "127.0.0.1")
+# HTTP server bind address — defaults to 0.0.0.0 so backend can reach it
+QMT_HTTP_HOST = os.environ.get("QMT_HTTP_HOST", "0.0.0.0")
 
 # Stock universe
 DEFAULT_SECTOR = "沪深A股"
@@ -31,15 +31,20 @@ logger = logging.getLogger(__name__)
 def _ensure_api_token() -> str:
     """Generate and persist API token on first run, return cached value thereafter."""
     if _TOKEN_FILE.exists():
-        token = _TOKEN_FILE.read_text().strip()
+        raw = _TOKEN_FILE.read_text(encoding="utf-8")
+        # Strip UTF-8 BOM if present (Windows editors often add it)
+        if raw.startswith("﻿"):
+            raw = raw[1:]
+        token = raw.strip()
         if token:
             logger.info(f"TRADING_API_TOKEN loaded from .api_token")
             return token
     # Generate new token
     token = secrets.token_hex(24)
     try:
-        _TOKEN_FILE.write_text(token)
-        os.chmod(_TOKEN_FILE, 0o600)  # owner read/write only
+        # Write without BOM using explicit utf-8
+        _TOKEN_FILE.write_text(token, encoding="utf-8")
+        os.chmod(_TOKEN_FILE, 0o600)
         logger.info(f"TRADING_API_TOKEN generated and cached")
     except Exception as e:
         logger.warning(f"Failed to cache API token: {e}")

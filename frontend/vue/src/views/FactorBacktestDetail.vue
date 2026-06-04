@@ -2,7 +2,7 @@
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { factorBacktestApi } from '@/services/factors'
-import { poolsApi } from '@/services/data'
+import { poolsApi, paperApi } from '@/services/data'
 import * as echarts from 'echarts'
 
 const route = useRoute()
@@ -16,6 +16,32 @@ const loading = ref(false)
 const error = ref('')
 
 const factorName = ref((route.params.factor as string) || '')
+
+// Deploy state
+const showDeployModal = ref(false)
+const deployLoading = ref(false)
+const deployError = ref('')
+const deploySuccess = ref(false)
+const deployAccountId = ref('')
+const deployConfig = ref({
+  method: 'equal_weight',
+  top_n: 10,
+  initial_capital: 1000000,
+})
+const existingAccounts = ref<any[]>([])
+const deployMode = ref<'existing' | 'new' | 'none'>('none')
+const newAccountName = ref('')
+
+async function loadPaperAccounts() {
+  try {
+    const accts = await paperApi.listAccounts()
+    existingAccounts.value = (accts as any)?.accounts || (Array.isArray(accts) ? accts : [])
+    deployMode.value = existingAccounts.value.length > 0 ? 'existing' : 'new'
+    if (existingAccounts.value.length > 0) {
+      deployAccountId.value = existingAccounts.value[0].id
+    }
+  } catch { existingAccounts.value = []; deployMode.value = 'new' }
+}
 
 interface BacktestResult {
   factor_name: string
@@ -58,6 +84,41 @@ async function runBacktest() {
   } catch (e: any) {
     error.value = e.response?.data?.detail || 'Backtest failed'
   } finally { loading.value = false }
+}
+
+async function deployFactor() {
+  deployLoading.value = true
+  deployError.value = ''
+  deploySuccess.value = false
+  try {
+    let accountId = deployAccountId.value
+    // Create new account if needed
+    if (deployMode.value === 'new') {
+      const created = await paperApi.createAccount({
+        name: newAccountName.value || `${factorName.value} Strategy`,
+        initial_capital: deployConfig.value.initial_capital,
+      }) as any
+      accountId = created?.id
+    }
+    // Deploy
+    await paperApi.deployFactor(accountId, {
+      factors: [factorName.value],
+      stock_pool: selectedPool.value || undefined,
+      method: deployConfig.value.method,
+      top_n: deployConfig.value.top_n,
+    })
+    deploySuccess.value = true
+    setTimeout(() => { router.push(`/paper-trading/${accountId}`) }, 1500)
+  } catch (e: any) {
+    deployError.value = e?.response?.data?.detail || 'Deploy failed'
+  } finally { deployLoading.value = false }
+}
+
+function openDeployModal() {
+  showDeployModal.value = true
+  deploySuccess.value = false
+  deployError.value = ''
+  loadPaperAccounts()
 }
 
 function fmtPct(v: number) { return (v * 100).toFixed(2) + '%' }
@@ -133,7 +194,10 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
   <div>
     <div class="page-header">
       <h2>Backtest: {{ factorName }}</h2>
-      <button class="btn btn-sm" @click="router.push('/factor-backtest')">← Back to List</button>
+      <div class="header-actions">
+        <button class="btn btn-primary btn-sm" :disabled="!result" @click="openDeployModal">Deploy to Paper</button>
+        <button class="btn btn-sm" @click="router.push('/factor-backtest')">← Back to List</button>
+      </div>
     </div>
 
     <!-- Controls -->
@@ -211,16 +275,103 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
     <div v-else-if="!loading" class="placeholder" style="padding: 60px; text-align: center;">
       <p style="color: var(--text2);">Loading backtest for {{ factorName }}...</p>
     </div>
+
+    <!-- Deploy Modal -->
+    <div v-if="showDeployModal" class="modal-overlay" @click.self="showDeployModal = false">
+      <div class="modal" @click.stop>
+        <h3>Deploy to Paper Trading</h3>
+        <p class="modal-desc">Deploy <strong>{{ factorName }}</strong> as a paper trading strategy.</p>
+
+        <div v-if="deploySuccess" class="deploy-success">
+          ✓ Deployed successfully! Redirecting to paper account...
+        </div>
+        <div v-else-if="deployError" class="deploy-error">{{ deployError }}</div>
+        <template v-else>
+          <!-- Account selection -->
+          <div class="form-group">
+            <label>Account</label>
+            <div class="radio-group">
+              <label v-if="existingAccounts.length > 0" class="radio-label">
+                <input type="radio" value="existing" v-model="deployMode" />
+                Use existing account
+              </label>
+              <label class="radio-label">
+                <input type="radio" value="new" v-model="deployMode" />
+                Create new account
+              </label>
+            </div>
+          </div>
+
+          <div v-if="deployMode === 'existing'" class="form-group">
+            <select v-model="deployAccountId" class="af-select full-width">
+              <option v-for="a in existingAccounts" :key="a.id" :value="a.id">{{ a.name }} ({{ a.id }})</option>
+            </select>
+          </div>
+          <div v-if="deployMode === 'new'" class="form-group">
+            <input v-model="newAccountName" class="af-input full-width" placeholder="Account name (e.g. Factor Portfolio)" />
+          </div>
+
+          <!-- Config -->
+          <div class="config-grid">
+            <div class="form-group">
+              <label>Weight Method</label>
+              <select v-model="deployConfig.method" class="af-select full-width">
+                <option value="equal_weight">Equal Weight</option>
+                <option value="ic_weight">IC Weight</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Top N</label>
+              <input v-model.number="deployConfig.top_n" type="number" class="af-input full-width" min="1" max="20" />
+            </div>
+            <div class="form-group">
+              <label>Initial Capital</label>
+              <input v-model.number="deployConfig.initial_capital" type="number" class="af-input full-width" />
+            </div>
+          </div>
+        </template>
+
+        <div class="modal-actions">
+          <button class="btn" @click="showDeployModal = false" :disabled="deployLoading">Cancel</button>
+          <button v-if="!deploySuccess" class="btn btn-primary" @click="deployFactor" :disabled="deployLoading || (deployMode === 'existing' && !deployAccountId)">
+            {{ deployLoading ? 'Deploying...' : 'Deploy' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .page-header h2 { margin: 0; font-size: 18px; }
+.header-actions { display: flex; gap: 8px; }
 
 .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
 .af-select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); min-width: 140px; }
+.af-select.full-width { width: 100%; box-sizing: border-box; }
 .af-input { padding: 6px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); }
+.af-input.full-width { width: 100%; box-sizing: border-box; }
+
+/* Deploy modal */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; width: 420px; max-height: 80vh; overflow-y: auto; }
+.modal h3 { margin: 0 0 8px; font-size: 16px; }
+.modal-desc { font-size: 13px; color: var(--text2); margin: 0 0 16px; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+.form-group { margin-bottom: 12px; }
+.form-group label { display: block; font-size: 12px; color: var(--text2); margin-bottom: 4px; }
+.config-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.radio-group { display: flex; gap: 12px; }
+.radio-label { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
+.deploy-success { background: #d1fae5; color: #065f46; padding: 12px; border-radius: 6px; text-align: center; font-weight: 600; margin-bottom: 16px; }
+.deploy-error { background: #fee2e2; color: #991b1b; padding: 12px; border-radius: 6px; font-size: 12px; margin-bottom: 16px; }
+
+.btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; }
+.btn:hover { opacity: 0.85; }
+.btn-primary { background: #409EFF; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
 
 .summary-bar { display: flex; justify-content: space-between; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 12px; }
 .summary-factor { display: flex; gap: 10px; align-items: center; }
