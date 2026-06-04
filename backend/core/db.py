@@ -679,6 +679,7 @@ CREATE TABLE IF NOT EXISTS sync_run_history (
     log             TEXT DEFAULT '',
     error           TEXT DEFAULT ''
 );
+ALTER TABLE sync_run_history ADD COLUMN IF NOT EXISTS symbols_total INT DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_sync_history_target ON sync_run_history(target);
 CREATE INDEX IF NOT EXISTS idx_sync_history_status ON sync_run_history(status);
 

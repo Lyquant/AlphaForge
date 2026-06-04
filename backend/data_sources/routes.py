@@ -28,6 +28,7 @@ from backend.data_sources.repository import (
     get_settings,
     record_financial_update,
     record_sync_history,
+    start_sync_run,
     update_settings,
 )
 
@@ -247,12 +248,16 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
 
     incremental = not start_date
     total_symbols = len(symbols) if symbols else 0
+
+    # Insert running history record immediately
+    run_id = start_sync_run(freq, total_symbols) if total_symbols > 0 else 0
+
     if total_symbols == 0:
         state["status"] = "completed"
         state["progress"] = 100.0
         state["message"] = "No symbols to sync"
         state["last_sync"] = datetime.utcnow().isoformat()
-        record_sync_history(freq, "completed", 0, 0, 0, 0, "", "No symbols available")
+        record_sync_history(freq, "completed", 0, 0, 0, 0, "", "No symbols available", run_id=run_id)
         invalidate_data_cache()
         return
 
@@ -398,7 +403,7 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
     # Record to history table
     err_text = f"{len(sync_errors)} errors: {'; '.join(sync_errors[:5])}" if sync_errors else ""
     log_text = "\n".join(log_lines) if log_lines else ""
-    record_sync_history(freq, status, stored_bars, skip_count, fail_count, duration_sec, log_text, err_text)
+    record_sync_history(freq, status, stored_bars, skip_count, fail_count, duration_sec, log_text, err_text, run_id=run_id)
 
     # Apply retention policy
     try:

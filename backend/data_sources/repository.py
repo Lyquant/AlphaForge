@@ -499,10 +499,32 @@ def update_settings(s: dict) -> dict:
 
 # ── History helpers ──────────────────────────────────────────────
 
-def record_sync_history(target: str, status: str, stored: int, skipped: int, failed: int, duration_sec: int, log: str = "", error: str = "") -> None:
+def start_sync_run(target: str, total_symbols: int = 0) -> int:
+    """Insert a running sync record and return its id."""
+    import time
+    ts = time.time()
+    task_id = f"sync_{target}_{int(ts)}"
     execute(
-        """INSERT INTO sync_run_history (task_id, task_name, target, status, progress, started_at, finished_at,
-           symbols_stored, symbols_skipped, symbols_failed, log, error)
-           VALUES (%s, %s, %s, %s, %s, NOW(), NOW(), %s, %s, %s, %s, %s)""",
-        (target, f"sync_{target}", target, status, 100.0, stored, skipped, failed, log, error),
+        """INSERT INTO sync_run_history (task_id, task_name, target, status, progress, started_at, log)
+           VALUES (%s, %s, %s, 'running', 0, NOW(), '')""",
+        (task_id, f"sync_{target}", target),
     )
+    rows = query("SELECT id FROM sync_run_history WHERE task_id = %s", (task_id,))
+    return rows[0]["id"] if rows else 0
+
+
+def record_sync_history(target: str, status: str, stored: int, skipped: int, failed: int, duration_sec: int, log: str = "", error: str = "", run_id: int = 0) -> None:
+    if run_id > 0:
+        execute(
+            """UPDATE sync_run_history SET status = %s, progress = 100, finished_at = NOW(), duration_sec = %s,
+               symbols_stored = %s, symbols_skipped = %s, symbols_failed = %s, log = %s, error = %s
+               WHERE id = %s""",
+            (status, duration_sec, stored, skipped, failed, log, error, run_id),
+        )
+    else:
+        execute(
+            """INSERT INTO sync_run_history (task_id, task_name, target, status, progress, started_at, finished_at,
+               symbols_stored, symbols_skipped, symbols_failed, log, error)
+               VALUES (%s, %s, %s, %s, %s, NOW(), NOW(), %s, %s, %s, %s, %s)""",
+            (target, f"sync_{target}", target, status, 100.0, stored, skipped, failed, log, error),
+        )
