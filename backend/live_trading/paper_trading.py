@@ -220,6 +220,73 @@ async def delete_paper_account(account_id: str):
 
 
 # ---------------------------------------------------------------------------
+# My Strategies — list deployed factor portfolio strategies
+# ---------------------------------------------------------------------------
+
+@router.get("/strategies")
+async def list_factor_strategies():
+    """List all deployed factor portfolio strategies across paper accounts.
+
+    Returns a summary of each account that has a factor_portfolio config
+    in its notes field, including live performance metrics.
+    """
+    rows = query("SELECT * FROM paper_accounts WHERE notes IS NOT NULL AND notes != 'null' ORDER BY created_at DESC")
+    strategies = []
+    for r in rows:
+        notes = r.get("notes")
+        if not notes:
+            continue
+        try:
+            cfg = json.loads(notes)
+        except Exception:
+            continue
+        if cfg.get("type") != "factor_portfolio":
+            continue
+
+        factors = cfg.get("factors", [])
+        if not factors:
+            continue
+
+        # Get pool name
+        pool_ref = cfg.get("stock_pool", "")
+        pool_name = pool_ref
+        if pool_ref:
+            pool_rows = query("SELECT name FROM stock_pools WHERE id = %s OR name = %s", (pool_ref, pool_ref))
+            if pool_rows:
+                pool_name = pool_rows[0]["name"]
+
+        # Get latest PnL
+        pnl_rows = query(
+            "SELECT data FROM paper_pnl WHERE account_id = %s ORDER BY id DESC LIMIT 1",
+            (r["id"],),
+        )
+        latest_pnl = json.loads(pnl_rows[0]["data"]) if pnl_rows else {}
+
+        initial = float(r.get("initial_capital", 1000000))
+        total_value = latest_pnl.get("total_value", initial)
+        total_return = round((total_value / initial - 1) * 100, 2) if initial > 0 else 0
+
+        strategies.append({
+            "account_id": r["id"],
+            "name": r["name"],
+            "status": r["status"],
+            "factors": factors,
+            "method": cfg.get("method", "equal_weight"),
+            "top_n": cfg.get("top_n", 3),
+            "stock_pool": pool_name,
+            "initial_capital": initial,
+            "total_value": round(total_value, 2),
+            "total_return_pct": total_return,
+            "n_positions": latest_pnl.get("n_positions", 0),
+            "n_orders": cfg.get("trade_count", 0),
+            "last_trade_date": cfg.get("last_trade_date", ""),
+            "created_at": str(r["created_at"]) if r.get("created_at") else "",
+        })
+
+    return {"strategies": strategies, "total": len(strategies)}
+
+
+# ---------------------------------------------------------------------------
 # Equity curve & history queries
 # ---------------------------------------------------------------------------
 

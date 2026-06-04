@@ -78,6 +78,7 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     ] },
     { title: 'paper', items: [
       { key: 'PaperTrading', label: 'Paper Trading', path: '/paper-trading', icon: 'models' },
+      { key: 'MyStrategies', label: 'My Strategies', path: '/my-strategies', icon: 'strategies' },
     ] },
   ],
   '/data': [
@@ -105,7 +106,9 @@ const activeKey = computed(() => {
   if (route.path.startsWith('/training/')) return 'Experiments'
   if (route.path.startsWith('/model/')) return 'Models'
   if (route.path.startsWith('/live-trading/')) return 'LiveTrading'
-  if (route.path.startsWith('/paper-trading/')) return 'PaperTrading'
+  if (route.path.startsWith('/paper-trading/')) return 'PaperAccountDetail'
+  if (route.path.startsWith('/paper-trading')) return 'PaperTrading'
+  if (route.path === '/my-strategies') return 'MyStrategies'
   if (route.path.startsWith('/task/')) return 'TaskDetail'
   if (route.path === '/workers') return 'Workers'
   if (route.path === '/tasks') return 'TasksQueue'

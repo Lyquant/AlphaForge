@@ -3,6 +3,7 @@ import api from './client'
 export const paperApi = {
   createAccount: (data: object) => api.post('/paper/accounts', data),
   listAccounts: () => api.get('/paper/accounts').then(r => (r as any) as any[]),
+  listStrategies: () => api.get('/paper/strategies').then(r => (r as any) as any),
   getAccount: (id: string) => api.get(`/paper/accounts/${id}`),
   assignStrategies: (id: string, strategyIds: string[]) => api.post(`/paper/accounts/${id}/strategies`, { strategy_ids: strategyIds }),
   setUniverse: (id: string, symbols: string[]) => api.post(`/paper/accounts/${id}/universe`, { symbols }),
