@@ -26,6 +26,7 @@ const routes = [
   { path: '/factor-dashboard', name: 'FactorDashboard', component: () => import('../views/FactorDashboard.vue'), meta: { topMenu: '/factor' } },
   { path: '/research-workbench', name: 'ResearchWorkbench', component: () => import('../views/ResearchWorkbench.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-monitoring', name: 'FactorMonitoring', component: () => import('../views/FactorMonitoring.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-knowledge-graph', name: 'FactorKnowledgeGraph', component: () => import('../views/FactorKnowledgeGraph.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-portfolio', redirect: '/factor-combination' },
   { path: '/factor-factory', name: 'StrategyFactory', component: () => import('../views/StrategyFactory.vue'), meta: { topMenu: '/ml' } },
 

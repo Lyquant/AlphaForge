@@ -146,6 +146,14 @@ export const advancedAnalysisApi = {
   // Stress Test
   stressTest: (data: { factor_name: string; stock_pool?: string; start_date?: string; end_date?: string }) =>
     api.post('/factor/stress-test', data),
+
+  // Portfolio Weight Optimization
+  optimizeWeights: (data: { factors: string[]; stock_pool?: string; method?: string; start_date?: string; end_date?: string; risk_aversion?: number; max_weight?: number }) =>
+    api.post('/factor/portfolio/optimize', data),
+
+  // Factor Knowledge Graph
+  knowledgeGraph: (params?: { stock_pool?: string; min_correlation?: number; top_n?: number }) =>
+    api.get('/factor/knowledge-graph', { params }),
 }
 
 // Add batch backtest alias for batch eval page

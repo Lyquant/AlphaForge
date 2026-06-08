@@ -705,3 +705,314 @@ def run_stress_test(
             }
 
     return {"factor_name": factor_name, "scenarios": results}
+
+
+# ── Portfolio Weight Optimizer ─────────────────────────────────────────
+
+@router.post("/portfolio/optimize")
+def optimize_portfolio_weights(
+    factors: list[str],
+    stock_pool: str = "",
+    method: str = "mvo",  # mvo | risk_parity | ic_weight | ir_weight | equal_weight
+    start_date: str = "",
+    end_date: str = "",
+    risk_aversion: float = 3.0,
+    max_weight: float = 0.5,
+):
+    """Optimize factor combination weights using various methods.
+
+    Methods:
+    - equal_weight: Simple equal allocation
+    - ic_weight: Proportional to |IC|
+    - ir_weight: Proportional to |IR|
+    - mvo: Mean-Variance Optimization (Markowitz)
+    - risk_parity: Equal risk contribution
+    """
+    from backend.core.db import query
+    from backend.factors.combiner import optimize_weights as _optimize
+
+    if not factors:
+        raise HTTPException(status_code=400, detail="At least one factor required")
+    if len(factors) > 20:
+        raise HTTPException(status_code=400, detail="Maximum 20 factors")
+
+    # Load factor returns (long-short returns)
+    all_symbols = None
+    if stock_pool:
+        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
+        if pool_rows:
+            syms = pool_rows[0].get("symbols")
+            if isinstance(syms, str):
+                try: syms = json.loads(syms)
+                except: syms = []
+            if isinstance(syms, list) and syms:
+                all_symbols = syms[:500]
+
+    # Load bar data
+    bar_where = "WHERE 1=1"
+    bar_params: list = []
+    if all_symbols:
+        bar_where += " AND symbol = ANY(%s)"
+        bar_params.append(all_symbols)
+    if start_date:
+        bar_where += " AND date >= %s"; bar_params.append(start_date)
+    if end_date:
+        bar_where += " AND date <= %s"; bar_params.append(end_date)
+
+    bar_rows = query(
+        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
+        tuple(bar_params),
+    )
+    if not bar_rows:
+        raise HTTPException(status_code=400, detail="No bar data")
+
+    bar_df = pd.DataFrame(bar_rows)
+    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
+    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
+    bar_df = bar_df.dropna(subset=["forward_return"])
+
+    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
+    ret_pivot.index = pd.to_datetime(ret_pivot.index)
+    ret_pivot = ret_pivot.sort_index()
+
+    # Load factor values and compute long-short returns
+    factor_returns = {}
+    for fname in factors:
+        f_where = "WHERE factor_name = %s"
+        f_params: list = [fname]
+        if all_symbols:
+            sym_list = sorted(set(bar_df["symbol"].tolist()))
+            if sym_list:
+                f_where += f" AND instrument IN ({','.join(['%s'] * len(sym_list))})"
+                f_params.extend(sym_list)
+        if start_date:
+            f_where += " AND date >= %s"; f_params.append(start_date)
+        if end_date:
+            f_where += " AND date <= %s"; f_params.append(end_date)
+
+        f_rows = query(
+            f"SELECT instrument, date, factor_value FROM factor_values {f_where}",
+            tuple(f_params),
+        )
+        if not f_rows:
+            continue
+
+        f_df = pd.DataFrame(f_rows)
+        f_df["date"] = pd.to_datetime(f_df["date"])
+        f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
+        f_pivot.index = pd.to_datetime(f_pivot.index)
+        f_pivot = f_pivot.reindex(index=ret_pivot.index, columns=ret_pivot.columns)
+
+        # Long-short return: top 20% - bottom 20%
+        f_ranked = f_pivot.rank(axis=1, pct=True)
+        top_mask = f_ranked >= 0.8
+        bottom_mask = f_ranked <= 0.2
+        top_ret = (ret_pivot * top_mask).sum(axis=1) / top_mask.sum(axis=1).replace(0, np.nan)
+        bottom_ret = (ret_pivot * bottom_mask).sum(axis=1) / bottom_mask.sum(axis=1).replace(0, np.nan)
+        ls_ret = top_ret - bottom_ret
+        ls_ret = ls_ret.dropna()
+
+        if len(ls_ret) > 20:
+            factor_returns[fname] = ls_ret
+
+    if not factor_returns:
+        raise HTTPException(status_code=400, detail="No factor return data available")
+
+    # Convert to DataFrame
+    fr_df = pd.DataFrame(factor_returns)
+    fr_df = fr_df.dropna()
+
+    # Optimize
+    weights = _optimize(fr_df, method=method, risk_aversion=risk_aversion, max_weight=max_weight)
+
+    # Compute portfolio metrics
+    port_ret = (fr_df * pd.Series(weights)).sum(axis=1)
+    total_return = float(np.prod(1 + port_ret) - 1)
+    ann_return = float((1 + total_return) ** (252 / len(port_ret)) - 1)
+    ann_vol = float(port_ret.std() * np.sqrt(252))
+    sharpe = ann_return / (ann_vol + 1e-8)
+
+    # Per-factor stats
+    factor_stats = {}
+    for fname in factors:
+        if fname in fr_df.columns:
+            f_ret = fr_df[fname]
+            factor_stats[fname] = {
+                "mean_return": round(float(f_ret.mean()), 6),
+                "volatility": round(float(f_ret.std()), 6),
+                "sharpe": round(float(f_ret.mean() / (f_ret.std() + 1e-8)), 3),
+                "max_drawdown": round(float((np.cumprod(1 + f_ret) / np.maximum.accumulate(np.cumprod(1 + f_ret)) - 1).min()), 4),
+            }
+
+    return {
+        "method": method,
+        "n_factors": len(weights),
+        "n_periods": len(port_ret),
+        "weights": weights,
+        "portfolio_metrics": {
+            "total_return": round(total_return, 4),
+            "annual_return": round(ann_return, 4),
+            "annual_volatility": round(ann_vol, 4),
+            "sharpe_ratio": round(sharpe, 3),
+        },
+        "factor_stats": factor_stats,
+    }
+
+
+# ── Factor Knowledge Graph ──────────────────────────────────────────────
+
+@router.get("/knowledge-graph")
+def factor_knowledge_graph(
+    stock_pool: str = "",
+    min_correlation: float = 0.5,
+    top_n: int = 50,
+):
+    """Build factor knowledge graph — nodes (factors) and edges (relationships).
+
+    Relationships include:
+    - correlation: Spearman correlation > threshold
+    - category: Same category grouping
+    - hierarchy: Parent factor group (e.g., momentum → roc_20)
+    """
+    from backend.core.db import query
+    from backend.factors.services import _FACTOR_META
+
+    # Get factors with IC data
+    where = "WHERE 1=1"
+    params: list = []
+    if stock_pool:
+        where = "INNER JOIN factor_ic_metrics m ON r.factor_name = m.factor_name AND m.stock_pool = %s"
+        params.append(stock_pool)
+
+    rows = query(
+        f"SELECT r.factor_id, r.factor_name, r.category, r.description, r.source, "
+        f"r.factor_type, m.ic_mean, m.ic_ir "
+        f"FROM factor_registry r {where} ORDER BY ABS(m.ic_mean) DESC LIMIT %s",
+        tuple(params) + (top_n,),
+    )
+
+    if not rows:
+        return {"nodes": [], "edges": []}
+
+    # Build nodes
+    category_colors = {
+        "Momentum": "#ef4444",
+        "Reversal": "#f97316",
+        "Volatility": "#eab308",
+        "Volume": "#22c55e",
+        "Trend": "#06b6d4",
+        "MACD": "#3b82f6",
+        "RSI": "#8b5cf6",
+        "Bollinger": "#ec4899",
+        "KDJ": "#a855f7",
+        "Price Pattern": "#f43f5e",
+        "Valuation": "#14b8a6",
+        "Size": "#0ea5e9",
+        "Quality": "#84cc16",
+        "Growth": "#a3e635",
+        "Leverage": "#fb923c",
+    }
+
+    nodes = []
+    factor_names = []
+    for r in rows:
+        fname = r["factor_name"]
+        if fname is None:
+            continue
+        factor_names.append(fname)
+        category = r.get("category", "other") or "other"
+        nodes.append({
+            "id": fname,
+            "label": fname,
+            "category": category,
+            "description": r.get("description", ""),
+            "source": r.get("source", ""),
+            "factor_type": r.get("factor_type", "time_series"),
+            "ic_mean": round(float(r["ic_mean"]), 4) if r.get("ic_mean") is not None else None,
+            "ic_ir": round(float(r["ic_ir"]), 2) if r.get("ic_ir") is not None else None,
+            "color": category_colors.get(category, "#6b7280"),
+            "symbolSize": max(20, min(60, abs(r.get("ic_mean") or 0) * 1000 + 20)),
+        })
+
+    # Build edges from correlation data
+    edges = []
+    seen_edges = set()
+
+    # Load peer correlations
+    if stock_pool:
+        corr_rows = query(
+            "SELECT factor_name, peer_factor, correlation FROM factor_peer_correlation "
+            "WHERE stock_pool = %s AND factor_name = ANY(%s) AND ABS(correlation) >= %s",
+            (stock_pool, factor_names, min_correlation),
+        )
+    else:
+        corr_rows = query(
+            "SELECT factor_name, peer_factor, correlation FROM factor_peer_correlation "
+            "WHERE ABS(correlation) >= %s",
+            (min_correlation,),
+        )
+
+    for cr in (corr_rows or []):
+        fname = cr["factor_name"]
+        peer = cr["peer_factor"]
+        corr_val = float(cr["correlation"])
+
+        if fname not in factor_names or peer not in factor_names:
+            continue
+
+        edge_key = tuple(sorted([fname, peer]))
+        if edge_key in seen_edges:
+            continue
+        seen_edges.add(edge_key)
+
+        edges.append({
+            "source": fname,
+            "target": peer,
+            "label": f"corr={corr_val:.2f}",
+            "type": "correlation",
+            "value": round(corr_val, 3),
+            "lineStyle": {
+                "color": "#059669" if corr_val > 0 else "#dc2626",
+                "width": min(6, abs(corr_val) * 6),
+                "curveness": 0.2,
+            },
+        })
+
+    # Add category edges (same-category factors linked)
+    category_groups = {}
+    for node in nodes:
+        cat = node["category"]
+        if cat not in category_groups:
+            category_groups[cat] = []
+        category_groups[cat].append(node["id"])
+
+    for cat, fnames in category_groups.items():
+        if len(fnames) < 2:
+            continue
+        # Link first few in each category (avoid too many edges)
+        for i in range(min(len(fnames) - 1, 5)):
+            edge_key = tuple(sorted([fnames[i], fnames[i + 1]]))
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
+            edges.append({
+                "source": fnames[i],
+                "target": fnames[i + 1],
+                "label": f"category: {cat}",
+                "type": "category",
+                "value": 0,
+                "lineStyle": {
+                    "color": "#475569",
+                    "width": 1,
+                    "type": "dashed",
+                    "curveness": 0.1,
+                },
+            })
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "n_nodes": len(nodes),
+        "n_edges": len(edges),
+        "categories": list(category_groups.keys()),
+    }

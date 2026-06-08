@@ -270,3 +270,143 @@ def get_industry_map(symbols: list[str]) -> pd.Series:
         {r["code"]: (r["industry"] or "Unknown") for r in rows if r.get("industry")},
         name="industry",
     )
+
+
+# ── Portfolio Weight Optimizer ────────────────────────────────────────
+
+def optimize_weights_mvo(
+    factor_returns: pd.DataFrame,
+    risk_aversion: float = 3.0,
+    max_weight: float = 0.5,
+    min_weight: float = 0.0,
+) -> dict[str, float]:
+    """Mean-Variance Optimization (Markowitz).
+
+    Maximizes: μ'w - (γ/2) w'Σw
+    Subject to: Σw = 1, min_weight ≤ w_i ≤ max_weight
+
+    Args:
+        factor_returns: DataFrame of factor returns (n_dates × n_factors)
+        risk_aversion: Risk aversion coefficient (γ)
+        max_weight: Maximum single factor weight
+        min_weight: Minimum single factor weight (0 = long-only)
+
+    Returns:
+        Dict of factor_name → optimal weight
+    """
+    from scipy.optimize import minimize
+
+    n_factors = len(factor_returns.columns)
+    mu = factor_returns.mean().values
+    Sigma = factor_returns.cov().values
+
+    # Objective: -μ'w + (γ/2) w'Σw
+    def objective(w):
+        return -(mu @ w) + 0.5 * risk_aversion * (w @ Sigma @ w)
+
+    def grad(w):
+        return -mu + risk_aversion * (Sigma @ w)
+
+    # Constraints: sum to 1
+    constraints = [{'type': 'eq', 'fun': lambda w: np.sum(w) - 1}]
+
+    # Bounds
+    bounds = [(min_weight, max_weight)] * n_factors
+
+    # Initial guess: equal weight
+    w0 = np.ones(n_factors) / n_factors
+
+    result = minimize(objective, w0, jac=grad, method='SLSQP',
+                     bounds=bounds, constraints=constraints,
+                     options={'ftol': 1e-12, 'maxiter': 1000})
+
+    if not result.success:
+        # Fallback to equal weight
+        return {col: 1.0 / n_factors for col in factor_returns.columns}
+
+    weights = np.clip(result.x, min_weight, max_weight)
+    weights = weights / weights.sum()  # Re-normalize
+
+    return {col: round(float(weights[i]), 4) for i, col in enumerate(factor_returns.columns)}
+
+
+def optimize_weights_risk_parity(
+    factor_returns: pd.DataFrame,
+    max_iterations: int = 1000,
+) -> dict[str, float]:
+    """Risk Parity optimization — equal risk contribution from each factor.
+
+    Uses the CCD (Cyclical Coordinate Descent) algorithm.
+    """
+    n = len(factor_returns.columns)
+    Sigma = factor_returns.cov().values
+
+    # Start with equal weights
+    w = np.ones(n) / n
+
+    for _ in range(max_iterations):
+        for i in range(n):
+            # Risk contribution of factor i
+            sigma_p = np.sqrt(w @ Sigma @ w)
+            if sigma_p < 1e-10:
+                continue
+
+            # Marginal risk contribution
+            mr = Sigma @ w
+            rc_i = w[i] * mr[i] / sigma_p
+            target_rc = sigma_p / n  # Equal risk contribution
+
+            # Update weight
+            if mr[i] > 1e-10:
+                w[i] = target_rc * sigma_p / mr[i]
+            w[i] = max(w[i], 1e-8)
+
+        # Normalize
+        w = w / w.sum()
+
+    return {col: round(float(w[i]), 4) for i, col in enumerate(factor_returns.columns)}
+
+
+def optimize_weights(
+    factor_returns: pd.DataFrame,
+    method: str = "equal_weight",
+    risk_aversion: float = 3.0,
+    max_weight: float = 0.5,
+) -> dict[str, float]:
+    """Optimize factor combination weights.
+
+    Args:
+        factor_returns: DataFrame of factor returns (n_dates × n_factors)
+        method: "equal_weight", "ic_weight", "ir_weight", "mvo", "risk_parity"
+        risk_aversion: Risk aversion for MVO
+        max_weight: Maximum single factor weight
+
+    Returns:
+        Dict of factor_name → weight
+    """
+    if method == "equal_weight":
+        n = len(factor_returns.columns)
+        return {col: round(1.0 / n, 4) for col in factor_returns.columns}
+
+    elif method == "ic_weight":
+        ic_scores = factor_returns.mean().abs()
+        total = ic_scores.sum()
+        if total > 0:
+            return {col: round(float(ic_scores[col] / total), 4) for col in factor_returns.columns}
+        return optimize_weights(factor_returns, "equal_weight")
+
+    elif method == "ir_weight":
+        ir_scores = (factor_returns.mean() / (factor_returns.std() + 1e-8)).abs()
+        total = ir_scores.sum()
+        if total > 0:
+            return {col: round(float(ir_scores[col] / total), 4) for col in factor_returns.columns}
+        return optimize_weights(factor_returns, "equal_weight")
+
+    elif method == "mvo":
+        return optimize_weights_mvo(factor_returns, risk_aversion=risk_aversion, max_weight=max_weight)
+
+    elif method == "risk_parity":
+        return optimize_weights_risk_parity(factor_returns)
+
+    else:
+        return optimize_weights(factor_returns, "equal_weight")

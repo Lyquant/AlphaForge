@@ -8,7 +8,7 @@
  */
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { factorsApi } from '@/services/factors'
+import { factorsApi, advancedAnalysisApi } from '@/services/factors'
 import * as echarts from 'echarts'
 
 const router = useRouter()
@@ -111,6 +111,8 @@ const tabs = [
   { key: 'fama-macbeth', label: 'Fama-MacBeth', icon: '📐' },
   { key: 'rolling', label: '滚动 IC', icon: '🔄' },
   { key: 'attribution', label: '归因', icon: '🎯' },
+  { key: 'regime', label: '市场环境', icon: '🌤️' },
+  { key: 'stress', label: '压力测试', icon: '💥' },
 ]
 
 async function analyzeFactor(name: string) {
@@ -150,6 +152,90 @@ function renderAnalysisChart() {
   } else if (activeTab.value === 'correlation') {
     renderCorrelationChart(chart, r)
   }
+}
+
+async function loadRegimeData() {
+  const selected = Array.from(selectedFactors.value)
+  if (selected.length !== 1) return
+  analysisLoading.value = true
+  try {
+    const resp = await advancedAnalysisApi.regimeAnalysis(selected[0], { stock_pool: stockPool.value }) as any
+    analysisResult.value = resp
+    await nextTick()
+    renderRegimeChart()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || '加载失败')
+  } finally {
+    analysisLoading.value = false
+  }
+}
+
+function renderRegimeChart() {
+  const el = document.getElementById('workbench-chart')
+  if (!el || !analysisResult.value) return
+  chart?.dispose()
+  chart = echarts.init(el)
+
+  const r = analysisResult.value
+  const regimes = ['bull', 'bear', 'neutral']
+  const labels = ['牛市', '熊市', '震荡市']
+  const icMeans = regimes.map(reg => r[reg]?.ic_mean || 0)
+  const icIRs = regimes.map(reg => r[reg]?.ic_ir || 0)
+
+  chart.setOption({
+    title: { text: '市场环境 IC 对比', textStyle: { fontSize: 13 } },
+    tooltip: { trigger: 'axis' },
+    grid: { top: 40, right: 16, bottom: 30, left: 50 },
+    xAxis: { type: 'category', data: labels },
+    yAxis: { type: 'value', axisLabel: { formatter: (v: number) => v.toFixed(3) } },
+    series: [
+      { name: 'IC', type: 'bar', data: icMeans, itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' } },
+      { name: 'IR', type: 'line', data: icIRs, itemStyle: { color: '#f59e0b' }, lineStyle: { width: 3 } },
+    ],
+  })
+}
+
+async function loadStressData() {
+  const selected = Array.from(selectedFactors.value)
+  if (selected.length !== 1) return
+  analysisLoading.value = true
+  try {
+    const resp = await advancedAnalysisApi.stressTest({ factor_name: selected[0], stock_pool: stockPool.value }) as any
+    analysisResult.value = resp
+    await nextTick()
+    renderStressChart()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || '加载失败')
+  } finally {
+    analysisLoading.value = false
+  }
+}
+
+function renderStressChart() {
+  const el = document.getElementById('workbench-chart')
+  if (!el || !analysisResult.value?.scenarios) return
+  chart?.dispose()
+  chart = echarts.init(el)
+
+  const scenarios = analysisResult.value.scenarios
+  const names = Object.keys(scenarios)
+  const descs = names.map(n => scenarios[n].description)
+  const icVals = names.map(n => scenarios[n].ic_mean ?? 0)
+
+  chart.setOption({
+    title: { text: '压力测试结果', textStyle: { fontSize: 13 } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
+      const i = arr[0]?.dataIndex
+      return `${descs[i]}<br/>天数: ${scenarios[names[i]]?.n_dates}<br/>IC: ${icVals[i]?.toFixed(4)}`
+    }},
+    grid: { top: 40, right: 16, bottom: 30, left: 100 },
+    xAxis: { type: 'value', axisLabel: { formatter: (v: number) => v.toFixed(3) } },
+    yAxis: { type: 'category', data: names, axisLabel: { fontSize: 10 } },
+    series: [{
+      type: 'bar', data: icVals,
+      itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' },
+    }],
+  })
 }
 
 function renderICChart(chart: echarts.ECharts, r: any) {
@@ -249,6 +335,28 @@ function runBacktest() {
   } else {
     const names = Array.from(selectedFactors.value)
     router.push({ path: '/factor-group-backtest', query: { factors: names.join(',') } })
+  }
+}
+
+async function runOptimizer(method: string = 'mvo') {
+  const selected = Array.from(selectedFactors.value)
+  if (selected.length < 2) {
+    alert('Please select at least 2 factors')
+    return
+  }
+  try {
+    const resp = await advancedAnalysisApi.optimizeWeights({
+      factors: selected,
+      stock_pool: stockPool.value,
+      method,
+      risk_aversion: 3.0,
+      max_weight: 0.5,
+    }) as any
+    alert(`优化结果 (${method}):\n` +
+      Object.entries(resp.weights || {}).map(([f, w]) => `  ${f}: ${(w as number * 100).toFixed(1)}%`).join('\n') +
+      `\n\nSharpe: ${resp.portfolio_metrics?.sharpe_ratio}`)
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || '优化失败')
   }
 }
 
@@ -372,8 +480,19 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
         <div class="wb-chart-area" v-loading="analysisLoading">
           <div id="workbench-chart" class="wb-chart"></div>
           <div v-if="!analysisResult && !analysisLoading" class="wb-placeholder">
-            <p>双击左侧因子列表加载分析</p>
-            <p class="hint">或选中因子后点击 Tab 切换查看</p>
+            <p v-if="activeTab === 'regime' || activeTab === 'stress'">
+              选中单个因子后点击下方按钮加载数据
+            </p>
+            <p v-else>
+              双击左侧因子列表加载分析
+            </p>
+            <p class="hint" v-if="activeTab === 'regime'">
+              <button @click="loadRegimeData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">加载市场环境分析</button>
+            </p>
+            <p class="hint" v-if="activeTab === 'stress'">
+              <button @click="loadStressData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">加载压力测试</button>
+            </p>
+            <p class="hint" v-else>或选中因子后点击 Tab 切换查看</p>
           </div>
         </div>
 
@@ -429,6 +548,18 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
             ⭐ 收藏因子
           </button>
           <hr />
+          <!-- Weight Optimization -->
+          <div class="action-section-label">权重优化</div>
+          <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('mvo')" :disabled="selectedFactors.size < 2">
+            📐 MVO
+          </button>
+          <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('risk_parity')" :disabled="selectedFactors.size < 2">
+            ⚖️ 风险平价
+          </button>
+          <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('ic_weight')" :disabled="selectedFactors.size < 2">
+            🔢 IC加权
+          </button>
+          <hr />
           <button class="wb-action-btn" @click="router.push(`/factor/${encodeURIComponent(Array.from(selectedFactors)[0])}`)" :disabled="selectedFactors.size !== 1">
             🔍 深度分析
           </button>
@@ -443,6 +574,12 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
           </button>
           <button class="wb-action-btn" @click="router.push('/factor-dashboard')">
             📋 看板视图
+          </button>
+          <button class="wb-action-btn" @click="router.push('/factor-monitoring')">
+            📡 因子监控
+          </button>
+          <button class="wb-action-btn" @click="router.push('/factor-knowledge-graph')">
+            🔗 知识图谱
           </button>
         </div>
 
@@ -766,6 +903,19 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
 .wb-action-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.wb-action-btn-sm {
+  padding: 5px 8px !important;
+  font-size: 11px !important;
+}
+
+.action-section-label {
+  font-size: 10px;
+  color: #64748b;
+  text-transform: uppercase;
+  margin: 4px 0 2px;
+  letter-spacing: 0.5px;
 }
 
 .wb-selected-summary {
