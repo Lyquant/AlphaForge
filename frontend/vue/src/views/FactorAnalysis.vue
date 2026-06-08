@@ -14,6 +14,7 @@ const libName = ref('')
 const loading = ref(false)
 const error = ref('')
 const showFormula = ref(false)
+const neutralization = ref<'none' | 'market_cap' | 'industry'>('none')
 
 // ── Time Range ──
 const startDate = ref('')
@@ -254,11 +255,11 @@ async function runAnalysis() {
 
   try {
     if (lid) {
-      const resp = await factorsApi.analysis(fn, '', lid, startDate.value || undefined, endDate.value || undefined, parseInt(forwardPeriod.value))
+      const resp = await factorsApi.analysis(fn, '', lid, startDate.value || undefined, endDate.value || undefined, parseInt(forwardPeriod.value), neutralization.value)
       result.value = resp as any
       if ((resp as any)?.library_name) libName.value = (resp as any).library_name
     } else {
-      const resp = await factorsApi.analysis(fn, undefined, undefined, startDate.value || undefined, endDate.value || undefined, parseInt(forwardPeriod.value))
+      const resp = await factorsApi.analysis(fn, undefined, undefined, startDate.value || undefined, endDate.value || undefined, parseInt(forwardPeriod.value), neutralization.value)
       result.value = resp as any
     }
     await nextTick()
@@ -474,6 +475,13 @@ function handleResize() {
           <span class="date-sep">→</span>
           <input v-model="endDate" type="date" class="date-input" title="End Date" />
           <button class="btn btn-xs" @click="runAnalysis" title="Apply date range">Apply</button>
+        </div>
+        <!-- Neutralization Toggle -->
+        <div class="neutralization-toggle">
+          <span class="neut-label">中性化:</span>
+          <button class="neut-btn" :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'; runAnalysis()">原始</button>
+          <button class="neut-btn" :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'; runAnalysis()">市值中性</button>
+          <button class="neut-btn" :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'; runAnalysis()">行业中性</button>
         </div>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Screening">Screening</button>
         <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
@@ -810,6 +818,22 @@ function handleResize() {
 .date-input { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
 .period-select { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
 .date-sep { font-size: 10px; color: var(--text2); }
+
+/* Neutralization Toggle */
+.neutralization-toggle { display: flex; align-items: center; gap: 4px; }
+.neut-label { font-size: 11px; color: var(--text2); margin-right: 2px; }
+.neut-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.neut-btn:hover { border-color: #3b82f6; color: var(--text); }
+.neut-btn.active { background: #3b82f6; border-color: #3b82f6; color: white; }
 
 /* Factor Switcher */
 .switcher-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: flex-start; justify-content: center; z-index: 200; padding-top: 60px; }

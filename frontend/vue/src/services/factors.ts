@@ -3,8 +3,8 @@ import api from './client'
 export const factorsApi = {
   list: (limit?: number) => api.get('/factor/', { params: { limit: limit ?? 200 } }),
   detail: (factorName: string) => api.get(`/factor/${encodeURIComponent(factorName)}`),
-  analysis: (factorName: string, stockPool?: string, libraryId?: string, startDate?: string, endDate?: string, forwardPeriod?: number) =>
-    api.get('/factor/analysis', { params: { factor_name: factorName, stock_pool: stockPool, library_id: libraryId, start_date: startDate, end_date: endDate, forward_period: forwardPeriod } }),
+  analysis: (factorName: string, stockPool?: string, libraryId?: string, startDate?: string, endDate?: string, forwardPeriod?: number, neutralization?: string) =>
+    api.get('/factor/analysis', { params: { factor_name: factorName, stock_pool: stockPool, library_id: libraryId, start_date: startDate, end_date: endDate, forward_period: forwardPeriod, neutralization: neutralization } }),
   decayHistory: (factorName: string, stockPool?: string) =>
     api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, { params: { stock_pool: stockPool } }),
   computeAll: (stockPool?: string) =>
@@ -116,6 +116,36 @@ export const factorBacktestApi = {
 export const strategyBacktestApi = {
   run: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; initial_capital?: number; start_date?: string; end_date?: string; rebalance_freq?: string }) =>
     api.post('/factor/strategy/backtest', data),
+}
+
+// ── Advanced Analysis API ─────────────────────────────────────────────────
+export const advancedAnalysisApi = {
+  // Fama-MacBeth Regression
+  famaMacbeth: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string; winsorize_pct?: number }) =>
+    api.post('/factor/fama-macbeth', data),
+
+  // Factor Attribution
+  attribution: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string }) =>
+    api.post('/factor/attribution', data),
+
+  // Rolling IC Analysis
+  rollingIC: (factorName: string, params?: { stock_pool?: string; window?: number; step?: number; start_date?: string; end_date?: string }) =>
+    api.get('/factor/rolling-ic', { params: { factor_name: factorName, ...params } }),
+
+  // Market Regime Analysis
+  regimeAnalysis: (factorName: string, params?: { stock_pool?: string; benchmark?: string; start_date?: string; end_date?: string }) =>
+    api.get('/factor/regime-analysis', { params: { factor_name: factorName, ...params } }),
+
+  // Factor Monitoring
+  checkMonitoring: (factorName: string, params?: { stock_pool?: string; lookback?: number }) =>
+    api.post('/factor/monitoring/check', null, { params: { factor_name: factorName, ...params } }),
+
+  listMonitoring: (stock_pool?: string, limit?: number) =>
+    api.get('/factor/monitoring', { params: { stock_pool, limit } }),
+
+  // Stress Test
+  stressTest: (data: { factor_name: string; stock_pool?: string; start_date?: string; end_date?: string }) =>
+    api.post('/factor/stress-test', data),
 }
 
 // Add batch backtest alias for batch eval page

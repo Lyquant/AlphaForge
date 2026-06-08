@@ -24,6 +24,8 @@ const routes = [
   { path: '/factor-risk', name: 'FactorRiskAnalysis', component: () => import('../views/FactorRiskAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-editor', name: 'FactorEditor', component: () => import('../views/FactorEditor.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-dashboard', name: 'FactorDashboard', component: () => import('../views/FactorDashboard.vue'), meta: { topMenu: '/factor' } },
+  { path: '/research-workbench', name: 'ResearchWorkbench', component: () => import('../views/ResearchWorkbench.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-monitoring', name: 'FactorMonitoring', component: () => import('../views/FactorMonitoring.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-portfolio', redirect: '/factor-combination' },
   { path: '/factor-factory', name: 'StrategyFactory', component: () => import('../views/StrategyFactory.vue'), meta: { topMenu: '/ml' } },
 

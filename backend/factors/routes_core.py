@@ -11,7 +11,7 @@ from backend.factors.services import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/factor", tags=["factor"])
+router = APIRouter()
 
 
 @router.get("/")
