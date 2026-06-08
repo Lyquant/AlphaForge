@@ -231,19 +231,74 @@ def _evaluate_expression(expr: str, ns: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def _validate_expression(expr: str):
-    """Basic validation: reject dangerous patterns."""
-    # Only allow known identifiers and operators
-    allowed_patterns = re.compile(
-        r'^[\w\s\+\-\*\/\%\(\)\.,<>=]+$'
-    )
-    if not allowed_patterns.match(expr):
-        raise ValueError(f"Expression contains invalid characters: {expr}")
+    """AST-based validation: reject anything beyond allowed arithmetic/rolling ops.
 
-    # Reject known dangerous keywords
-    dangerous = ["import", "exec", "eval", "open", "file", "os", "sys", "subprocess"]
-    for kw in dangerous:
-        if kw in expr.lower():
-            raise ValueError(f"Expression contains forbidden keyword: {kw}")
+    Replaces the old regex + keyword blacklist approach, which was bypassable
+    via Python introspection (e.g. [().__class__.__bases__...]).
+    """
+    import ast
+
+    ALLOWED_NAMES = {
+        "close", "open", "high", "low", "volume", "amount", "adjusted_close",
+        "np", "nan",
+        # Also allow function names — they appear as Name nodes in the AST
+        "rolling_mean", "rolling_std", "rolling_min", "rolling_max",
+        "rolling_sum", "rolling_corr",
+        "lag", "shift", "ewm_mean",
+        "pct_change", "sign", "abs", "log", "sqrt",
+        "rank", "zscore",
+    }
+    ALLOWED_FUNCTIONS = {
+        "rolling_mean", "rolling_std", "rolling_min", "rolling_max",
+        "rolling_sum", "rolling_corr",
+        "lag", "shift", "ewm_mean",
+        "pct_change", "sign", "abs", "log", "sqrt",
+        "rank", "zscore",
+    }
+
+    tree = ast.parse(expr, mode="eval")
+
+    class _ExprChecker(ast.NodeVisitor):
+        def __init__(self):
+            self.errors: list[str] = []
+
+        def visit_Attribute(self, node: ast.Attribute):
+            # Block all attribute access (no obj.attr — prevents __class__, __import__, etc.)
+            self.errors.append(f"Attribute access not allowed: .{node.attr}")
+
+        def visit_Name(self, node: ast.Name):
+            if node.id not in ALLOWED_NAMES and node.id not in ("True", "False", "None"):
+                self.errors.append(f"Unknown name: {node.id}")
+
+        def visit_Call(self, node: ast.Call):
+            if isinstance(node.func, ast.Name):
+                if node.func.id not in ALLOWED_FUNCTIONS:
+                    self.errors.append(f"Unknown function: {node.func.id}")
+            self.generic_visit(node)
+
+        def visit_Import(self, node: ast.Import):
+            self.errors.append("Import not allowed")
+
+        def visit_ImportFrom(self, node: ast.ImportFrom):
+            self.errors.append("Import not allowed")
+
+        def visit_Lambda(self, node: ast.Lambda):
+            self.errors.append("Lambda not allowed")
+
+        def visit_Exec(self, node: ast.Exec):
+            self.errors.append("Exec not allowed")
+
+        def visit_Constant(self, node: ast.Constant):
+            # Allow numeric/string constants
+            pass
+
+        def visit_Expr(self, node: ast.Expr):
+            self.generic_visit(node)
+
+    checker = _ExprChecker()
+    checker.visit(tree)
+    if checker.errors:
+        raise ValueError(f"Expression validation failed: {'; '.join(checker.errors)}")
 
 
 # ── NumPy rolling operations ────────────────────────────────────────────

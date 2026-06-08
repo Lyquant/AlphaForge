@@ -234,9 +234,52 @@ def _cs_valuation(fund: dict, method: str) -> dict[str, np.ndarray]:
     elif method == "percentile":
         return {"cs_pe_pct": 1.0 - _cross_sectional_rank(pe)}
     elif method == "industry_rank":
-        # Simplified: use size as proxy for industry
-        return {"cs_pe_ind_rank": 1.0 - _cross_sectional_rank(pe)}
+        industry = fund.get("_industry_map")
+        if industry is None:
+            # Fallback: full cross-sectional rank if industry data unavailable
+            return {"cs_pe_ind_rank": 1.0 - _cross_sectional_rank(pe)}
+        return {"cs_pe_ind_rank": 1.0 - _industry_rank_2d(pe, industry)}
     return {}
+
+
+def _industry_rank_2d(values: np.ndarray, industry_map: np.ndarray) -> np.ndarray:
+    """Per-row rank within industry groups (lower rank → better within group).
+
+    Args:
+        values: 2D array (n_dates, n_symbols) of factor values.
+        industry_map: 2D array (n_dates, n_symbols) of industry strings.
+
+    Returns:
+        2D array of industry-relative ranks (0-1).
+    """
+    from collections import defaultdict
+    result = np.full_like(values, np.nan)
+    for i in range(values.shape[0]):
+        row = values[i]
+        industries = industry_map[i]
+        valid = ~np.isnan(row)
+        if valid.sum() < 3:
+            result[i, :] = np.nan
+            continue
+
+        # Group valid indices by industry
+        groups: dict[str, list[int]] = defaultdict(list)
+        for j in np.where(valid)[0]:
+            ind = str(industries[j])
+            groups[ind].append(j)
+
+        # Rank within each industry group
+        for ind, indices in groups.items():
+            if len(indices) < 2:
+                for j in indices:
+                    result[i, j] = 0.5  # Neutral rank for single-stock industries
+                continue
+            vals = row[indices]
+            ranks = rankdata(vals) / len(vals)
+            for k, j in enumerate(indices):
+                result[i, j] = ranks[k]
+
+    return result
 
 
 def _cs_valuation_pb(fund: dict, method: str) -> dict[str, np.ndarray]:

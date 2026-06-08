@@ -303,13 +303,22 @@ class FactorPortfolioOrchestrator:
         comp_df = composite.to_frame(name="composite")
 
         if config.market_cap_neutral and not bar_df.empty:
-            # Build market cap DataFrame from bar data
-            mc_df = bar_df[["symbol", "date", "close"]].copy()
-            mc_df["market_cap"] = mc_df["close"]  # Use price as proxy for market cap
-            mc_df = mc_df.set_index(["date", "symbol"])
-            if not mc_df.empty:
-                neutralized = neutralize_market_cap(comp_df, mc_df)
-                comp_df = neutralized[["composite"]]
+            # Load actual market cap from fundamental_valuation table
+            all_dates = sorted(composite.index.get_level_values(0).unique())
+            all_syms = composite.index.get_level_values(1).unique().tolist()
+            mc_rows = query(
+                "SELECT code, date, market_cap FROM fundamental_valuation "
+                "WHERE code = ANY(%s) AND date >= %s AND date <= %s AND market_cap IS NOT NULL",
+                (all_syms, str(min(all_dates).date()), str(max(all_dates).date()),),
+            )
+            if mc_rows:
+                mc_df = pd.DataFrame(mc_rows)
+                mc_df = mc_df.rename(columns={"code": "symbol"})
+                mc_df["date"] = pd.to_datetime(mc_df["date"])
+                mc_df = mc_df.set_index(["date", "symbol"])
+                if not mc_df.empty:
+                    neutralized = neutralize_market_cap(comp_df, mc_df)
+                    comp_df = neutralized[["composite"]]
 
         if config.industry_neutral:
             all_syms = composite.index.get_level_values(1).unique().tolist()
@@ -352,14 +361,24 @@ class FactorPortfolioOrchestrator:
 
         total_trades = 0
         trading_days_since_rebalance = 0
-        price_map: dict[str, float] = {}
+        price_map: dict[str, float] = {}  # Persist across days for suspended stock valuation
         daily_turnover: list[float] = []
         daily_weights: list[dict] = []
         prev_total_value = config.initial_capital
 
+        # Pre-build full price map for all dates (used for mark-to-market on suspended days)
+        all_prices: dict[pd.Timestamp, dict[str, float]] = {}
+        if not bar_df.empty:
+            for date_str, grp in bar_df.groupby("date"):
+                dt = pd.Timestamp(date_str)
+                all_prices[dt] = {}
+                for _, row in grp.iterrows():
+                    all_prices[dt][row["symbol"]] = row["close"]
+
         for date in all_dates:
             portfolio.on_new_day(str(date))
             date_str = str(date)
+            date_ts = pd.Timestamp(date)
 
             # Rebalance frequency check
             is_rebalance_day = False
@@ -374,6 +393,9 @@ class FactorPortfolioOrchestrator:
 
             if not is_rebalance_day:
                 trading_days_since_rebalance += 1
+                # Update price_map with today's prices (keep previous for suspended stocks)
+                if date_ts in all_prices:
+                    price_map.update(all_prices[date_ts])
                 value = portfolio.compute_market_value(price_map)
                 portfolio_values.append({"date": date_str, "value": value})
                 # Compute weights for non-rebalance days too
@@ -386,19 +408,24 @@ class FactorPortfolioOrchestrator:
 
             signals = composite.loc[date].dropna() if date in composite.index.get_level_values(0) else pd.Series(dtype=float)
             if signals.empty:
+                # Still update price_map for suspended stocks
+                if date_ts in all_prices:
+                    price_map.update(all_prices[date_ts])
                 daily_turnover.append(0.0)
                 continue
 
             # Get prices and build tradable set
             date_bars = bar_df[bar_df["date"] == pd.Timestamp(date)]
-            price_map = {}
             suspended_set = set()
             limit_up_set = set()
             limit_down_set = set()
 
+            # Update price_map: merge today's prices (keeps yesterday's for suspended stocks)
+            if date_ts in all_prices:
+                price_map.update(all_prices[date_ts])
+
             for _, row in date_bars.iterrows():
                 sym = row["symbol"]
-                price_map[sym] = row["close"]
                 vol = row.get("volume", 0)
                 if vol is None or vol == 0:
                     suspended_set.add(sym)

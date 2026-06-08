@@ -134,7 +134,7 @@ class FactorEvaluator:
             fac_clean = np.where(valid_mask, fac_arr, 0.0)
             ret_clean = np.where(valid_mask, ret_expanded, 0.0)
 
-            # Rank fac columns row-wise
+            # Rank fac columns row-wise (only valid entries)
             fac_ranked = np.empty_like(fac_clean)
             for i in range(fac_clean.shape[0]):
                 m = valid_mask[i]
@@ -142,7 +142,7 @@ class FactorEvaluator:
                     fac_ranked[i, m] = rankdata(fac_clean[i, m])
                 fac_ranked[i, ~m] = np.nan
 
-            # Rank returns row-wise
+            # Rank returns row-wise (only valid entries)
             ret_ranked = np.empty_like(ret_clean)
             for i in range(ret_clean.shape[0]):
                 m = valid_mask[i]
@@ -150,13 +150,13 @@ class FactorEvaluator:
                     ret_ranked[i, m] = rankdata(ret_clean[i, m])
                 ret_ranked[i, ~m] = np.nan
 
-            # Center
-            fac_centered = np.nanmean(fac_ranked, axis=1, keepdims=True)
-            fac_centered = np.where(valid_mask, fac_ranked - fac_centered, 0.0)
-            ret_centered = np.nanmean(ret_ranked, axis=1, keepdims=True)
-            ret_centered = np.where(valid_mask, ret_ranked - ret_centered, 0.0)
+            # Center per-row using only valid entries (Spearman IC = Pearson on ranks)
+            fac_means = np.nanmean(fac_ranked, axis=1, keepdims=True)
+            fac_centered = np.where(valid_mask, fac_ranked - fac_means, 0.0)
+            ret_means = np.nanmean(ret_ranked, axis=1, keepdims=True)
+            ret_centered = np.where(valid_mask, ret_ranked - ret_means, 0.0)
 
-            # Compute IC via cosine similarity
+            # Cosine similarity on centered ranks = Spearman IC
             denom = np.sqrt((fac_centered ** 2).sum(axis=1) * (ret_centered ** 2).sum(axis=1))
             valid_denom = denom > 1e-10
             ic_values = np.zeros(len(denom))
@@ -342,14 +342,14 @@ class FactorEvaluator:
                     continue
                 group_returns = ret_aligned.groupby(quantiles).mean()
 
-                # Check monotonicity (higher factor -> higher return)
+                # Check monotonicity (higher factor -> higher return, OR reverse)
                 diffs = group_returns.diff().dropna()
-                if len(diffs) > 0 and (diffs > 0).all():
-                    monotonic_count += 1
+                if len(diffs) > 0:
+                    if (diffs > 0).all() or (diffs < 0).all():
+                        monotonic_count += 1
+                total_dates += 1  # Only count dates where quantile grouping succeeded
             except (ValueError, KeyError):
                 pass
-
-            total_dates += 1
 
         return monotonic_count / (total_dates + 1e-8)
 
