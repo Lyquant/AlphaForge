@@ -309,6 +309,26 @@ function renderCorrelationChart(chart: echarts.ECharts, r: any) {
 
 // ── Action Panel ────────────────────────────────────────────────────
 
+async function batchAnalyze() {
+  if (selectedFactors.value.size < 2 || selectedFactors.value.size > 10) {
+    alert('Please select 2-10 factors for batch analysis')
+    return
+  }
+  const names = Array.from(selectedFactors.value)
+  analysisLoading.value = true
+  analysisResult.value = null
+  try {
+    const resp = await factorsApi.batchAnalyze({ factors: names, stock_pool: stockPool.value }) as any
+    analysisResult.value = resp
+    await nextTick()
+    renderAnalysisChart()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || 'Batch analysis failed')
+  } finally {
+    analysisLoading.value = false
+  }
+}
+
 function addToComparison() {
   if (selectedFactors.value.size < 2) {
     alert('Please select at least 2 factors for comparison')
@@ -444,7 +464,8 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
             <button @click="clearSelection" class="wb-btn-sm">Clear</button>
           </div>
         </div>
-        <div class="wb-factor-list" >
+        <div class="wb-factor-list">
+          <div v-if="loading" class="wb-loading">Loading factors...</div>
           <div v-for="f in filteredFactors" :key="f.factor_name"
                class="wb-factor-item"
                :class="{ selected: selectedFactors.has(f.factor_name), 'is-pos': (f.ic_mean ?? 0) > 0, 'is-neg': (f.ic_mean ?? 0) < 0 }"
@@ -477,7 +498,8 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
         </div>
 
         <!-- Chart area -->
-        <div class="wb-chart-area" >
+        <div class="wb-chart-area">
+          <div v-if="analysisLoading" class="wb-chart-loading">Loading analysis...</div>
           <div id="workbench-chart" class="wb-chart"></div>
           <div v-if="!analysisResult && !analysisLoading" class="wb-placeholder">
             <p v-if="activeTab === 'regime' || activeTab === 'stress'">
@@ -493,6 +515,9 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
               <button @click="loadStressData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">Load Stress Test</button>
             </p>
             <p class="hint" v-else>Or select factors and switch tabs to view</p>
+            <p class="hint" style="margin-top:12px;color:#64748b;font-size:11px;">
+              Tip: Double-click any factor for quick IC analysis. Select 2+ factors for comparison or combination.
+            </p>
           </div>
         </div>
 
@@ -536,8 +561,10 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
         </div>
         <div class="wb-actions">
           <button class="wb-action-btn" @click="addToComparison()" :disabled="selectedFactors.size < 2">
-            📊 Add to Comparison
+            📈 Batch Analyze
           </button>
+          <button class="wb-action-btn" @click="addToComparison()" :disabled="selectedFactors.size < 2">
+            📊 Add to Comparison
           <button class="wb-action-btn" @click="addToCombination()" :disabled="selectedFactors.size < 2">
             🔗 Add to Combination
           </button>
@@ -821,6 +848,21 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
   flex: 1;
   position: relative;
   min-height: 300px;
+}
+
+.wb-loading, .wb-chart-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  color: #64748b;
+  font-size: 13px;
+}
+.wb-chart-loading {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.8);
+  z-index: 10;
 }
 
 .wb-chart {

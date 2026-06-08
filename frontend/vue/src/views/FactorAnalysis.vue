@@ -489,6 +489,7 @@ function handleResize() {
         <button class="btn btn-sm" @click="router.push({ path: '/factor-risk', query: { factor: factorName } })" title="Risk & Validation">🛡️ Risk</button>
         <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Portfolio</button>
         <button class="btn btn-sm" @click="exportReport" :disabled="!result" title="Export analysis report">📄 Export</button>
+        <button class="btn btn-sm" @click="showNotes = !showNotes" title="Research Notes">📝 Notes</button>
       </div>
     </div>
 

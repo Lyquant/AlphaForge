@@ -268,6 +268,7 @@ const sorted = computed(() => {
 })
 
 // ── New Factor ──
+const selectedFactors = ref<Set<string>>(new Set())
 const showNewFactor = ref(false)
 const newFactorTab = ref<'register' | 'expression'>('register')
 const newFactor = ref({ name: '', category: 'other', description: '', formula: '' })
@@ -409,6 +410,41 @@ function logClass(msg: string) {
   return ''
 }
 
+function toggleFactorSelection(name: string) {
+  const s = selectedFactors.value
+  if (s.has(name)) s.delete(name); else s.add(name)
+  selectedFactors.value = new Set(s)
+}
+function selectAllFactors() {
+  paginated.value.forEach(f => selectedFactors.value.add(f.factor))
+  selectedFactors.value = new Set(selectedFactors.value)
+}
+function clearSelection() {
+  selectedFactors.value = new Set()
+}
+function openInWorkbench() {
+  if (selectedFactors.value.size < 2) {
+    alert('Select at least 2 factors to open in Workbench')
+    return
+  }
+  // Navigate to workbench with selected factors
+  router.push('/research-workbench')
+  // Note: factors will need to be selected on the workbench page
+}
+function batchAnalyzeFromRegistry() {
+  if (selectedFactors.value.size === 0) {
+    alert('Select factors first')
+    return
+  }
+  if (selectedFactors.value.size === 1) {
+    const name = Array.from(selectedFactors.value)[0]
+    router.push(`/factor/${encodeURIComponent(name)}`)
+  } else {
+    // Open in workbench for multi-factor analysis
+    router.push('/research-workbench')
+  }
+}
+
 function fmtDuration(seconds: number) {
   if (seconds < 60) return `${seconds}s`
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
@@ -425,6 +461,7 @@ function fmtDuration(seconds: number) {
         <span class="stats">{{ stats.total }} factors · {{ stats.good }} good · {{ stats.weak }} weak · {{ stats.withIc }} with IC</span>
       </div>
       <div class="header-actions">
+        <button class="btn btn-sm" @click="router.push('/research-workbench')" title="Research Workbench">🔬 Workbench</button>
         <button class="btn btn-sm" @click="openNewFactorModal" title="Register New Factor">+ New Factor</button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Factor Screening">Screening</button>
         <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
@@ -448,6 +485,12 @@ function fmtDuration(seconds: number) {
         <option value="">All Categories</option>
         <option v-for="cat in categories" :key="cat" :value="cat">{{ cat }}</option>
       </select>
+      <div v-if="selectedFactors.size > 0" class="selection-bar">
+        <span>{{ selectedFactors.size }} selected</span>
+        <button class="btn btn-xs" @click="batchAnalyzeFromRegistry()">Analyze</button>
+        <button class="btn btn-xs" @click="openInWorkbench()">Open in Workbench</button>
+        <button class="btn btn-xs" @click="clearSelection()">Clear</button>
+      </div>
       <div class="quick-filters">
         <button class="btn btn-xs" :class="{ active: quickFilter === 'strong' }" @click="quickFilter = quickFilter === 'strong' ? '' : 'strong'" title="|IC|>0.02, IR>0.3">Strong</button>
       </div>
@@ -464,6 +507,7 @@ function fmtDuration(seconds: number) {
       <table class="af factor-table">
         <thead>
           <tr>
+            <th class="col-select"><input type="checkbox" :checked="selectedFactors.size === paginated.length && paginated.length > 0" @change="selectedFactors.size === paginated.length && paginated.length > 0 ? clearSelection() : selectAllFactors()" title="Select all" /></th>
             <th class="col-name">Factor</th>
             <th class="col-cat">Category</th>
             <th class="col-type">Type</th>
@@ -481,6 +525,7 @@ function fmtDuration(seconds: number) {
         </thead>
         <tbody>
           <tr v-for="f in paginated" :key="f.factor" :class="scoreRowClass(f.quality_score)">
+            <td class="col-select"><input type="checkbox" :checked="selectedFactors.has(f.factor)" @click.stop="toggleFactorSelection(f.factor)" /></td>
             <td class="col-name">
               <span class="factor-name" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)">{{ f.factor }}</span>
             </td>
@@ -694,6 +739,30 @@ function fmtDuration(seconds: number) {
 .factor-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 
 /* Column alignment */
+.factor-table .col-select {
+  width: 40px;
+  text-align: center;
+  padding: 4px;
+}
+.factor-table .col-select input[type="checkbox"] {
+  cursor: pointer;
+  accent-color: #3b82f6;
+}
+.selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #1e3a5f;
+  border-radius: 4px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.selection-bar .btn {
+  background: #3b82f6;
+  color: white;
+  border: none;
+}
 .factor-table .col-name { min-width: 180px; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .factor-table .col-cat   { min-width: 90px; text-align: center; }
 .factor-table .col-type  { min-width: 50px; text-align: center; }
