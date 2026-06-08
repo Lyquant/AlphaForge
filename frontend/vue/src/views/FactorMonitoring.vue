@@ -41,7 +41,7 @@ async function loadMonitoring() {
 
     applyFilter()
   } catch (e: any) {
-    alert(e?.response?.data?.detail || '加载失败')
+    alert(e?.response?.data?.detail || 'Failed to load')
   } finally {
     loading.value = false
   }
@@ -79,7 +79,7 @@ async function checkFactorHealth(name: string) {
     await advancedAnalysisApi.checkMonitoring(name)
     await loadMonitoring()
   } catch (e: any) {
-    alert(e?.response?.data?.detail || '检查失败')
+    alert(e?.response?.data?.detail || 'Check failed')
   }
 }
 
@@ -89,9 +89,9 @@ onMounted(() => { loadMonitoring() })
 <template>
   <div class="monitoring-page">
     <div class="monitoring-header">
-      <h2>📡 因子监控面板</h2>
+      <h2>📡 Factor Monitoring</h2>
       <button class="refresh-btn" @click="loadMonitoring" :disabled="loading">
-        {{ loading ? '加载中...' : '🔄 刷新' }}
+        {{ loading ? 'Loading...' : '🔄 Refresh' }}
       </button>
     </div>
 
@@ -99,23 +99,23 @@ onMounted(() => { loadMonitoring() })
     <div class="status-summary">
       <div class="status-card healthy" @click="filterStatus = 'healthy'" :class="{ active: filterStatus === 'healthy' }">
         <span class="count">{{ statusCounts.healthy }}</span>
-        <span class="label">✅ 健康</span>
+        <span class="label">✅ Healthy</span>
       </div>
       <div class="status-card warning" @click="filterStatus = 'warning'" :class="{ active: filterStatus === 'warning' }">
         <span class="count">{{ statusCounts.warning }}</span>
-        <span class="label">⚠️ 警告</span>
+        <span class="label">⚠️ Warning</span>
       </div>
       <div class="status-card critical" @click="filterStatus = 'critical'" :class="{ active: filterStatus === 'critical' }">
         <span class="count">{{ statusCounts.critical }}</span>
-        <span class="label">🚨 严重</span>
+        <span class="label">🚨 Critical</span>
       </div>
       <div class="status-card not-checked" @click="filterStatus = 'not_checked'" :class="{ active: filterStatus === 'not_checked' }">
         <span class="count">{{ statusCounts.not_checked }}</span>
-        <span class="label">⬜ 未检查</span>
+        <span class="label">⬜ Not Checked</span>
       </div>
       <div class="status-card all" @click="filterStatus = 'all'" :class="{ active: filterStatus === 'all' }">
         <span class="count">{{ factors.length }}</span>
-        <span class="label">全部</span>
+        <span class="label">All</span>
       </div>
     </div>
 
@@ -129,15 +129,15 @@ onMounted(() => { loadMonitoring() })
         </div>
         <div class="mi-center">
           <div class="mi-metrics">
-            <span v-if="f.historical_ic_mean != null" class="mi-ic-hist">历史IC: {{ f.historical_ic_mean.toFixed(4) }}</span>
-            <span v-if="f.recent_ic_mean != null" class="mi-ic-recent">近期IC: {{ f.recent_ic_mean.toFixed(4) }}</span>
+            <span v-if="f.historical_ic_mean != null" class="mi-ic-hist">Hist IC: {{ f.historical_ic_mean.toFixed(4) }}</span>
+            <span v-if="f.recent_ic_mean != null" class="mi-ic-recent">Recent IC: {{ f.recent_ic_mean.toFixed(4) }}</span>
             <span v-if="f.ic_drift != null" class="mi-drift" :class="{ 'drift-bad': Math.abs(f.ic_drift) > 0.01 }">
-              漂移: {{ f.ic_drift.toFixed(4) }}
+              Drift: {{ f.ic_drift.toFixed(4) }}
             </span>
           </div>
         </div>
         <div class="mi-right">
-          <button class="check-btn" @click="checkFactorHealth(f.factor_name)">检查</button>
+          <button class="check-btn" @click="checkFactorHealth(f.factor_name)">Check</button>
         </div>
         <!-- Alerts -->
         <div v-if="f.alerts?.length" class="mi-alerts">
@@ -146,7 +146,7 @@ onMounted(() => { loadMonitoring() })
       </div>
 
       <div v-if="!filteredFactors.length && !loading" class="empty-state">
-        <p>没有匹配的因子</p>
+        <p>No matching factors</p>
       </div>
     </div>
   </div>

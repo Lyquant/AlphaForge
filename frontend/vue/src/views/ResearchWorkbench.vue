@@ -104,15 +104,15 @@ const analysisLoading = ref(false)
 const neutralization = ref<'none' | 'market_cap' | 'industry'>('none')
 
 const tabs = [
-  { key: 'ic', label: 'IC 分析', icon: '📊' },
-  { key: 'group', label: '分组收益', icon: '📈' },
-  { key: 'decay', label: '衰减', icon: '⏳' },
-  { key: 'correlation', label: '相关性', icon: '🔗' },
+  { key: 'ic', label: 'IC Analysis', icon: '📊' },
+  { key: 'group', label: 'Group Returns', icon: '📈' },
+  { key: 'decay', label: 'Decay', icon: '⏳' },
+  { key: 'correlation', label: 'Correlation', icon: '🔗' },
   { key: 'fama-macbeth', label: 'Fama-MacBeth', icon: '📐' },
-  { key: 'rolling', label: '滚动 IC', icon: '🔄' },
-  { key: 'attribution', label: '归因', icon: '🎯' },
-  { key: 'regime', label: '市场环境', icon: '🌤️' },
-  { key: 'stress', label: '压力测试', icon: '💥' },
+  { key: 'rolling', label: 'Rolling IC', icon: '🔄' },
+  { key: 'attribution', label: 'Attribution', icon: '🎯' },
+  { key: 'regime', label: 'Market Regime', icon: '🌤️' },
+  { key: 'stress', label: 'Stress Test', icon: '💥' },
 ]
 
 async function analyzeFactor(name: string) {
@@ -164,7 +164,7 @@ async function loadRegimeData() {
     await nextTick()
     renderRegimeChart()
   } catch (e: any) {
-    alert(e?.response?.data?.detail || '加载失败')
+    alert(e?.response?.data?.detail || 'Failed to load')
   } finally {
     analysisLoading.value = false
   }
@@ -178,12 +178,12 @@ function renderRegimeChart() {
 
   const r = analysisResult.value
   const regimes = ['bull', 'bear', 'neutral']
-  const labels = ['牛市', '熊市', '震荡市']
+  const labels = ['Bull', 'Bear', 'Neutral']
   const icMeans = regimes.map(reg => r[reg]?.ic_mean || 0)
   const icIRs = regimes.map(reg => r[reg]?.ic_ir || 0)
 
   chart.setOption({
-    title: { text: '市场环境 IC 对比', textStyle: { fontSize: 13 } },
+    title: { text: 'IC by Market Regime', textStyle: { fontSize: 13 } },
     tooltip: { trigger: 'axis' },
     grid: { top: 40, right: 16, bottom: 30, left: 50 },
     xAxis: { type: 'category', data: labels },
@@ -205,7 +205,7 @@ async function loadStressData() {
     await nextTick()
     renderStressChart()
   } catch (e: any) {
-    alert(e?.response?.data?.detail || '加载失败')
+    alert(e?.response?.data?.detail || 'Failed to load')
   } finally {
     analysisLoading.value = false
   }
@@ -223,10 +223,10 @@ function renderStressChart() {
   const icVals = names.map(n => scenarios[n].ic_mean ?? 0)
 
   chart.setOption({
-    title: { text: '压力测试结果', textStyle: { fontSize: 13 } },
+    title: { text: 'Stress Test Results', textStyle: { fontSize: 13 } },
     tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
       const i = arr[0]?.dataIndex
-      return `${descs[i]}<br/>天数: ${scenarios[names[i]]?.n_dates}<br/>IC: ${icVals[i]?.toFixed(4)}`
+      return `${descs[i]}<br/>Days: ${scenarios[names[i]]?.n_dates}<br/>IC: ${icVals[i]?.toFixed(4)}`
     }},
     grid: { top: 40, right: 16, bottom: 30, left: 100 },
     xAxis: { type: 'value', axisLabel: { formatter: (v: number) => v.toFixed(3) } },
@@ -241,7 +241,7 @@ function renderStressChart() {
 function renderICChart(chart: echarts.ECharts, r: any) {
   const icData = r.ic_series || []
   chart.setOption({
-    title: { text: `IC 时序 — ${r.factor_name || ''}`, textStyle: { fontSize: 13 } },
+    title: { text: `IC Time Series — ${r.factor_name || ''}`, textStyle: { fontSize: 13 } },
     tooltip: { trigger: 'axis' },
     grid: { top: 40, right: 16, bottom: 30, left: 50 },
     xAxis: { type: 'category', data: icData.map((d: any) => d.date?.slice(5, 10) || ''), axisLabel: { fontSize: 10, rotate: 45 } },
@@ -260,7 +260,7 @@ function renderICChart(chart: echarts.ECharts, r: any) {
 function renderGroupChart(chart: echarts.ECharts, r: any) {
   const gs = r.group_summary || []
   chart.setOption({
-    title: { text: '分组收益', textStyle: { fontSize: 13 } },
+    title: { text: 'Group Returns', textStyle: { fontSize: 13 } },
     tooltip: { trigger: 'axis' },
     grid: { top: 40, right: 16, bottom: 30, left: 50 },
     xAxis: { type: 'category', data: gs.map((g: any) => g.group) },
@@ -276,7 +276,7 @@ function renderGroupChart(chart: echarts.ECharts, r: any) {
 function renderDecayChart(chart: echarts.ECharts, r: any) {
   const decay = r.decay || []
   chart.setOption({
-    title: { text: 'IC 衰减', textStyle: { fontSize: 13 } },
+    title: { text: 'IC Decay', textStyle: { fontSize: 13 } },
     tooltip: { trigger: 'axis' },
     grid: { top: 40, right: 16, bottom: 30, left: 50 },
     xAxis: { type: 'category', data: decay.map((d: any) => `lag ${d.lag}`) },
@@ -294,7 +294,7 @@ function renderCorrelationChart(chart: echarts.ECharts, r: any) {
   const labels = peers.map((p: any) => p.factor)
   const values = peers.map((p: any) => +p.correlation.toFixed(3))
   chart.setOption({
-    title: { text: '因子相关性 (Top)', textStyle: { fontSize: 13 } },
+    title: { text: 'Top Factor Correlations', textStyle: { fontSize: 13 } },
     tooltip: { trigger: 'axis' },
     grid: { top: 40, right: 16, bottom: 30, left: 100 },
     xAxis: { type: 'value', min: -1, max: 1 },
@@ -352,11 +352,11 @@ async function runOptimizer(method: string = 'mvo') {
       risk_aversion: 3.0,
       max_weight: 0.5,
     }) as any
-    alert(`优化结果 (${method}):\n` +
+    alert(`Weight Optimization Result (${method}):\n` +
       Object.entries(resp.weights || {}).map(([f, w]) => `  ${f}: ${(w as number * 100).toFixed(1)}%`).join('\n') +
       `\n\nSharpe: ${resp.portfolio_metrics?.sharpe_ratio}`)
   } catch (e: any) {
-    alert(e?.response?.data?.detail || '优化失败')
+    alert(e?.response?.data?.detail || 'Optimization failed')
   }
 }
 
@@ -411,16 +411,16 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
   <div class="research-workbench">
     <!-- Header -->
     <div class="wb-header">
-      <h2 class="wb-title">🔬 因子研究工作台</h2>
+      <h2 class="wb-title">🔬 Factor Research Workbench</h2>
       <div class="wb-controls">
         <select v-model="stockPool" @change="loadFactors()" class="wb-select">
-          <option value="">全部股票</option>
+          <option value="">All Stocks</option>
           <option v-for="p in pools" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
         <select v-model="factorTypeFilter" @change="loadFactors()" class="wb-select">
-          <option value="all">全部类型</option>
-          <option value="time_series">时序因子</option>
-          <option value="cross_sectional">截面因子</option>
+          <option value="all">All Types</option>
+          <option value="time_series">Time-Series</option>
+          <option value="cross_sectional">Cross-Sectional</option>
         </select>
       </div>
     </div>
@@ -430,7 +430,7 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
       <!-- Left: Factor List -->
       <div class="wb-panel wb-panel-left">
         <div class="panel-header">
-          <input id="factor-search" v-model="searchQuery" placeholder="搜索因子... (/)" class="wb-search" />
+          <input id="factor-search" v-model="searchQuery" placeholder="Search factors... (/)" class="wb-search" />
           <div class="wb-category-filters">
             <span v-for="cat in categories" :key="cat"
                   class="cat-chip" :class="{ active: categoryFilter.includes(cat) }"
@@ -439,9 +439,9 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
             </span>
           </div>
           <div class="wb-selection">
-            <span>已选: {{ selectedFactors.size }}</span>
-            <button @click="selectAll" class="wb-btn-sm">全选</button>
-            <button @click="clearSelection" class="wb-btn-sm">清除</button>
+            <span>Selected: {{ selectedFactors.size }}</span>
+            <button @click="selectAll" class="wb-btn-sm">Select All</button>
+            <button @click="clearSelection" class="wb-btn-sm">Clear</button>
           </div>
         </div>
         <div class="wb-factor-list" v-loading="loading">
@@ -470,10 +470,10 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
 
         <!-- Neutralization toggle -->
         <div class="wb-neutralization">
-          <label>中性化:</label>
-          <button :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'">原始</button>
-          <button :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'">市值中性</button>
-          <button :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'">行业中性</button>
+          <label>Neutralization:/label>
+          <button :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'">Raw</button>
+          <button :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'">Mkt-Cap Neutral</button>
+          <button :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'">Industry Neutral</button>
         </div>
 
         <!-- Chart area -->
@@ -481,18 +481,18 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
           <div id="workbench-chart" class="wb-chart"></div>
           <div v-if="!analysisResult && !analysisLoading" class="wb-placeholder">
             <p v-if="activeTab === 'regime' || activeTab === 'stress'">
-              选中单个因子后点击下方按钮加载数据
+              Select a single factor, then click below to load
             </p>
             <p v-else>
-              双击左侧因子列表加载分析
+              Double-click a factor on the left to analyze
             </p>
             <p class="hint" v-if="activeTab === 'regime'">
-              <button @click="loadRegimeData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">加载市场环境分析</button>
+              <button @click="loadRegimeData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">Load Regime Analysis</button>
             </p>
             <p class="hint" v-if="activeTab === 'stress'">
-              <button @click="loadStressData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">加载压力测试</button>
+              <button @click="loadStressData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">Load Stress Test</button>
             </p>
-            <p class="hint" v-else>或选中因子后点击 Tab 切换查看</p>
+            <p class="hint" v-else>Or select factors and switch tabs to view</p>
           </div>
         </div>
 
@@ -511,7 +511,7 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
             <span class="metric-value">{{ fmtPct(analysisResult.ic_stats.ic_positive_ratio) }}</span>
           </div>
           <div class="metric" v-if="analysisResult.ic_stats">
-            <span class="metric-label">单调性</span>
+            <span class="metric-label">Monotonicity</span>
             <span class="metric-value">{{ analysisResult.ic_stats.monotonicity?.toFixed(2) }}</span>
           </div>
           <div class="metric" v-if="analysisResult.stats">
@@ -532,60 +532,60 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
       <!-- Right: Actions -->
       <div class="wb-panel wb-panel-right">
         <div class="panel-header">
-          <h3>操作</h3>
+          <h3>Actions</h3>
         </div>
         <div class="wb-actions">
           <button class="wb-action-btn" @click="addToComparison()" :disabled="selectedFactors.size < 2">
-            📊 加入对比
+            📊 Add to Comparison
           </button>
           <button class="wb-action-btn" @click="addToCombination()" :disabled="selectedFactors.size < 2">
-            🔗 加入组合
+            🔗 Add to Combination
           </button>
           <button class="wb-action-btn" @click="runBacktest()" :disabled="selectedFactors.size === 0">
-            ⚙️ 运行回测
+            ⚙️ Run Backtest
           </button>
           <button class="wb-action-btn" @click="addFavorite(selectedFactors.size === 1 ? Array.from(selectedFactors)[0] : '')" :disabled="selectedFactors.size > 1">
-            ⭐ 收藏因子
+            ⭐ Favorite
           </button>
           <hr />
           <!-- Weight Optimization -->
-          <div class="action-section-label">权重优化</div>
+          <div class="action-section-label">Weight Optimization</div>
           <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('mvo')" :disabled="selectedFactors.size < 2">
             📐 MVO
           </button>
           <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('risk_parity')" :disabled="selectedFactors.size < 2">
-            ⚖️ 风险平价
+            ⚖️ Risk Parity
           </button>
           <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('ic_weight')" :disabled="selectedFactors.size < 2">
-            🔢 IC加权
+            🔢 IC-Weighted
           </button>
           <hr />
           <button class="wb-action-btn" @click="router.push(`/factor/${encodeURIComponent(Array.from(selectedFactors)[0])}`)" :disabled="selectedFactors.size !== 1">
-            🔍 深度分析
+            🔍 Deep Analysis
           </button>
           <button class="wb-action-btn" @click="router.push({ path: '/factor-screening' })">
-            🔎 因子筛选
+            🔎 Screening
           </button>
           <button class="wb-action-btn" @click="router.push('/factor-editor')">
-            ✏️ 因子编辑器
+            ✏️ Factor Editor
           </button>
           <button class="wb-action-btn" @click="router.push('/factor-mining')">
-            ⛏️ 因子挖掘
+            ⛏️ Factor Mining
           </button>
           <button class="wb-action-btn" @click="router.push('/factor-dashboard')">
-            📋 看板视图
+            📋 Dashboard
           </button>
           <button class="wb-action-btn" @click="router.push('/factor-monitoring')">
-            📡 因子监控
+            📡 Monitoring
           </button>
           <button class="wb-action-btn" @click="router.push('/factor-knowledge-graph')">
-            🔗 知识图谱
+            🔗 Knowledge Graph
           </button>
         </div>
 
         <!-- Quick stats for selected -->
         <div v-if="selectedFactors.size > 0" class="wb-selected-summary">
-          <h4>选中因子</h4>
+          <h4>Selected Factors</h4>
           <div v-for="name in Array.from(selectedFactors)" :key="name" class="selected-item">
             <span>{{ name }}</span>
             <button @click="toggleSelect(name)" class="remove-btn">×</button>

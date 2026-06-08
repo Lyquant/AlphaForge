@@ -25,7 +25,7 @@ async function loadGraph() {
     await nextTick()
     renderGraph()
   } catch (e: any) {
-    alert(e?.response?.data?.detail || '加载失败')
+    alert(e?.response?.data?.detail || 'Failed to load')
   } finally {
     loading.value = false
   }
@@ -61,7 +61,7 @@ function renderGraph() {
 
   chart.setOption({
     title: {
-      text: `因子知识图谱 (${nodes.length} 个因子, ${edges.length} 条关系)`,
+      text: `Factor Knowledge Graph (${nodes.length} factors, ${edges.length} edges)`,
       textStyle: { fontSize: 14 },
       left: 'center',
     },
@@ -109,20 +109,20 @@ onUnmounted(() => {
 <template>
   <div class="kg-page">
     <div class="kg-header">
-      <h2>🔗 因子知识图谱</h2>
+      <h2>🔗 Factor Knowledge Graph</h2>
       <div class="kg-controls">
-        <label>最小相关性:
+        <label>Min Correlation:
           <input v-model.number="minCorrelation" type="range" min="0" max="0.9" step="0.1" @change="loadGraph()" />
           <span>{{ minCorrelation.toFixed(1) }}</span>
         </label>
-        <label>因子数量:
+        <label>Factor Count:
           <select v-model.number="topN" @change="loadGraph()">
             <option :value="20">20</option>
             <option :value="50">50</option>
             <option :value="100">100</option>
           </select>
         </label>
-        <button class="kg-refresh" @click="loadGraph()" :disabled="loading">🔄 刷新</button>
+        <button class="kg-refresh" @click="loadGraph()" :disabled="loading">🔄 Refresh</button>
       </div>
     </div>
     <div class="kg-chart-container" v-loading="loading">

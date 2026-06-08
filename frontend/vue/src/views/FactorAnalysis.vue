@@ -478,10 +478,10 @@ function handleResize() {
         </div>
         <!-- Neutralization Toggle -->
         <div class="neutralization-toggle">
-          <span class="neut-label">中性化:</span>
-          <button class="neut-btn" :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'; runAnalysis()">原始</button>
-          <button class="neut-btn" :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'; runAnalysis()">市值中性</button>
-          <button class="neut-btn" :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'; runAnalysis()">行业中性</button>
+          <span class="neut-label">Neutralization:</span>
+          <button class="neut-btn" :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'; runAnalysis()">Raw</button>
+          <button class="neut-btn" :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'; runAnalysis()">Mkt-Cap Neutral</button>
+          <button class="neut-btn" :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'; runAnalysis()">Industry Neutral</button>
         </div>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Screening">Screening</button>
         <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>

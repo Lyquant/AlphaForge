@@ -16,10 +16,10 @@ export const FamaMacBethTab = {
   template: `
     <div class="fm-tab">
       <div class="fm-header">
-        <h3>Fama-MacBeth 回归</h3>
-        <p class="fm-desc">截面回归 + 时序t检验，估计因子风险溢价</p>
+        <h3>Fama-MacBeth Regression</h3>
+        <p class="fm-desc">Cross-sectional regression + time-series t-test for factor risk premium</p>
         <button class="fm-run-btn" @click="runRegression" :disabled="loading || !factors.length">
-          {{ loading ? '运行中...' : '运行回归' }}
+          {{ loading ? 'Running...' : 'Run Regression' }}
         </button>
       </div>
       <div v-if="result" class="fm-results">
@@ -30,7 +30,7 @@ export const FamaMacBethTab = {
 
         <table class="fm-table">
           <thead>
-            <tr><th>因子</th><th>β</th><th>t-stat</th><th>p-value</th><th>显著性</th></tr>
+            <tr><th>Factor</th><th>β</th><th>t-stat</th><th>p-value</th><th>Significance</th></tr>
           </thead>
           <tbody>
             <tr v-for="f in result.factor_names" :key="f">
@@ -48,16 +48,16 @@ export const FamaMacBethTab = {
         </table>
 
         <div class="fm-intercept">
-          <span>α (截距): {{ result.mean_intercept?.toFixed(6) }}</span>
+          <span>α (Intercept): {{ result.mean_intercept?.toFixed(6) }}</span>
           <span>t: {{ result.t_stat_intercept?.toFixed(3) }}</span>
           <span>p: {{ result.p_value_intercept?.toFixed(4) }}</span>
-          <span v-if="result.significant_intercept" class="sig">显著</span>
+          <span v-if="result.significant_intercept" class="sig">Significant</span>
         </div>
 
         <div id="fm-r2-chart" style="height: 180px; margin-top: 12px;"></div>
       </div>
       <div v-else-if="!loading" class="fm-empty">
-        <p>选择至少一个因子后点击"运行回归"</p>
+        <p>Select at least one factor, then click "Run Regression"</p>
       </div>
     </div>
   `,
@@ -79,7 +79,7 @@ export const FamaMacBethTab = {
         await nextTick()
         renderR2Chart()
       } catch (e: any) {
-        alert(e?.response?.data?.detail || '回归失败')
+        alert(e?.response?.data?.detail || 'Regression failed')
       } finally {
         loading.value = false
       }
@@ -92,7 +92,7 @@ export const FamaMacBethTab = {
       chart = echarts.init(el)
       const data = result.value.r_squared_series
       chart.setOption({
-        title: { text: 'R² 时序', textStyle: { fontSize: 12 } },
+        title: { text: 'R² Time Series', textStyle: { fontSize: 12 } },
         grid: { top: 24, right: 16, bottom: 24, left: 40 },
         xAxis: { type: 'category', data: data.map((d: any) => d.date?.slice(5, 10) || ''), axisLabel: { fontSize: 9, rotate: 45 } },
         yAxis: { type: 'value', axisLabel: { formatter: (v: number) => (v * 100).toFixed(1) + '%' } },
@@ -115,18 +115,18 @@ export const AttributionTab = {
   template: `
     <div class="attr-tab">
       <div class="attr-header">
-        <h3>因子归因分析</h3>
-        <p class="attr-desc">分解组合收益到各因子贡献</p>
+        <h3>Factor Attribution</h3>
+        <p class="attr-desc">Decompose portfolio returns into factor contributions</p>
         <button class="attr-run-btn" @click="runAttribution" :disabled="loading || !factors.length">
-          {{ loading ? '分析中...' : '运行归因' }}
+          {{ loading ? 'Analyzing...' : 'Run Attribution' }}
         </button>
       </div>
       <div v-if="result" class="attr-results">
         <div class="attr-summary">
-          <span>总收益: {{ (result.total_return * 100).toFixed(2) }}%</span>
+          <span>Total Return: {{ (result.total_return * 100).toFixed(2) }}%</span>
           <span>Alpha: {{ (result.alpha * 100).toFixed(2) }}%</span>
           <span>R²: {{ (result.r_squared * 100).toFixed(1) }}%</span>
-          <span>残差: {{ result.residual_pct }}%</span>
+          <span>Residual: {{ result.residual_pct }}%</span>
         </div>
         <div class="attr-contributions">
           <div v-for="c in result.contributions" :key="c.factor" class="attr-item" :style="{ width: Math.min(Math.abs(c.pct_of_total) * 3, 200) + 'px' }">
@@ -136,7 +136,7 @@ export const AttributionTab = {
         </div>
       </div>
       <div v-else-if="!loading" class="attr-empty">
-        <p>选择至少一个因子后点击"运行归因"</p>
+        <p>Select at least one factor, then click "Run Attribution"</p>
       </div>
     </div>
   `,
@@ -154,7 +154,7 @@ export const AttributionTab = {
         }) as any
         result.value = resp
       } catch (e: any) {
-        alert(e?.response?.data?.detail || '归因失败')
+        alert(e?.response?.data?.detail || 'Attribution failed')
       } finally {
         loading.value = false
       }
@@ -171,20 +171,20 @@ export const RollingICTab = {
   template: `
     <div class="rolling-tab">
       <div class="rolling-header">
-        <h3>滚动窗口 IC</h3>
-        <p class="rolling-desc">跟踪因子 IC 随时间的变化趋势</p>
+        <h3>Rolling Window IC</h3>
+        <p class="rolling-desc">Track factor IC performance over time</p>
         <button class="rolling-run-btn" @click="loadRollingIC" :disabled="loading || !factorName">
-          {{ loading ? '加载中...' : '加载' }}
+          {{ loading ? 'Loading...' : 'Load' }}
         </button>
       </div>
       <div v-if="result" class="rolling-results">
         <div class="rolling-trend" :class="'trend-' + result.trend">
-          <span>趋势: {{ result.trend === 'improving' ? '📈 改善' : result.trend === 'declining' ? '📉 衰退' : '➡️ 稳定' }}</span>
+          <span>Trend: {{ result.trend === 'improving' ? '📈 Improving' : result.trend === 'declining' ? '📉 Declining' : '➡️ Stable' }}</span>
         </div>
         <div id="rolling-ic-chart" style="height: 250px; margin-top: 8px;"></div>
       </div>
       <div v-else-if="!loading" class="rolling-empty">
-        <p>选中因子后点击"加载"</p>
+        <p>Select a factor and click "Load"</p>
       </div>
     </div>
   `,
@@ -206,7 +206,7 @@ export const RollingICTab = {
         await nextTick()
         renderChart()
       } catch (e: any) {
-        alert(e?.response?.data?.detail || '加载失败')
+        alert(e?.response?.data?.detail || 'Failed to load')
       } finally {
         loading.value = false
       }
@@ -219,7 +219,7 @@ export const RollingICTab = {
       chart = echarts.init(el)
       const windows = result.value.windows
       chart.setOption({
-        title: { text: '滚动 IC (60日窗口)', textStyle: { fontSize: 12 } },
+        title: { text: 'Rolling IC (60-day window)', textStyle: { fontSize: 12 } },
         tooltip: { trigger: 'axis' },
         grid: { top: 24, right: 16, bottom: 24, left: 40 },
         xAxis: { type: 'category', data: windows.map((w: any) => w.end_date?.slice(5, 10) || ''), axisLabel: { fontSize: 9, rotate: 45 } },
@@ -247,17 +247,17 @@ export const RegimeAnalysisTab = {
   template: `
     <div class="regime-tab">
       <div class="regime-header">
-        <h3>市场环境分析</h3>
+        <h3>Market Regime Analysis</h3>
         <button class="regime-btn" @click="loadRegime" :disabled="loading || !factorName">
-          {{ loading ? '加载中...' : '加载' }}
+          {{ loading ? 'Loading...' : 'Load' }}
         </button>
       </div>
       <div v-if="result" class="regime-results">
         <div class="regime-grid">
           <div v-for="regime in ['bull', 'bear', 'neutral']" :key="regime" class="regime-card" :class="'regime-' + regime">
-            <h4>{{ regime === 'bull' ? '📈 牛市' : regime === 'bear' ? '📉 熊市' : '➡️ 震荡市' }}</h4>
+            <h4>{{ regime === 'bull' ? '📈 Bull' : regime === 'bear' ? '📉 Bear' : '➡️ Neutral' }}</h4>
             <div class="regime-stats">
-              <span>天数: {{ result[regime]?.n_days || 0 }}</span>
+              <spanDays: {{ result[regime]?.n_days || 0 }}</span>
               <span>IC: {{ result[regime]?.ic_mean?.toFixed(4) || '—' }}</span>
               <span>IR: {{ result[regime]?.ic_ir?.toFixed(2) || '—' }}</span>
               <span>IC+%: {{ result[regime]?.ic_positive_ratio != null ? (result[regime].ic_positive_ratio * 100).toFixed(1) + '%' : '—' }}</span>
@@ -266,7 +266,7 @@ export const RegimeAnalysisTab = {
         </div>
       </div>
       <div v-else-if="!loading" class="regime-empty">
-        <p>选中因子后点击"加载"</p>
+        <p>Select a factor and click "Load"</p>
       </div>
     </div>
   `,
@@ -281,7 +281,7 @@ export const RegimeAnalysisTab = {
         const resp = await advancedAnalysisApi.regimeAnalysis(props.factorName, { stock_pool: props.stockPool }) as any
         result.value = resp
       } catch (e: any) {
-        alert(e?.response?.data?.detail || '加载失败')
+        alert(e?.response?.data?.detail || 'Failed to load')
       } finally {
         loading.value = false
       }
@@ -298,14 +298,14 @@ export const StressTestTab = {
   template: `
     <div class="stress-tab">
       <div class="stress-header">
-        <h3>压力测试</h3>
+        <h3>Stress Test</h3>
         <button class="stress-btn" @click="runStressTest" :disabled="loading || !factorName">
-          {{ loading ? '运行中...' : '运行压力测试' }}
+          {{ loading ? 'Running...' : 'Run Stress Test' }}
         </button>
       </div>
       <div v-if="result" class="stress-results">
         <table class="stress-table">
-          <thead><tr><th>情景</th><th>描述</th><th>天数</th><th>IC</th><th>IR</th><th>IC+%</th></tr></thead>
+          <thead><tr><th>Scenario</th><th>Description</th><th>Days</th><th>IC</th><th>IR</th><th>IC+%</th></tr></thead>
           <tbody>
             <tr v-for="(s, name) in result.scenarios" :key="name">
               <td>{{ name }}</td>
@@ -319,7 +319,7 @@ export const StressTestTab = {
         </table>
       </div>
       <div v-else-if="!loading" class="stress-empty">
-        <p>选中因子后点击"运行压力测试"</p>
+        <p>Select a factor and click "Run Stress Test"</p>
       </div>
     </div>
   `,
@@ -334,7 +334,7 @@ export const StressTestTab = {
         const resp = await advancedAnalysisApi.stressTest({ factor_name: props.factorName, stock_pool: props.stockPool }) as any
         result.value = resp
       } catch (e: any) {
-        alert(e?.response?.data?.detail || '压力测试失败')
+        alert(e?.response?.data?.detail || 'Stress Test failed')
       } finally {
         loading.value = false
       }
@@ -351,9 +351,9 @@ export const MonitoringTab = {
   template: `
     <div class="monitor-tab">
       <div class="monitor-header">
-        <h3>因子监控面板</h3>
+        <h3>Factor Monitoring Panel</h3>
         <button class="monitor-btn" @click="loadMonitoring" :disabled="loading">
-          {{ loading ? '加载中...' : '刷新' }}
+          {{ loading ? 'Loading...' : 'Refresh' }}
         </button>
       </div>
       <div v-if="factors.length" class="monitor-results">
@@ -368,7 +368,7 @@ export const MonitoringTab = {
         </div>
       </div>
       <div v-else-if="!loading" class="monitor-empty">
-        <p>点击"刷新"加载因子健康状态</p>
+        <p>Click "Refresh" to load factor health status</p>
       </div>
     </div>
   `,
@@ -382,7 +382,7 @@ export const MonitoringTab = {
         const resp = await advancedAnalysisApi.listMonitoring(props.stockPool) as any
         factors.value = resp.factors || []
       } catch (e: any) {
-        alert(e?.response?.data?.detail || '加载失败')
+        alert(e?.response?.data?.detail || 'Failed to load')
       } finally {
         loading.value = false
       }
