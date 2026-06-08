@@ -878,16 +878,20 @@ def factor_knowledge_graph(
     from backend.factors.services import _FACTOR_META
 
     # Get factors with IC data
-    where = "WHERE 1=1"
-    params: list = []
     if stock_pool:
-        where = "INNER JOIN factor_ic_metrics m ON r.factor_name = m.factor_name AND m.stock_pool = %s"
-        params.append(stock_pool)
+        where_clause = "INNER JOIN factor_ic_metrics m ON r.factor_name = m.factor_name AND m.stock_pool = %s"
+        params = [stock_pool]
+        select_cols = "r.factor_id, r.factor_name, r.category, r.description, r.source, r.factor_type, m.ic_mean, m.ic_ir"
+        order_by = "ORDER BY ABS(m.ic_mean) DESC"
+    else:
+        where_clause = ""
+        params = []
+        select_cols = "r.factor_id, r.factor_name, r.category, r.description, r.source, r.factor_type"
+        order_by = "ORDER BY r.factor_name"
 
     rows = query(
-        f"SELECT r.factor_id, r.factor_name, r.category, r.description, r.source, "
-        f"r.factor_type, m.ic_mean, m.ic_ir "
-        f"FROM factor_registry r {where} ORDER BY ABS(m.ic_mean) DESC LIMIT %s",
+        f"SELECT {select_cols} "
+        f"FROM factor_registry r {where_clause} {order_by} LIMIT %s",
         tuple(params) + (top_n,),
     )
 
