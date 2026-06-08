@@ -560,11 +560,12 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
           <h3>Actions</h3>
         </div>
         <div class="wb-actions">
-          <button class="wb-action-btn" @click="addToComparison()" :disabled="selectedFactors.size < 2">
+          <button class="wb-action-btn" @click="batchAnalyze()" :disabled="selectedFactors.size < 2 || selectedFactors.size > 10">
             📈 Batch Analyze
           </button>
           <button class="wb-action-btn" @click="addToComparison()" :disabled="selectedFactors.size < 2">
             📊 Add to Comparison
+          </button>
           <button class="wb-action-btn" @click="addToCombination()" :disabled="selectedFactors.size < 2">
             🔗 Add to Combination
           </button>
