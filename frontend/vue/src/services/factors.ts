@@ -139,6 +139,8 @@ export const advancedAnalysisApi = {
   // Factor Monitoring
   checkMonitoring: (factorName: string, params?: { stock_pool?: string; lookback?: number }) =>
     api.post('/factor/monitoring/check', null, { params: { factor_name: factorName, ...params } }),
+  checkAllMonitoring: (stock_pool?: string, lookback?: number) =>
+    api.post('/factor/monitoring/check-all', null, { params: { stock_pool, lookback } }),
 
   listMonitoring: (stock_pool?: string, limit?: number) =>
     api.get('/factor/monitoring', { params: { stock_pool, limit } }),

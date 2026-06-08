@@ -515,6 +515,86 @@ def check_factor_health(
     }
 
 
+def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60) -> dict:
+    """Internal: check health for one factor without response overhead."""
+    from backend.core.db import query, execute
+
+    ic_rows = query(
+        "SELECT date, ic_value FROM factor_ic_timeseries WHERE factor_name = %s AND stock_pool = %s ORDER BY date",
+        (factor_name, stock_pool),
+    )
+    if not ic_rows:
+        return {"factor_name": factor_name, "status": "unknown"}
+
+    ic_values = [float(r["ic_value"]) for r in ic_rows]
+    historical_ic = float(np.mean(ic_values))
+    recent = ic_values[-lookback:] if len(ic_values) > lookback else ic_values
+    recent_ic = float(np.mean(recent))
+
+    ic_drift = recent_ic - historical_ic
+    ic_drift_pct = abs(ic_drift) / (abs(historical_ic) + 1e-8)
+    sign_flip = (historical_ic > 0 and recent_ic < 0) or (historical_ic < 0 and recent_ic > 0)
+
+    if ic_drift_pct > 1.0 or sign_flip:
+        status = "critical"
+    elif ic_drift_pct > 0.5:
+        status = "warning"
+    else:
+        status = "healthy"
+
+    alerts = []
+    if sign_flip:
+        alerts.append(f"Sign flip: {historical_ic:.4f} → {recent_ic:.4f}")
+    if ic_drift_pct > 0.5:
+        alerts.append(f"IC drift {ic_drift_pct:.0%}: {ic_drift:.4f}")
+
+    try:
+        execute(
+            "INSERT INTO factor_monitoring_log (factor_name, stock_pool, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, json.dumps(alerts)),
+        )
+    except Exception:
+        pass
+
+    return {"factor_name": factor_name, "status": status, "ic_drift": round(ic_drift, 4), "alerts": alerts}
+
+
+@router.post("/monitoring/check-all")
+def check_all_factors_health(
+    stock_pool: str = "",
+    lookback: int = 60,
+):
+    """Batch health check for all factors with IC data."""
+    from backend.core.db import query
+
+    ic_rows = query(
+        "SELECT DISTINCT factor_name FROM factor_ic_timeseries WHERE stock_pool = %s",
+        (stock_pool,),
+    )
+    if not ic_rows:
+        return {"checked": 0, "results": []}
+
+    factor_names = [r["factor_name"] for r in ic_rows]
+    results = []
+    checked = 0
+    for fname in factor_names:
+        try:
+            r = _check_one_factor(fname, stock_pool, lookback)
+            results.append(r)
+            checked += 1
+        except Exception as e:
+            results.append({"factor_name": fname, "status": "error", "error": str(e)})
+
+    summary = {"healthy": 0, "warning": 0, "critical": 0, "unknown": 0, "error": 0}
+    for r in results:
+        s = r.get("status", "unknown")
+        if s in summary:
+            summary[s] += 1
+
+    return {"checked": checked, "total": len(factor_names), "summary": summary, "results": results}
+
+
 @router.get("/monitoring")
 def list_monitored_factors(
     stock_pool: str = "",

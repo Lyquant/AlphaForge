@@ -67,6 +67,9 @@ const { items: factors, loading, searchQuery, filtered, load: loadFactors } = us
 )
 
 // ── Monitoring ──
+const healthChecking = ref(false)
+const healthSummary = ref<{ healthy: number; warning: number; critical: number } | null>(null)
+
 async function loadMonitoring() {
   try {
     const resp = await advancedAnalysisApi.listMonitoring() as any
@@ -86,12 +89,28 @@ async function loadMonitoring() {
   } catch { /* monitoring not critical */ }
 }
 
-async function checkFactorHealth(name: string) {
+async function checkAllHealth() {
+  healthChecking.value = true
   try {
-    await advancedAnalysisApi.checkMonitoring(name)
-    await loadMonitoring()
+    const resp = await advancedAnalysisApi.checkAllMonitoring() as any
+    const resultMap = new Map<string, any>()
+    for (const r of resp.results || []) {
+      resultMap.set(r.factor_name, r)
+    }
+    for (const f of factors.value) {
+      const m = resultMap.get(f.factor)
+      if (m) {
+        f.health_status = m.status || 'unknown'
+        f.health_ic_drift = m.ic_drift != null ? Math.abs(m.ic_drift) : null
+        f.health_alerts = m.alerts || []
+        f.health_checked_at = new Date().toISOString()
+      }
+    }
+    healthSummary.value = resp.summary || null
   } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Health check failed')
+    alert(e?.response?.data?.detail || 'Batch health check failed')
+  } finally {
+    healthChecking.value = false
   }
 }
 
@@ -519,8 +538,14 @@ function fmtDuration(seconds: number) {
       <div>
         <h2>Factor Registry</h2>
         <span class="stats">{{ stats.total }} factors · {{ stats.good }} good · {{ stats.weak }} weak · {{ stats.withIc }} with IC · 🟢{{ stats.healthy }} 🟡🔴{{ stats.unhealthy }}</span>
+        <span v-if="healthSummary" class="health-summary">
+          🟢{{ healthSummary.healthy }} 🟡{{ healthSummary.warning }} 🔴{{ healthSummary.critical }}
+        </span>
       </div>
       <div class="header-actions">
+        <button class="btn btn-sm" :class="healthChecking ? 'btn-warning' : 'btn-ghost'" @click="checkAllHealth" :disabled="healthChecking" title="Batch health check for all factors">
+          {{ healthChecking ? '⏳ Checking...' : '🏥 Check Health' }}
+        </button>
         <button class="btn btn-sm" @click="router.push('/research-workbench')" title="Research Workbench">🔬 Workbench</button>
         <button class="btn btn-sm" @click="openNewFactorModal" title="Register New Factor">+ New Factor</button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Factor Screening">Screening</button>
@@ -617,7 +642,6 @@ function fmtDuration(seconds: number) {
             </td>
             <td class="col-actions" @click.stop>
               <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="Analyze">IC</button>
-              <button class="btn btn-xs" @click="checkFactorHealth(f.factor)" title="Check health">Health</button>
               <button class="btn btn-xs btn-danger" @click="deleteFactor(f)" title="Delete">Del</button>
             </td>
           </tr>
@@ -871,6 +895,10 @@ function fmtDuration(seconds: number) {
 .row-weak { background: rgba(220, 38, 38, 0.03); }
 .col-date.stale { color: #dc2626; }
 .health-unknown { color: #64748b; }
+.health-summary { font-size: 11px; color: var(--text2); margin-left: 8px; }
+.btn-warning { background: #f59e0b; color: white; }
+.btn-ghost { background: transparent; border: 1px solid var(--border); color: var(--text2); }
+.btn-ghost:hover { background: var(--hover); }
 
 .btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; }
 .btn:hover { opacity: 0.85; }
