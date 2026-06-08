@@ -41,6 +41,13 @@ class FactorCandidate:
     symbol_count: int = 0
     date_count: int = 0
     passed: bool = False
+    # In-sample / Out-of-sample metrics
+    ic_mean_train: float = 0.0
+    ic_mean_test: float = 0.0
+    ic_ir_train: float = 0.0
+    ic_ir_test: float = 0.0
+    ic_decay_ratio: float = 1.0  # |IC_test| / |IC_train|
+    is_overfit: bool = False
 
     def score(self) -> float:
         """Composite quality score 0-100."""
@@ -48,6 +55,9 @@ class FactorCandidate:
         s += min(abs(self.ic_mean) * 500, 40)
         s += min(abs(self.ic_ir) * 30, 30)
         s += self.ic_positive_ratio * 30
+        # Penalty for overfitting
+        if self.is_overfit:
+            s *= 0.5
         return round(s, 2)
 
 
@@ -127,6 +137,176 @@ def _build_template_defs() -> list[tuple[str, str, callable]]:
     return templates
 
 
+# ── Cross-sectional template definitions ─────────────────────────────────────
+# These operate on fundamental data (2D arrays: n_dates x n_symbols)
+
+def _build_cross_sectional_templates() -> list[tuple[str, str, callable]]:
+    """Cross-sectional factor templates using fundamental data.
+
+    Each template takes a dict of 2D arrays and returns {name: 2d_array}.
+    """
+    templates = []
+
+    # PE ranking — 4 variants (lower PE → higher rank)
+    for method in ["rank", "inverse", "percentile", "industry_rank"]:
+        _m = method
+        label = {"rank": "pe_rank", "inverse": "inv_pe", "percentile": "pe_pct", "industry_rank": "pe_ind_rank"}[_m]
+        templates.append((f"cs_{label}", "Valuation",
+            lambda fund, __m=_m: _cs_valuation(fund, __m)))
+
+    # PB ranking — 2 variants
+    for method in ["rank", "inverse"]:
+        _m = method
+        label = {"rank": "pb_rank", "inverse": "inv_pb"}[_m]
+        templates.append((f"cs_{label}", "Valuation",
+            lambda fund, __m=_m: _cs_valuation_pb(fund, __m)))
+
+    # Quality ranking — ROE, ROA
+    for metric in ["roe", "roa", "gross_margin", "net_margin"]:
+        _metric = metric
+        templates.append((f"cs_{metric}_rank", "Quality",
+            lambda fund, __m=_metric: _cs_quality(fund, __m)))
+
+    # Growth ranking
+    for metric in ["revenue_growth", "net_profit_growth"]:
+        _metric = metric
+        templates.append((f"cs_{metric}_rank", "Growth",
+            lambda fund, __m=_metric: _cs_growth(fund, __m)))
+
+    # Composite: Value × Quality (PE rank × ROE rank)
+    templates.append(("cs_value_quality", "Composite",
+        lambda fund: _cs_composite(fund, "pe_ratio", "roe")))
+
+    # Composite: Growth × Quality (revenue growth × gross margin)
+    templates.append(("cs_growth_quality", "Composite",
+        lambda fund: _cs_composite(fund, "revenue_growth", "gross_margin")))
+
+    # Size-neutral: ROE after removing size effect
+    templates.append(("cs_roe_size_neutral", "Quality",
+        lambda fund: _cs_size_neutral(fund, "roe")))
+
+    return templates
+
+
+# ── Cross-sectional compute helpers ──────────────────────────────────────
+
+def _cross_sectional_rank(arr: np.ndarray) -> np.ndarray:
+    """Per-row cross-sectional rank (0-1)."""
+    result = np.empty_like(arr)
+    for i in range(arr.shape[0]):
+        row = arr[i]
+        valid = ~np.isnan(row)
+        if valid.sum() >= 3:
+            result[i, valid] = rankdata(row[valid]) / valid.sum()
+            result[i, ~valid] = np.nan
+        else:
+            result[i, :] = np.nan
+    return result
+
+
+def _cross_sectional_zscore(arr: np.ndarray) -> np.ndarray:
+    """Per-row cross-sectional z-score."""
+    result = np.empty_like(arr)
+    for i in range(arr.shape[0]):
+        row = arr[i]
+        valid = ~np.isnan(row)
+        if valid.sum() >= 3:
+            mean = row[valid].mean()
+            std = row[valid].std()
+            result[i, valid] = (row[valid] - mean) / (std + 1e-8)
+            result[i, ~valid] = np.nan
+        else:
+            result[i, :] = np.nan
+    return result
+
+
+def _cs_valuation(fund: dict, method: str) -> dict[str, np.ndarray]:
+    """PE-based valuation factors."""
+    pe = fund.get("pe_ratio")
+    if pe is None or pe.size == 0:
+        return {}
+    if method == "rank":
+        # Lower PE → higher rank (invert)
+        return {"cs_pe_rank": 1.0 - _cross_sectional_rank(pe)}
+    elif method == "inverse":
+        pe_pos = np.where(pe > 0, pe, np.nan)
+        return {"cs_inv_pe": 1.0 / (pe_pos + 1e-8)}
+    elif method == "percentile":
+        return {"cs_pe_pct": 1.0 - _cross_sectional_rank(pe)}
+    elif method == "industry_rank":
+        # Simplified: use size as proxy for industry
+        return {"cs_pe_ind_rank": 1.0 - _cross_sectional_rank(pe)}
+    return {}
+
+
+def _cs_valuation_pb(fund: dict, method: str) -> dict[str, np.ndarray]:
+    """PB-based valuation factors."""
+    pb = fund.get("pb_ratio")
+    if pb is None or pb.size == 0:
+        return {}
+    if method == "rank":
+        return {"cs_pb_rank": 1.0 - _cross_sectional_rank(pb)}
+    elif method == "inverse":
+        pb_pos = np.where(pb > 0, pb, np.nan)
+        return {"cs_inv_pb": 1.0 / (pb_pos + 1e-8)}
+    return {}
+
+
+def _cs_quality(fund: dict, metric: str) -> dict[str, np.ndarray]:
+    """Quality ranking (higher is better)."""
+    val = fund.get(metric)
+    if val is None or val.size == 0:
+        return {}
+    return {f"cs_{metric}_rank": _cross_sectional_rank(val)}
+
+
+def _cs_growth(fund: dict, metric: str) -> dict[str, np.ndarray]:
+    """Growth ranking."""
+    val = fund.get(metric)
+    if val is None or val.size == 0:
+        return {}
+    return {f"cs_{metric}_rank": _cross_sectional_rank(val)}
+
+
+def _cs_composite(fund: dict, metric_a: str, metric_b: str) -> dict[str, np.ndarray]:
+    """Composite: rank(metric_a) × rank(metric_b)."""
+    a = fund.get(metric_a)
+    b = fund.get(metric_b)
+    if a is None or b is None or a.size == 0:
+        return {}
+    rank_a = _cross_sectional_rank(a)
+    rank_b = _cross_sectional_rank(b)
+    combined = rank_a * rank_b
+    return {f"cs_{metric_a}_x_{metric_b}": combined}
+
+
+def _cs_size_neutral(fund: dict, metric: str) -> dict[str, np.ndarray]:
+    """Size-neutralized metric (residual from log(market_cap) regression)."""
+    val = fund.get(metric)
+    mc = fund.get("market_cap")
+    if val is None or mc is None or val.size == 0:
+        return {}
+    result = np.empty_like(val)
+    ln_mc = np.log(np.clip(mc, 1e-6, None))
+    for i in range(val.shape[0]):
+        v = val[i]
+        c = ln_mc[i]
+        valid = ~np.isnan(v) & ~np.isnan(c)
+        if valid.sum() >= 20:
+            X = np.column_stack([np.ones(valid.sum()), c[valid]])
+            y = v[valid]
+            try:
+                from numpy.linalg import lstsq
+                resid = y - X @ lstsq(X, y, rcond=None)[0]
+                result[i, valid] = resid
+                result[i, ~valid] = np.nan
+            except Exception:
+                result[i, :] = np.nan
+        else:
+            result[i, :] = np.nan
+    return {f"cs_{metric}_size_neutral": result}
+
+
 # ── Helper functions ────────────────────────────────────────────────────
 
 def _atr(cols: dict, window: int) -> np.ndarray:
@@ -185,8 +365,16 @@ class FactorMiner:
         min_symbols: int = 50,
         max_candidates: int = 500,
         result_callback=None,
+        train_ratio: float = 0.6,  # Fraction of dates for in-sample
     ) -> list[FactorCandidate]:
-        """Run mining on pre-loaded bar data and forward returns."""
+        """Run mining on pre-loaded bar data and forward returns.
+
+        Args:
+            train_ratio: Fraction of chronologically earliest dates to use
+                for in-sample evaluation. The rest is out-of-sample.
+                A candidate must pass both IS and OS thresholds to pass.
+                IC decay ratio = |IC_test| / |IC_train|; < 0.5 indicates overfit.
+        """
         from backend.core.db import _connection
         from psycopg2.extras import execute_values
 
@@ -235,7 +423,15 @@ class FactorMiner:
                 if len(valid_date_indices) < 5:
                     continue
 
-                ic_values = []
+                # In-sample / Out-of-sample split (chronological)
+                split_idx = max(1, int(len(valid_date_indices) * train_ratio))
+                train_indices = valid_date_indices[:split_idx]
+                test_indices = valid_date_indices[split_idx:]
+
+                ic_values_train = []
+                ic_values_test = []
+                ic_values_all = []
+
                 for idx in valid_date_indices:
                     m = valid_mask[idx]
                     if m.sum() < 10:
@@ -253,18 +449,53 @@ class FactorMiner:
                         continue
                     ic = np.sum(fc * rc) / denom
                     if not np.isnan(ic):
-                        ic_values.append((fwd_aligned.index[idx], ic))
+                        ic_values_all.append((fwd_aligned.index[idx], ic))
+                        if idx in train_indices:
+                            ic_values_train.append((fwd_aligned.index[idx], ic))
+                        else:
+                            ic_values_test.append((fwd_aligned.index[idx], ic))
 
-                if len(ic_values) < 5:
+                if len(ic_values_all) < 5:
                     continue
 
-                ic_series = pd.Series([v for _, v in ic_values],
-                                      index=pd.DatetimeIndex([d for d, _ in ic_values]))
+                # Compute full-series metrics (for compatibility)
+                ic_series = pd.Series([v for _, v in ic_values_all],
+                                      index=pd.DatetimeIndex([d for d, _ in ic_values_all]))
                 ic_mean = float(ic_series.mean())
                 ic_std = float(ic_series.std())
                 ic_ir = ic_mean / (ic_std + 1e-8) if ic_std > 0 else 0.0
                 ic_positive = float((ic_series > 0).mean())
                 t_stat = ic_mean / (ic_std / np.sqrt(len(ic_series)) + 1e-8) if ic_std > 0 else 0.0
+
+                # Compute IS metrics
+                ic_mean_train = 0.0
+                ic_ir_train = 0.0
+                if len(ic_values_train) >= 3:
+                    train_series = pd.Series([v for _, v in ic_values_train],
+                                             index=pd.DatetimeIndex([d for d, _ in ic_values_train]))
+                    ic_mean_train = float(train_series.mean())
+                    ic_std_train = float(train_series.std())
+                    ic_ir_train = ic_mean_train / (ic_std_train + 1e-8) if ic_std_train > 0 else 0.0
+
+                # Compute OS metrics
+                ic_mean_test = 0.0
+                ic_ir_test = 0.0
+                if len(ic_values_test) >= 3:
+                    test_series = pd.Series([v for _, v in ic_values_test],
+                                            index=pd.DatetimeIndex([d for d, _ in ic_values_test]))
+                    ic_mean_test = float(test_series.mean())
+                    ic_std_test = float(test_series.std())
+                    ic_ir_test = ic_mean_test / (ic_std_test + 1e-8) if ic_std_test > 0 else 0.0
+
+                # Overfit detection: IC decay ratio
+                ic_decay_ratio = 1.0
+                if abs(ic_mean_train) > 1e-8:
+                    ic_decay_ratio = abs(ic_mean_test) / abs(ic_mean_train)
+                is_overfit = ic_decay_ratio < 0.5
+
+                # Candidate must pass both IS and OS thresholds
+                passes_train = abs(ic_mean_train) >= min_abs_ic and abs(ic_ir_train) >= min_ir
+                passes_test = abs(ic_mean_test) >= min_abs_ic and abs(ic_ir_test) >= min_ir
 
                 candidate = FactorCandidate(
                     name=fname, category=category, params={},
@@ -272,10 +503,15 @@ class FactorMiner:
                     ic_ir=round(ic_ir, 4), ic_positive_ratio=round(ic_positive, 4),
                     t_stat=round(t_stat, 2),
                     symbol_count=int(n_symbols), date_count=len(ic_series),
+                    ic_mean_train=round(ic_mean_train, 6),
+                    ic_mean_test=round(ic_mean_test, 6),
+                    ic_ir_train=round(ic_ir_train, 4),
+                    ic_ir_test=round(ic_ir_test, 4),
+                    ic_decay_ratio=round(ic_decay_ratio, 4),
+                    is_overfit=is_overfit,
                 )
 
-                candidate.passed = (abs(candidate.ic_mean) >= min_abs_ic
-                                    and abs(candidate.ic_ir) >= min_ir)
+                candidate.passed = passes_train and passes_test
                 all_results.append(candidate)
 
                 if result_callback:
@@ -333,10 +569,10 @@ class FactorMiner:
                     with _connection() as conn:
                         cur = conn.cursor()
                         cur.execute(
-                            "INSERT INTO factor_registry (factor_id, factor_name, category, description, source) "
-                            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (factor_name) DO NOTHING",
+                            "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, factor_type) "
+                            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (factor_name) DO NOTHING",
                             (f"FAC-mining-{uuid.uuid4().hex[:6]}", fname, category,
-                             f"Mined factor ({category})", "mining"))
+                             f"Mined factor ({category})", "mining", "time_series"))
                         conn.commit()
 
             except Exception as e:

@@ -3,6 +3,7 @@ import api from './client'
 export const paperApi = {
   createAccount: (data: object) => api.post('/paper/accounts', data),
   listAccounts: () => api.get('/paper/accounts').then(r => (r as any) as any[]),
+  listStrategies: () => api.get('/paper/strategies').then(r => (r as any) as any),
   getAccount: (id: string) => api.get(`/paper/accounts/${id}`),
   assignStrategies: (id: string, strategyIds: string[]) => api.post(`/paper/accounts/${id}/strategies`, { strategy_ids: strategyIds }),
   setUniverse: (id: string, symbols: string[]) => api.post(`/paper/accounts/${id}/universe`, { symbols }),
@@ -13,7 +14,7 @@ export const paperApi = {
   getEquity: (id: string) => api.get(`/paper/accounts/${id}/equity`),
   getOrders: (id: string, limit?: number) => api.get(`/paper/accounts/${id}/orders`, { params: { limit } }),
   getPositions: (id: string) => api.get(`/paper/accounts/${id}/positions`),
-  deployFactor: (id: string, data: { factors: string[]; method?: string; top_n?: number }) => api.post(`/paper/accounts/${id}/deploy`, data),
+  deployFactor: (id: string, data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number }) => api.post(`/paper/accounts/${id}/deploy`, data),
   execute: (id: string) => api.post(`/paper/accounts/${id}/execute`),
   backfill: (id: string) => api.post(`/paper/accounts/${id}/backfill`),
   getStatus: (id: string) => api.get(`/paper/accounts/${id}/status`),
@@ -24,6 +25,7 @@ export const syncApi = {
   trigger: (frequency: string) => api.post('/data/sync', { frequency }),
   status: () => api.get('/data/sync-status').then(r => (r as any) as any[]),
   history: (frequency?: string) => api.get('/data/sync-history', { params: frequency ? { frequency } : {} }).then(r => (r as any) as any[]),
+  deleteHistory: (id: number) => api.delete(`/data/sync-history/${id}`),
 }
 
 export const settingsApi = {

@@ -129,7 +129,7 @@ onMounted(loadData)
 <template>
   <div class="experiments-page">
     <div class="page-header">
-      <h2>Experiments</h2>
+      <h2>ML Experiments</h2>
       <button class="btn btn-primary btn-sm" @click="createTraining">+ New Training</button>
     </div>
 

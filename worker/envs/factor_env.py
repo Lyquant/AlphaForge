@@ -20,7 +20,6 @@ class FactorEnv:
     Params expected in `params`:
         action: "compute" | "mining"
         stock_pool: stock pool name (empty = all stocks)
-        factor_pool: factor pool name (empty = all factors)
         min_abs_ic: minimum |IC mean| threshold (mining only)
         min_ir: minimum |IC IR| threshold (mining only)
         min_symbols: minimum symbol count
@@ -35,7 +34,6 @@ class FactorEnv:
         """Execute factor mining or compute task."""
         action = params.get("action", "mining")
         stock_pool = params.get("stock_pool", "")
-        factor_pool = params.get("factor_pool", "")
         job_id = params.get("job_id", f"wj-{self.run_id}")
         logger.info("FactorEnv.run(action=%s, pool=%s, task=%s)", action, stock_pool, self.run_id)
 
@@ -64,14 +62,14 @@ class FactorEnv:
 
             if symbols:
                 bar_rows = query(
-                    f"SELECT symbol, date, open, high, low, close, volume FROM daily_bars "
-                    f"WHERE symbol IN ({','.join(['%s'] * len(symbols))}) ORDER BY symbol, date",
-                    tuple(symbols),
+                    "SELECT symbol, date, open, high, low, close, volume FROM daily_bars "
+                    "WHERE symbol = ANY(%s) ORDER BY symbol, date",
+                    (symbols,),
                 )
             else:
-                bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date LIMIT 2000000")
+                bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
         else:
-            bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date LIMIT 2000000")
+            bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
 
         if not bar_rows:
             return {"error": "No bar data available"}, []
@@ -87,7 +85,7 @@ class FactorEnv:
         if action == "mining":
             return self._run_mining(bar_df, fwd, params, progress_callback)
         elif action == "compute":
-            return self._run_compute(bar_df, fwd, params, progress_callback, job_id, stock_pool, factor_pool)
+            return self._run_compute(bar_df, fwd, params, progress_callback, job_id, stock_pool)
         else:
             return {"error": f"Unknown action: {action}"}, []
 
@@ -99,6 +97,7 @@ class FactorEnv:
         min_abs_ic = params.get("min_abs_ic", 0.015)
         min_ir = params.get("min_ir", 0.1)
         min_symbols = params.get("min_symbols", 50)
+        train_ratio = params.get("train_ratio", 0.6)
 
         if progress_callback:
             progress_callback(10)
@@ -110,24 +109,34 @@ class FactorEnv:
             min_abs_ic=min_abs_ic,
             min_ir=min_ir,
             min_symbols=min_symbols,
+            train_ratio=train_ratio,
         )
 
         if progress_callback:
             progress_callback(90)
 
         passed = [r for r in results if r.passed]
+        overfit = [r for r in results if getattr(r, "is_overfit", False)]
         return {
             "total_candidates": len(results),
             "passed": len(passed),
+            "overfit_detected": len(overfit),
             "top_factors": [
-                {"name": r.name, "ic_mean": r.ic_mean, "ic_ir": r.ic_ir, "score": r.score()}
+                {
+                    "name": r.name, "ic_mean": r.ic_mean, "ic_ir": r.ic_ir,
+                    "ic_mean_train": getattr(r, "ic_mean_train", r.ic_mean),
+                    "ic_mean_test": getattr(r, "ic_mean_test", r.ic_mean),
+                    "ic_decay_ratio": getattr(r, "ic_decay_ratio", 1.0),
+                    "is_overfit": getattr(r, "is_overfit", False),
+                    "score": r.score(),
+                }
                 for r in sorted(results, key=lambda x: x.score(), reverse=True)[:20]
             ],
         }, []
 
     def _run_compute(self, bar_df, fwd, params: dict,
                      progress_callback: Optional[Callable],
-                     job_id: str, stock_pool: str, factor_pool: str) -> tuple[dict, list[str]]:
+                     job_id: str, stock_pool: str) -> tuple[dict, list[str]]:
         """Run full factor computation with IC evaluation and analysis precompute."""
         from backend.core.db import execute as _exec, query
         from backend.factors.pipeline import FactorPipeline
@@ -160,9 +169,9 @@ class FactorEnv:
         try:
             # Create job row
             _exec(
-                "INSERT INTO compute_jobs (id, library_id, library_name, stock_pool, factor_pool, status, started_at) "
-                "VALUES (%s, %s, %s, %s, %s, 'running', NOW())",
-                (job_id, "", pool_name, pool_name, factor_pool),
+                "INSERT INTO compute_jobs (id, library_id, library_name, stock_pool, status, started_at) "
+                "VALUES (%s, %s, %s, %s, 'running', NOW())",
+                (job_id, "", pool_name, pool_name),
             )
 
             # ── Phase 0: Data Inspection (0-10%) ──

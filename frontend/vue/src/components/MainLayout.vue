@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { getTopMenu } from '../router'
@@ -42,27 +42,38 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     ] },
   ],
   '/factor': [
-    { title: 'Discovery', items: [
-      { key: 'FactorRegistry', label: 'Factors', path: '/factor-registry', icon: 'factors' },
+    { title: 'Manage', items: [
+      { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
+      { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'strategies' },
     ] },
-    { title: 'Tools', items: [
-      { key: 'FactorMining', label: 'Mining', path: '/factor-mining', icon: 'mining' },
-      { key: 'FactorBacktest', label: 'Backtest', path: '/factor-backtest', icon: 'backtest' },
-      { key: 'FactorPortfolio', label: 'Portfolio', path: '/factor-portfolio', icon: 'compare' },
-      { key: 'ComputeMonitor', label: 'Compute', path: '/factor-compute', icon: 'pipeline' },
-      { key: 'FactorPools', label: 'Pools', path: '/factor-pools', icon: 'compare' },
+    { title: 'Discover', items: [
+      { key: 'FactorMining', label: 'Factor Mining', path: '/factor-mining', icon: 'mining' },
+      { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
+    ] },
+    { title: 'Research', items: [
+      { key: 'FactorCorrelation', label: 'Factor Correlation', path: '/factor-correlation', icon: 'compare' },
+      { key: 'FactorComparison', label: 'Factor Comparison', path: '/factor-comparison', icon: 'compare' },
+      { key: 'FactorGroupBacktest', label: 'Factor Group Analysis', path: '/factor-group-backtest', icon: 'backtest' },
+    ] },
+    { title: 'Strategy', items: [
+      { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
+      { key: 'FactorStrategies', label: 'Factor Strategies', path: '/factor-strategies', icon: 'strategies' },
+    ] },
+    { title: 'Risk', items: [
+      { key: 'FactorRiskAnalysis', label: 'Factor Risk', path: '/factor-risk', icon: 'shield' },
     ] },
   ],
   '/ml': [
     { title: 'Strategy', items: [
-      { key: 'Strategies', label: 'Strategies', path: '/strategies', icon: 'strategies' },
-      { key: 'Models', label: 'Models', path: '/models', icon: 'models' },
-      { key: 'MLStrategy', label: 'ML Strategy', path: '/ml-strategy', icon: 'factory' },
+      { key: 'MLStrategies', label: 'ML Strategies', path: '/strategies', icon: 'strategies' },
+      { key: 'MLModels', label: 'ML Models', path: '/models', icon: 'models' },
+      { key: 'MLStrategyBuilder', label: 'ML Strategy Builder', path: '/ml-strategy', icon: 'factory' },
+      { key: 'StrategyFactory', label: '🏭 Strategy Factory', path: '/factor-factory', icon: 'factory' },
     ] },
     { title: 'Training', items: [
-      { key: 'Experiments', label: 'Experiments', path: '/experiments', icon: 'experiments' },
-      { key: 'ExperimentComparison', label: 'Compare', path: '/experiment-compare', icon: 'compare' },
-      { key: 'TrainingEnvs', label: 'Training Envs', path: '/training-envs', icon: 'env' },
+      { key: 'MLExperiments', label: 'ML Experiments', path: '/experiments', icon: 'experiments' },
+      { key: 'MLExperimentComparison', label: 'ML Compare', path: '/experiment-compare', icon: 'compare' },
+      { key: 'MLTrainingEnvs', label: 'ML Training Envs', path: '/training-envs', icon: 'env' },
     ] },
   ],
   '/tasks': [
@@ -77,12 +88,14 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'StrategyDeploy', label: 'Strategy Deploy', path: '/strategy-deploy', icon: 'pipeline' },
     ] },
     { title: 'paper', items: [
-      { key: 'PaperTrading', label: 'Paper Trading', path: '/paper-trading', icon: 'models' },
+      { key: 'PaperTradingManage', label: '📊 Strategy Manager', path: '/paper-trading-manage', icon: 'compare' },
+      { key: 'PaperTrading', label: 'Paper Accounts', path: '/paper-trading', icon: 'models' },
     ] },
   ],
   '/data': [
     { title: 'data', items: [
       { key: 'DataOverview', label: 'Data Overview', path: '/data-overview', icon: 'download' },
+      { key: 'FundamentalData', label: 'Fundamental Data', path: '/fundamental-data', icon: 'quality' },
       { key: 'FinancialOverview', label: 'Financial Data', path: '/financial', icon: 'data' },
       { key: 'DataSettings', label: 'Settings', path: '/data-settings', icon: 'config' },
       { key: 'DataHistory', label: 'Sync History', path: '/data-history', icon: 'history' },
@@ -101,24 +114,46 @@ const sidebarItems = computed(() => {
 })
 
 const activeKey = computed(() => {
-  if (route.path.startsWith('/strategy/')) return 'Strategies'
-  if (route.path.startsWith('/training/')) return 'Experiments'
-  if (route.path.startsWith('/model/')) return 'Models'
+  if (route.path.startsWith('/strategy/')) return 'MLStrategies'
+  if (route.path.startsWith('/training/')) return 'MLTrainingEnvs'
+  if (route.path.startsWith('/model/')) return 'MLModels'
   if (route.path.startsWith('/live-trading/')) return 'LiveTrading'
+  if (route.path.startsWith('/paper-trading/')) return 'PaperAccountDetail'
+  if (route.path === '/paper-trading-manage') return 'PaperTradingManage'
+  if (route.path === '/paper-trading') return 'PaperTrading'
   if (route.path.startsWith('/paper-trading/')) return 'PaperTrading'
   if (route.path.startsWith('/task/')) return 'TaskDetail'
   if (route.path === '/workers') return 'Workers'
   if (route.path === '/tasks') return 'TasksQueue'
   if (route.path.startsWith('/monitor') || route.path.startsWith('/schedule') || route.path.startsWith('/pipeline')) return 'TasksQueue'
+  // ML pages
+  if (route.path === '/ml-strategy') return 'MLStrategyBuilder'
+  if (route.path === '/experiment-compare') return 'MLExperimentComparison'
+  if (route.path === '/experiments') return 'MLExperiments'
+  if (route.path === '/models') return 'MLModels'
+  if (route.path === '/strategies') return 'MLStrategies'
+  if (route.path === '/training-envs') return 'MLTrainingEnvs'
   // Factor pages — order matters: specific paths before catch-all
-  if (route.path === '/factor-portfolio') return 'FactorPortfolio'
-  if (route.path === '/factor-compute') return 'ComputeMonitor'
-  if (route.path === '/factor-backtest' || route.path.startsWith('/factor-backtest/')) return 'FactorBacktest'
-  if (route.path === '/factor-mining') return 'FactorMining'
+  if (route.path === '/factor-editor') return 'FactorEditor'
+  if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
+  if (route.path === '/factor-strategies' || route.path.startsWith('/factor-strategy/')) return 'FactorStrategies'
+  if (route.path === '/factor-combination') return 'FactorCombination'
+  if (route.path === '/factor-group-backtest') return 'FactorGroupBacktest'
   if (route.path === '/factor-pools') return 'FactorPools'
+  if (route.path === '/factor-correlation') return 'FactorCorrelation'
+  if (route.path === '/factor-comparison') return 'FactorComparison'
+  if (route.path === '/factor-screening') return 'FactorScreening'
+  if (route.path === '/factor-mining' || route.path.startsWith('/factor-mining/')) {
+    if (route.path.startsWith('/factor-mining/')) return 'FactorMiningDetail'
+    return 'FactorMining'
+  }
   if (route.path === '/factor-registry') return 'FactorRegistry'
-  if (route.path.startsWith('/factor/')) return 'FactorRegistry'  // detail page
+  if (route.path.startsWith('/factor/')) {
+    if (route.path.includes('/backtest')) return 'FactorBacktestDetail'
+    return 'FactorRegistry'  // detail page
+  }
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
+  if (route.path === '/fundamental-data') return 'FundamentalData'
   if (route.path === '/data-overview') return 'DataOverview'
   if (route.path === '/data-settings') return 'DataSettings'
   if (route.path === '/data-history') return 'DataHistory'
@@ -139,9 +174,7 @@ const breadcrumb = computed(() => {
 })
 
 function navigate(path: string) {
-  if (route.path !== path) {
-    router.push(path)
-  }
+  router.push(path)
 }
 </script>
 
@@ -160,7 +193,7 @@ function navigate(path: string) {
       <nav class="sidebar-nav">
         <template v-for="(section, si) in sidebarSections" :key="'section-' + si">
           <div v-if="section.title" class="nav-section-title">{{ section.title }}</div>
-          <a
+          <div
             v-for="item in section.items"
             :key="item.key"
             class="nav-item"
@@ -249,6 +282,15 @@ function navigate(path: string) {
               <circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.2"/>
               <path d="M7 4v3.5l2 1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
+            <svg v-else-if="item.icon === 'kanban'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <rect x="1" y="1" width="3.5" height="12" rx="1" stroke="currentColor" stroke-width="1.2"/>
+              <rect x="5.25" y="3" width="3.5" height="10" rx="1" stroke="currentColor" stroke-width="1.2"/>
+              <rect x="9.5" y="5" width="3.5" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/>
+            </svg>
+            <svg v-else-if="item.icon === 'shield'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M7 1l6 2v4c0 3-2.5 5.5-6 6.5C3.5 12.5 1 10 1 7V3l6-2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+              <path d="M5 7l1.5 1.5L9 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
             <svg v-else-if="item.icon === 'quality'" width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M7 1l1.5 3 3.5.5-2.5 2.5.5 3.5L7 9l-3 1.5.5-3.5L2 4.5 5.5 4 7 1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
             </svg>
@@ -263,7 +305,7 @@ function navigate(path: string) {
             </svg>
           </span>
           <span class="nav-label">{{ item.label }}</span>
-          </a>
+          </div>
         </template>
       </nav>
 

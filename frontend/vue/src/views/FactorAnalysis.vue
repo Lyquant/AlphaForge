@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { factorsApi } from '@/services/factors'
+import { factorsApi, notesApi } from '@/services/factors'
 import * as echarts from 'echarts'
+import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -14,22 +15,187 @@ const loading = ref(false)
 const error = ref('')
 const showFormula = ref(false)
 
+// ── Time Range ──
+const startDate = ref('')
+const endDate = ref('')
+const forwardPeriod = ref('1')
+
+// ── Factor Switcher ──
+const factorList = ref<any[]>([])
+const switcherOpen = ref(false)
+const switcherSearch = ref('')
+const filteredSwitcher = ref<any[]>([])
+
+async function loadFactorList() {
+  try {
+    const resp = await factorsApi.listFactorsWithIC() as any
+    factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
+  } catch { /* ignore */ }
+}
+
+function openSwitcher() {
+  switcherOpen.value = true
+  switcherSearch.value = ''
+  updateFilteredSwitcher()
+  setTimeout(() => {
+    const input = document.getElementById('switcher-search') as HTMLInputElement
+    input?.focus()
+  }, 100)
+}
+
+function updateFilteredSwitcher() {
+  if (!switcherSearch.value) {
+    filteredSwitcher.value = factorList.value.slice(0, 50)
+  } else {
+    const q = switcherSearch.value.toLowerCase()
+    filteredSwitcher.value = factorList.value
+      .filter(f => f.factor_name.toLowerCase().includes(q) || f.category.toLowerCase().includes(q))
+      .slice(0, 50)
+  }
+}
+
+function selectFactor(name: string) {
+  switcherOpen.value = false
+  router.push(`/factor/${encodeURIComponent(name)}`)
+}
+
+// Keyboard shortcut: "/" to open switcher
+function handleKeydown(e: KeyboardEvent) {
+  if (e.key === '/' && !switcherOpen.value && !showFormula.value) {
+    e.preventDefault()
+    openSwitcher()
+  }
+  if (e.key === 'Escape' && switcherOpen.value) {
+    switcherOpen.value = false
+  }
+}
+
 function createPortfolio() {
-  router.push({ path: '/factor-portfolio', query: { factors: factorName.value } })
+  router.push({ path: '/factor-combination', query: { factors: factorName.value } })
+}
+
+async function generatePoolFromFactor() {
+  if (!factorName.value || !result.value) return
+  try {
+    // Get top N stocks by factor value and create a pool
+    const api = (await import('@/services/client')).default
+    const resp = await api.get('/factor/analysis', { params: { factor_name: factorName.value } }) as any
+    if (!resp || !result.value?.group_summary) { alert('No group data available'); return }
+    // Simple approach: create pool name and navigate to Stock Pools with suggestion
+    alert(`To create a pool from ${factorName.value}:\n1. Go to Data → Stock Pools\n2. Click "+ New Pool"\n3. Filter by ${factorName.value} conditions`)
+    router.push('/data-pools')
+  } catch { /* ignored */ }
 }
 
 function runBacktest() {
-  router.push(`/factor-backtest/${encodeURIComponent(factorName.value)}`)
+  router.push(`/factor/${encodeURIComponent(factorName.value)}/backtest`)
 }
+
+// ── Research Notes ──
+const showNotes = ref(false)
+const notes = ref<any[]>([])
+const newNoteText = ref('')
+const newNoteTags = ref('')
+const noteSubmitting = ref(false)
+
+async function loadNotes() {
+  try {
+    const resp = await notesApi.list({ search: factorName.value }) as any
+    notes.value = (resp.notes || []).filter((n: any) =>
+      n.factors?.includes(factorName.value)
+    )
+  } catch { notes.value = [] }
+}
+
+async function saveNote() {
+  if (!newNoteText.value.trim()) return
+  noteSubmitting.value = true
+  try {
+    const stats = result.value?.ic_stats || {}
+    const rs = result.value?.stats || {}
+    await notesApi.create({
+      factors: [factorName.value],
+      notes: newNoteText.value.trim(),
+      tags: newNoteTags.value.split(',').map(t => t.trim()).filter(Boolean),
+      title: `Note on ${factorName.value}`,
+      ic_mean: stats.ic_mean,
+      ic_ir: stats.ic_ir,
+      sharpe: rs.ls_sharpe,
+      annual_return: rs.ls_annualized,
+      max_drawdown: rs.max_drawdown,
+    })
+    newNoteText.value = ''
+    newNoteTags.value = ''
+    await loadNotes()
+  } catch (e: any) {
+    alert('Failed to save note: ' + (e?.response?.data?.detail || 'Unknown'))
+  } finally { noteSubmitting.value = false }
+}
+
+async function deleteNote(noteId: string) {
+  try {
+    await notesApi.delete(noteId)
+    await loadNotes()
+  } catch { /* ignored */ }
+}
+
+// Load notes when result loads
+const origRenderAllCharts = function() { /* placeholder */ }
 
 let icChart: echarts.ECharts | null = null
 let navChart: echarts.ECharts | null = null
 let lsChart: echarts.ECharts | null = null
+let decayChart: echarts.ECharts | null = null
+let decayTrendChart: echarts.ECharts | null = null
+
+// ── Decay Trend ──
+const decayWindows = ref<any[]>([])
+const decayTrend = ref('')
+const decayLoading = ref(false)
+
+async function loadDecayTrend() {
+  if (!factorName.value) return
+  decayLoading.value = true
+  try {
+    const resp = await factorsApi.decayHistory(factorName.value) as any
+    decayWindows.value = resp.windows || []
+    decayTrend.value = resp.trend || ''
+    await nextTick()
+    setTimeout(renderDecayTrendChart, 50)
+  } catch { /* ignore */ }
+  finally { decayLoading.value = false }
+}
+
+function renderDecayTrendChart() {
+  const el = document.getElementById('decay-trend-chart')
+  if (!el || !decayWindows.value.length) return
+  decayTrendChart?.dispose()
+  decayTrendChart = echarts.init(el)
+
+  const windows = decayWindows.value
+  const dates = windows.map(w => w.end_date.slice(5, 10))
+  const icMeans = windows.map(w => +(w.ic_mean * 100).toFixed(2))
+  const colors = icMeans.map(v => v > 0 ? '#059669' : '#dc2626')
+
+  decayTrendChart.setOption({
+    grid: { top: 8, right: 16, bottom: 28, left: 48 },
+    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
+    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9, formatter: (v: number) => v.toFixed(1) + '%' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `${arr[0]?.name}<br/>IC: ${arr[0]?.value?.toFixed(2)}%` },
+    series: [{
+      type: 'line', data: icMeans, smooth: true, showSymbol: true, symbolSize: 5,
+      lineStyle: { width: 2, color: '#3b82f6' },
+      areaStyle: { color: 'rgba(59,130,246,0.1)' },
+      itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' },
+    }],
+  })
+}
 
 interface AnalysisResult {
   id?: string; analysis_id?: string; library_id?: string; library_name?: string
-  stock_pool?: string; factor_pool?: string; factor_name?: string
+  stock_pool?: string; factor_name?: string
   category: string; description: string; formula: string
+  factor_type?: string  // 'time_series' | 'cross_sectional' | 'hybrid'
   symbol_count: number; date_count: number
   ic_stats: {
     ic_mean: number; ic_ir: number; ic_std: number; ic_positive_ratio: number
@@ -52,6 +218,25 @@ interface AnalysisResult {
 
 const result = ref<AnalysisResult | null>(null)
 
+// ── Top Factors Comparison ──
+const topFactors = ref<any[]>([])
+
+async function loadTopFactors() {
+  try {
+    const resp = await factorsApi.listFactorsWithIC() as any
+    let factors = (resp.factors || []).filter((f: any) => f.ic_mean != null)
+    // Filter by same category if available
+    if (result.value?.category) {
+      const cat = result.value.category.toLowerCase()
+      const sameCat = factors.filter((f: any) => f.category?.toLowerCase() === cat)
+      if (sameCat.length >= 3) factors = sameCat
+    }
+    // Sort by |IC| descending
+    factors.sort((a: any, b: any) => Math.abs(b.ic_mean || 0) - Math.abs(a.ic_mean || 0))
+    topFactors.value = factors.slice(0, 10)
+  } catch { topFactors.value = [] }
+}
+
 function getParams() {
   const fn = (route.params.factor as string) || ''
   const lid = (route.query.lib as string) || ''
@@ -69,15 +254,16 @@ async function runAnalysis() {
 
   try {
     if (lid) {
-      const resp = await factorsApi.analysis(fn, '', lid)
+      const resp = await factorsApi.analysis(fn, '', lid, startDate.value || undefined, endDate.value || undefined, parseInt(forwardPeriod.value))
       result.value = resp as any
       if ((resp as any)?.library_name) libName.value = (resp as any).library_name
     } else {
-      const resp = await factorsApi.analysis(fn)
+      const resp = await factorsApi.analysis(fn, undefined, undefined, startDate.value || undefined, endDate.value || undefined, parseInt(forwardPeriod.value))
       result.value = resp as any
     }
     await nextTick()
     setTimeout(renderAllCharts, 50)
+    loadTopFactors()
   } catch (e: any) {
     error.value = e.response?.data?.detail || 'Analysis failed'
   } finally {
@@ -87,8 +273,8 @@ async function runAnalysis() {
 
 watch(() => [route.params.factor, route.query.lib], () => { runAnalysis() })
 
-onMounted(() => { runAnalysis(); window.addEventListener('resize', handleResize) })
-onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handleResize) })
+onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize) })
+onUnmounted(() => { disposeCharts(); decayTrendChart?.dispose(); decayTrendChart = null; window.removeEventListener('keydown', handleKeydown); window.removeEventListener('resize', handleResize) })
 
 function goBack() {
   router.push('/factor-registry')
@@ -101,9 +287,59 @@ function scoreClass(v: number) { if (v >= 70) return 'score-good'; if (v >= 40) 
 function monoClass(v: number) { if (v >= 0.6) return 'positive'; if (v <= 0.3) return 'negative'; return '' }
 function corrColor(c: number) { if (c > 0) return `rgba(5, 150, 105, ${Math.min(Math.abs(c), 1)})`; return `rgba(220, 38, 38, ${Math.min(Math.abs(c), 1)})` }
 
+// ── Export Report ──
+function exportReport() {
+  if (!result.value) return
+  const r = result.value
+  const s = r.ic_stats
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Factor Analysis: ${r.factor_name || factorName.value}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:0 auto;padding:20px;background:#111;color:#e0e0e0}
+h1{font-size:20px;margin-bottom:4px}h2{font-size:14px;color:#888;border-bottom:1px solid #333;padding-bottom:4px;margin-top:24px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:4px 8px;border-bottom:1px solid #333;text-align:left}
+th{color:#888;font-size:10px;text-transform:uppercase}.pos{color:#059669}.neg{color:#dc2626}
+.meta{color:#666;font-size:11px;margin-bottom:16px}.formula{background:#1a1a1a;padding:12px;border-radius:6px;font-family:monospace;font-size:12px;white-space:pre-wrap;line-height:1.6}
+</style></head><body>
+<h1>${r.factor_name || factorName.value}</h1>
+<p class="meta">${r.category || ''} ${r.description ? '— ' + r.description : ''} ${r.computed_at ? '· Generated ' + r.computed_at : ''}</p>
+<h2>IC Statistics</h2>
+<table><tbody>
+<tr><td>IC Mean</td><td class="${s.ic_mean > 0.03 ? 'pos' : s.ic_mean < -0.03 ? 'neg' : ''}">${(s.ic_mean * 100).toFixed(2)}%</td></tr>
+<tr><td>IC Std</td><td>${(s.ic_std * 100).toFixed(2)}%</td></tr>
+<tr><td>|IC| Mean</td><td>${(s.ic_abs_mean * 100).toFixed(2)}%</td></tr>
+<tr><td>IC Range</td><td>${(s.ic_min * 100).toFixed(2)}% ~ ${(s.ic_max * 100).toFixed(2)}%</td></tr>
+<tr><td>IC IR</td><td>${s.ic_ir.toFixed(2)}</td></tr>
+<tr><td>t-stat</td><td>${s.t_stat.toFixed(2)}</td></tr>
+<tr><td>Hit Rate</td><td>${(s.ic_positive_ratio * 100).toFixed(1)}%</td></tr>
+<tr><td>Monotonicity</td><td>${(s.monotonicity * 100).toFixed(1)}%</td></tr>
+<tr><td>Score</td><td>${s.quality_score.toFixed(1)} / 100</td></tr>
+</tbody></table>
+${r.formula ? `<h2>Formula</h2><div class="formula">${r.formula}</div>` : ''}
+<h2>Economic Value</h2>
+<table><tbody>
+<tr><td>LS Mean Return</td><td>${(r.stats?.mean_ls_return * 100)?.toFixed(2) ?? '—'}%</td></tr>
+<tr><td>LS Annualized</td><td>${(r.stats?.ls_annualized * 100)?.toFixed(2) ?? '—'}%</td></tr>
+<tr><td>LS Sharpe</td><td>${r.stats?.ls_sharpe?.toFixed(2) ?? '—'}</td></tr>
+<tr><td>Max Drawdown</td><td class="neg">${(r.stats?.max_drawdown * 100)?.toFixed(2) ?? '—'}%</td></tr>
+</tbody></table>
+${r.group_summary?.length ? `<h2>Group Performance</h2><table><thead><tr><th>Group</th><th>Mean Ret</th><th>Ann.</th><th>Sharpe</th></tr></thead><tbody>` +
+  r.group_summary.map(g => `<tr><td>${g.group}</td><td>${(g.mean_return * 100).toFixed(2)}%</td><td>${(g.annualized * 100).toFixed(2)}%</td><td>${g.sharpe.toFixed(2)}</td></tr>`).join('') +
+  `</tbody></table>` : ''}
+<h2>IC Decay</h2>
+<table><thead><tr><th>Lag</th><th>IC</th></tr></thead><tbody>` +
+  (r.decay || []).map(d => `<tr><td>${d.lag}D</td><td class="${d.ic > 0.03 ? 'pos' : d.ic < -0.03 ? 'neg' : ''}">${(d.ic * 100).toFixed(2)}%</td></tr>`).join('') +
+  `</tbody></table>
+<p class="meta" style="margin-top:32px;">Exported ${new Date().toISOString().slice(0, 19)}</p>
+</body></html>`
+  const blob = new Blob([html], { type: 'text/html' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url; a.download = `factor-analysis-${r.factor_name || factorName.value}-${new Date().toISOString().slice(0, 10)}.html`
+  a.click(); URL.revokeObjectURL(url)
+}
+
 // ── Charts ──
 
-function renderAllCharts() { renderIcChart(); renderNavChart(); renderLsChart() }
+function renderAllCharts() { renderIcChart(); renderNavChart(); renderLsChart(); renderDecayChart() }
 
 function renderIcChart() {
   const el = document.getElementById('ic-chart')
@@ -179,26 +415,88 @@ function disposeCharts() {
   icChart?.dispose(); icChart = null
   navChart?.dispose(); navChart = null
   lsChart?.dispose(); lsChart = null
+  decayChart?.dispose(); decayChart = null
+}
+
+function renderDecayChart() {
+  const el = document.getElementById('decay-chart')
+  if (!el || !result.value) return
+  if (decayChart) decayChart.dispose()
+  decayChart = echarts.init(el)
+  const decay = result.value.decay
+  if (!decay || !decay.length) return
+  decayChart.setOption({
+    title: { text: '', left: 'center', textStyle: { fontSize: 10, color: '#6b7280' } },
+    grid: { top: 10, right: 16, bottom: 28, left: 48 },
+    xAxis: { type: 'category', data: decay.map(d => d.lag + 'D'), axisLabel: { fontSize: 9 } },
+    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9, formatter: (v: number) => v.toFixed(2) + '%' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `${arr[0]?.name}<br/>IC: ${(arr[0]?.value ?? 0).toFixed(2)}%` },
+    series: [{
+      type: 'line',
+      data: decay.map(d => +((d.ic * 100).toFixed(2))),
+      smooth: true,
+      lineStyle: { width: 2, color: '#f59e0b' },
+      areaStyle: { color: 'rgba(245,158,11,0.15)' },
+      showSymbol: true,
+      symbolSize: 6,
+    }],
+  })
 }
 
 function handleResize() {
   icChart?.resize()
   navChart?.resize()
   lsChart?.resize()
+  decayChart?.resize()
 }
 </script>
 
 <template>
   <div>
+    <ResearchWorkflowNav />
     <div class="page-header">
       <div>
         <button class="back-btn" @click="goBack">← Back</button>
-        <h2 class="inline">{{ factorName }}</h2>
+        <h2 class="inline" @click="openSwitcher" style="cursor: pointer" :title="'Click to switch factor (or press /)'">{{ factorName }}</h2>
+        <span v-if="result?.factor_type" class="type-badge" :class="'type-' + result.factor_type">{{ result.factor_type === 'cross_sectional' ? 'CS' : result.factor_type === 'hybrid' ? 'HYB' : 'TS' }}</span>
         <span v-if="libName" class="lib-tag">{{ libName }}</span>
+        <button v-if="result?.factor_type === 'cross_sectional'" class="btn btn-sm btn-pool-gen" @click="generatePoolFromFactor" title="Generate stock pool from this factor">📦 Generate Pool</button>
       </div>
       <div class="header-actions">
+        <div class="date-range">
+          <select v-model="forwardPeriod" class="period-select" title="Forward Return Period">
+            <option value="1">1-day fwd</option>
+            <option value="5">5-day fwd</option>
+            <option value="10">10-day fwd</option>
+            <option value="20">20-day fwd</option>
+          </select>
+          <input v-model="startDate" type="date" class="date-input" title="Start Date" />
+          <span class="date-sep">→</span>
+          <input v-model="endDate" type="date" class="date-input" title="End Date" />
+          <button class="btn btn-xs" @click="runAnalysis" title="Apply date range">Apply</button>
+        </div>
+        <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Screening">Screening</button>
+        <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
         <button class="btn btn-sm" @click="runBacktest">Backtest</button>
+        <button class="btn btn-sm" @click="router.push({ path: '/factor-risk', query: { factor: factorName } })" title="Risk & Validation">🛡️ Risk</button>
         <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Portfolio</button>
+        <button class="btn btn-sm" @click="exportReport" :disabled="!result" title="Export analysis report">📄 Export</button>
+      </div>
+    </div>
+
+    <!-- Factor Switcher Modal -->
+    <div v-if="switcherOpen" class="switcher-overlay" @click.self="switcherOpen = false">
+      <div class="switcher-modal">
+        <input id="switcher-search" v-model="switcherSearch" @input="updateFilteredSwitcher" class="switcher-input" placeholder="Search factors..." />
+        <div class="switcher-list">
+          <div v-for="f in filteredSwitcher" :key="f.factor_name"
+               class="switcher-item" :class="{ active: f.factor_name === factorName }"
+               @click="selectFactor(f.factor_name)">
+            <span class="switcher-name">{{ f.factor_name }}</span>
+            <span class="switcher-ic" :class="f.ic_mean > 0.03 ? 'positive' : f.ic_mean < -0.03 ? 'negative' : ''">{{ (f.ic_mean * 100).toFixed(2) }}%</span>
+          </div>
+          <div v-if="!filteredSwitcher.length" class="switcher-empty">No factors found.</div>
+        </div>
       </div>
     </div>
 
@@ -212,9 +510,9 @@ function handleResize() {
       <div class="summary-bar">
         <div class="summary-factor">
           <span class="summary-name" :title="result.description || result.factor_name">{{ result.factor_name || factorName }}</span>
+          <span v-if="result.factor_type" class="type-badge" :class="'type-' + result.factor_type">{{ result.factor_type === 'cross_sectional' ? 'Cross-Sectional' : result.factor_type === 'hybrid' ? 'Hybrid' : 'Time-Series' }}</span>
           <span v-if="result.category" class="summary-badge">{{ result.category }}</span>
           <span v-if="result.stock_pool" class="summary-badge">Stocks: {{ result.stock_pool }}</span>
-          <span v-if="result.factor_pool" class="summary-badge">Factors: {{ result.factor_pool }}</span>
           <button v-if="result.formula" class="formula-btn" @click="showFormula = !showFormula">
             {{ showFormula ? 'Hide' : 'Show' }} Formula
           </button>
@@ -253,7 +551,8 @@ function handleResize() {
         </div>
         <div class="card">
           <div class="card-title">IC Decay</div>
-          <table class="af stat-table">
+          <div id="decay-chart" style="height: 150px;"></div>
+          <table class="af stat-table" style="margin-top: 4px;">
             <thead><tr><th>Lag</th><th>IC</th></tr></thead>
             <tbody>
               <tr v-for="d in result.decay" :key="d.lag">
@@ -346,6 +645,17 @@ function handleResize() {
       <!-- ═══ Robustness ═══ -->
       <div class="section-title">Robustness</div>
 
+      <!-- IC Decay Trend -->
+      <div class="card card-chart" style="margin-bottom: 12px;">
+        <div class="card-header-row">
+          <span class="card-title">IC Decay Trend (Rolling 12M)</span>
+          <span v-if="decayTrend" class="trend-badge" :class="'trend-' + decayTrend">{{ decayTrend }}</span>
+        </div>
+        <div id="decay-trend-chart" style="height: 200px;"></div>
+        <div v-if="!decayTrend && !decayLoading" class="empty">No decay trend data available.</div>
+        <div v-if="decayLoading" class="empty">Loading decay trend...</div>
+      </div>
+
       <div class="card card-table" v-if="result.peer_correlation && result.peer_correlation.length">
         <div class="card-title">Factor Correlation</div>
         <div class="heatmap">
@@ -360,6 +670,127 @@ function handleResize() {
           </div>
         </div>
       </div>
+
+      <!-- ═══ Factor Type Specific Diagnostics ═══ -->
+      <template v-if="result.factor_type === 'cross_sectional'">
+        <div class="section-title">Cross-Sectional Diagnostics</div>
+
+        <!-- Category badge -->
+        <div class="card" style="margin-bottom: 12px;">
+          <div class="card-header-row">
+            <span class="card-title">Factor Type</span>
+            <span class="type-badge type-cross_sectional">Cross-Sectional</span>
+          </div>
+          <p style="font-size: 12px; color: var(--text2); margin: 0;">
+            This factor is computed per date across all stocks. It measures relative differences between stocks
+            at each point in time. Cross-sectional factors typically require industry and size neutralization.
+          </p>
+        </div>
+
+        <!-- Key considerations for CS factors -->
+        <div class="card" style="margin-bottom: 12px;">
+          <div class="card-title">Cross-Sectional Considerations</div>
+          <ul style="font-size: 12px; color: var(--text2); margin: 0; padding-left: 18px; line-height: 1.8;">
+            <li><strong>Industry Exposure:</strong> Returns may be driven by industry composition rather than factor predictive power</li>
+            <li><strong>Size Bias:</strong> Market cap may confound results — check size-neutral IC</li>
+            <li><strong>Winsorization:</strong> Extreme values (e.g., negative P/E) should be clipped</li>
+            <li><strong>Turnover:</strong> High portfolio turnover may erode alpha after transaction costs</li>
+          </ul>
+        </div>
+      </template>
+
+      <template v-if="result.factor_type === 'time_series'">
+        <div class="section-title">Time-Series Diagnostics</div>
+
+        <!-- Category badge -->
+        <div class="card" style="margin-bottom: 12px;">
+          <div class="card-header-row">
+            <span class="card-title">Factor Type</span>
+            <span class="type-badge type-time_series">Time-Series</span>
+          </div>
+          <p style="font-size: 12px; color: var(--text2); margin: 0;">
+            This factor is computed from each stock's own historical data. It captures temporal patterns
+            such as trends, mean-reversion, and volatility regimes.
+          </p>
+        </div>
+
+        <!-- Key considerations for TS factors -->
+        <div class="card" style="margin-bottom: 12px;">
+          <div class="card-title">Time-Series Considerations</div>
+          <ul style="font-size: 12px; color: var(--text2); margin: 0; padding-left: 18px; line-height: 1.8;">
+            <li><strong>Autocorrelation:</strong> Highly persistent factors may overstate IC due to serial correlation</li>
+            <li><strong>Stationarity:</strong> Factor values should be stable over time for reliable backtesting</li>
+            <li><strong>Regime Sensitivity:</strong> Performance may vary across market regimes (bull/bear)</li>
+            <li><strong>Lookback Window:</strong> Rolling window length affects signal frequency and turnover</li>
+          </ul>
+        </div>
+      </template>
+
+      <!-- ═══ Top Factor Comparison ═══ -->
+      <div class="section-title">Top Factors Comparison</div>
+      <div v-if="topFactors.length" class="card card-table">
+        <div class="card-header-row">
+          <span class="card-title">Similar factors ranked by |IC|</span>
+          <span class="card-title">{{ result.category || 'All' }} category</span>
+        </div>
+        <table class="af stat-table comparison-table">
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Factor</th>
+              <th>|IC| Mean</th>
+              <th>IC IR</th>
+              <th>Hit Rate</th>
+              <th>Score</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(f, i) in topFactors" :key="f.factor_name"
+                :class="{ 'current-factor': f.factor_name === factorName }">
+              <td class="mono rank-cell">{{ i + 1 }}</td>
+              <td class="mono factor-link" @click="selectFactor(f.factor_name)" style="cursor:pointer">{{ f.factor_name }}</td>
+              <td class="mono ic-cell" :class="icClass(f.ic_mean || 0)">{{ f.ic_mean != null ? fmtPct(f.ic_mean) : '—' }}</td>
+              <td class="mono">{{ f.ic_ir != null ? f.ic_ir.toFixed(2) : '—' }}</td>
+              <td class="mono">{{ f.ic_positive_ratio != null ? (f.ic_positive_ratio * 100).toFixed(0) + '%' : '—' }}</td>
+              <td class="mono score-cell">{{ f.quality_score != null ? f.quality_score.toFixed(1) : '—' }}</td>
+              <td><button class="btn btn-xs" @click="selectFactor(f.factor_name)">Analyze</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="card"><div class="empty">Loading top factors...</div></div>
+
+      <!-- ═══ Research Notes ═══ -->
+      <div class="section-title" style="cursor: pointer" @click="showNotes = !showNotes">
+        📝 Research Notes <span style="font-weight: normal; text-transform: none; font-size: 11px;">({{ notes.length }}) {{ showNotes ? '▲' : '▼' }}</span>
+      </div>
+      <template v-if="showNotes">
+        <div class="card" style="margin-bottom: 12px;">
+          <textarea v-model="newNoteText" class="note-textarea" placeholder="Write research notes for this factor..."></textarea>
+          <div style="display: flex; gap: 8px; margin-top: 6px;">
+            <input v-model="newNoteTags" class="note-tag-input" placeholder="Tags (comma separated)" />
+            <button class="btn btn-xs btn-primary" :disabled="noteSubmitting || !newNoteText.trim()" @click="saveNote">{{ noteSubmitting ? 'Saving...' : 'Save Note' }}</button>
+          </div>
+        </div>
+        <div v-for="note in notes" :key="note.id" class="card note-card">
+          <div class="note-header">
+            <span class="note-date">{{ note.created_at?.slice(0, 16).replace('T', ' ') || '' }}</span>
+            <div style="display: flex; gap: 4px; align-items: center;">
+              <span v-if="note.tags?.length" class="note-tags">{{ note.tags.join(', ') }}</span>
+              <button class="btn btn-xs btn-danger" @click="deleteNote(note.id)" title="Delete note">×</button>
+            </div>
+          </div>
+          <div class="note-body">{{ note.notes }}</div>
+          <div v-if="note.ic_mean != null || note.sharpe" class="note-metrics">
+            <span v-if="note.ic_mean != null">IC: {{ (note.ic_mean * 100).toFixed(2) }}%</span>
+            <span v-if="note.ic_ir != null">· IR: {{ note.ic_ir.toFixed(2) }}</span>
+            <span v-if="note.sharpe">· Sharpe: {{ note.sharpe.toFixed(2) }}</span>
+            <span v-if="note.annual_return != null">· Ann: {{ (note.annual_return * 100).toFixed(2) }}%</span>
+          </div>
+        </div>
+        <div v-if="!notes.length" class="card"><div class="empty">No notes yet. Write your first research note above.</div></div>
+      </template>
     </template>
   </div>
 </template>
@@ -369,7 +800,29 @@ function handleResize() {
 .page-header h2 { margin: 0; font-size: 18px; font-family: var(--mono); }
 .back-btn { background: none; border: none; color: var(--text2); cursor: pointer; font-size: 12px; padding: 0; }
 .back-btn:hover { color: var(--text); }
+.switch-hint { font-size: 10px; color: var(--text2); font-weight: normal; font-family: sans-serif; }
 .lib-tag { font-size: 11px; color: var(--text2); background: var(--hover); padding: 2px 8px; border-radius: 4px; }
+.btn-pool-gen { background: rgba(5,150,105,0.15); color: #059669; border: 1px solid #059669; }
+.btn-pool-gen:hover { background: #059669; color: white; }
+
+/* Date Range */
+.date-range { display: flex; align-items: center; gap: 4px; }
+.date-input { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
+.period-select { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
+.date-sep { font-size: 10px; color: var(--text2); }
+
+/* Factor Switcher */
+.switcher-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: flex-start; justify-content: center; z-index: 200; padding-top: 60px; }
+.switcher-modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); width: 420px; max-height: 70vh; overflow: hidden; box-shadow: 0 8px 32px rgba(0,0,0,0.4); }
+.switcher-input { width: 100%; padding: 10px 14px; border: none; border-bottom: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 14px; box-sizing: border-box; }
+.switcher-input:focus { outline: none; }
+.switcher-list { max-height: 55vh; overflow-y: auto; }
+.switcher-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 14px; cursor: pointer; font-size: 12px; }
+.switcher-item:hover { background: var(--hover); }
+.switcher-item.active { background: var(--selected-bg); border-left: 3px solid var(--primary); }
+.switcher-name { font-weight: 500; font-family: var(--mono); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switcher-ic { font-size: 11px; font-family: var(--mono); min-width: 60px; text-align: right; }
+.switcher-empty { text-align: center; padding: 20px; color: var(--text2); }
 
 .section-title {
   font-size: 13px; font-weight: 600; color: var(--text2);
@@ -407,6 +860,12 @@ function handleResize() {
 .card-title { font-size: 10px; text-transform: uppercase; color: var(--text2); font-weight: 600; margin-bottom: 10px; }
 .card-chart { min-height: 0; margin-bottom: 12px; }
 .card-table { padding: 10px; }
+.card-header-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.trend-badge { font-size: 10px; padding: 2px 8px; border-radius: 10px; font-weight: 600; }
+.trend-improving { background: #dcfce7; color: #15803d; }
+.trend-decaying { background: #fee2e2; color: #991b1b; }
+.trend-stable { background: #fef3c7; color: #92400e; }
+.trend-unknown, .trend-insufficient_data { background: var(--hover); color: var(--text2); }
 
 .grid { display: grid; gap: 12px; margin-bottom: 12px; }
 .grid-3 { grid-template-columns: repeat(3, 1fr); }
@@ -431,6 +890,12 @@ function handleResize() {
 .heatmap-bar-fill { height: 100%; border-radius: 2px; transition: width 0.3s; }
 .heatmap-value { font-size: 10px; font-family: var(--mono); min-width: 42px; text-align: right; }
 
+/* Factor type badges */
+.type-badge { font-size: 11px; padding: 2px 8px; border-radius: 4px; font-weight: 600; }
+.type-time_series { background: rgba(59,130,246,0.2); color: #60a5fa; }
+.type-cross_sectional { background: rgba(168,85,247,0.2); color: #c084fc; }
+.type-hybrid { background: rgba(245,158,11,0.2); color: #fbbf24; }
+
 .positive { color: var(--green); font-weight: 500; }
 .negative { color: var(--red); font-weight: 500; }
 .score-good { color: var(--green); }
@@ -440,4 +905,27 @@ function handleResize() {
 .error-banner { background: #fef2f2; color: #dc2626; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
 .loading { text-align: center; color: var(--text2); padding: 30px; }
 .placeholder { text-align: center; color: var(--text2); padding: 20px; font-size: 12px; }
+
+/* Top Factor Comparison */
+.comparison-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.comparison-table th { text-align: left; padding: 6px 8px; color: var(--text2); font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.comparison-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.comparison-table tr.current-factor { background: var(--selected-bg); }
+.comparison-table tr:hover { background: var(--hover); }
+.rank-cell { text-align: center; width: 40px; }
+.factor-link { color: var(--primary); }
+.ic-cell { text-align: right; }
+.score-cell { text-align: center; font-weight: 600; }
+.btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
+.btn-xs:hover { opacity: 0.85; }
+
+/* Notes */
+.note-textarea { width: 100%; min-height: 60px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; resize: vertical; box-sizing: border-box; }
+.note-tag-input { flex: 1; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
+.note-card { margin-bottom: 6px; }
+.note-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.note-date { font-size: 10px; color: var(--text2); font-family: var(--mono); }
+.note-tags { font-size: 9px; color: var(--primary); }
+.note-body { font-size: 12px; color: var(--text); line-height: 1.5; white-space: pre-wrap; }
+.note-metrics { margin-top: 6px; font-size: 10px; color: var(--text2); font-family: var(--mono); }
 </style>

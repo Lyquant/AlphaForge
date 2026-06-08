@@ -90,7 +90,7 @@ function formatModified(ts: number): string {
 <template>
   <div>
     <div class="page-header">
-      <h2>Strategies</h2>
+      <h2>ML Strategies</h2>
       <button class="btn btn-primary btn-sm" @click="newStrategy">+ New Strategy</button>
     </div>
 
@@ -134,7 +134,7 @@ function formatModified(ts: number): string {
 
     <div v-if="showEditor" class="modal-overlay" @click.self="showEditor = false">
       <div class="modal-content modal-wide">
-        <h3>New Strategy</h3>
+        <h3>New ML Strategy</h3>
         <div class="form-row"><label>Name</label><input v-model="editorName" class="input" placeholder="strategy_name" /></div>
         <div class="form-row form-col"><label>Code</label><textarea v-model="editorContent" class="code-input" rows="12"></textarea></div>
         <div class="dialog-actions">
