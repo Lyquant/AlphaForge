@@ -125,7 +125,7 @@ onUnmounted(() => {
         <button class="kg-refresh" @click="loadGraph()" :disabled="loading">🔄 Refresh</button>
       </div>
     </div>
-    <div class="kg-chart-container" v-loading="loading">
+    <div class="kg-chart-container" >
       <div id="knowledge-graph-chart" class="kg-chart"></div>
     </div>
   </div>

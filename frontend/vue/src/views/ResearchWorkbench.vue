@@ -444,7 +444,7 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
             <button @click="clearSelection" class="wb-btn-sm">Clear</button>
           </div>
         </div>
-        <div class="wb-factor-list" v-loading="loading">
+        <div class="wb-factor-list" >
           <div v-for="f in filteredFactors" :key="f.factor_name"
                class="wb-factor-item"
                :class="{ selected: selectedFactors.has(f.factor_name), 'is-pos': (f.ic_mean ?? 0) > 0, 'is-neg': (f.ic_mean ?? 0) < 0 }"
@@ -470,14 +470,14 @@ function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ?
 
         <!-- Neutralization toggle -->
         <div class="wb-neutralization">
-          <label>Neutralization:/label>
+          <label>Neutralization:</label>
           <button :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'">Raw</button>
           <button :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'">Mkt-Cap Neutral</button>
           <button :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'">Industry Neutral</button>
         </div>
 
         <!-- Chart area -->
-        <div class="wb-chart-area" v-loading="analysisLoading">
+        <div class="wb-chart-area" >
           <div id="workbench-chart" class="wb-chart"></div>
           <div v-if="!analysisResult && !analysisLoading" class="wb-placeholder">
             <p v-if="activeTab === 'regime' || activeTab === 'stress'">

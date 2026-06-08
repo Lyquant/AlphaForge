@@ -120,7 +120,7 @@ onMounted(() => { loadMonitoring() })
     </div>
 
     <!-- Factor list -->
-    <div class="monitoring-list" v-loading="loading">
+    <div class="monitoring-list" >
       <div v-for="f in filteredFactors" :key="f.factor_name" class="monitoring-item" :style="{ borderLeftColor: statusColor(f.status) }">
         <div class="mi-left">
           <span class="mi-status">{{ statusIcon(f.status) }}</span>
