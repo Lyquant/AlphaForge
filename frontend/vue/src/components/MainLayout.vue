@@ -45,7 +45,6 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     { title: 'Research', items: [
       { key: 'ResearchWorkbench', label: 'Research Workbench', path: '/research-workbench', icon: 'workspace' },
       { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
-      { key: 'FactorAnalysis', label: 'Factor Analysis', path: '/factor-registry', icon: 'factors' },
       { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
     ] },
     { title: 'Portfolio', items: [
@@ -164,7 +163,7 @@ const activeKey = computed(() => {
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path.startsWith('/factor/')) {
     if (route.path.includes('/backtest')) return 'FactorBacktestDetail'
-    return 'FactorAnalysis'  // /factor/:factor → Factor Analysis
+    return 'FactorRegistry'  // /factor/:factor → show as Registry (analysis page is child)
   }
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
   if (route.path === '/fundamental-data') return 'FundamentalData'
