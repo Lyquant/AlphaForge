@@ -163,10 +163,28 @@ class FactorResearch:
             report.long_short_return = np.mean(ls_returns)
             report.long_short_sharpe = np.mean(ls_returns) / (np.std(ls_returns) + 1e-8)
 
-        # ── IC Decay ──
+        # ── IC Decay (real computation) ──
+        fwd_ret = forward_returns.iloc[:, 0] if isinstance(forward_returns, pd.DataFrame) else forward_returns
         for hp in holding_periods:
-            # Simplified: use same IC (in production, compute with hp-shifted returns)
-            report.ic_decay[f"hp_{hp}"] = round(report.ic_mean * (1 - hp * 0.02), 4)
+            hp_ret = fwd_ret
+            if hp > 1:
+                hp_ret = fwd_ret.groupby(level=0).shift(-(hp - 1)).dropna()
+            hp_ic_values = []
+            for date in dates:
+                try:
+                    fac = fac_col.loc[date].dropna()
+                except KeyError:
+                    continue
+                if date not in hp_ret.index.get_level_values(0):
+                    continue
+                ret_d = hp_ret.loc[date].dropna()
+                common = fac.index.intersection(ret_d.index)
+                if len(common) < 10:
+                    continue
+                ic = fac.loc[common].rank().corr(ret_d.loc[common].rank(), method="spearman")
+                if not np.isnan(ic):
+                    hp_ic_values.append(float(ic))
+            report.ic_decay[f"hp_{hp}"] = round(np.mean(hp_ic_values), 4) if hp_ic_values else round(report.ic_mean, 4)
 
         # ── Composite Score ──
         report.score = self._compute_score(

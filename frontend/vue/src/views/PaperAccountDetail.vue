@@ -66,7 +66,7 @@ async function toggleAccount() {
   } catch (e: any) { alert(e?.response?.data?.detail || 'Toggle failed') }
 }
 
-function deployFactor() { router.push({ path: '/factor-portfolio', query: { deploy: accountId.value } }) }
+function deployFactor() { router.push({ path: '/factor-combination', query: { deploy: accountId.value } }) }
 
 const { start, stop } = usePolling(fetchData, 10000)
 onMounted(() => { fetchData(); start() })

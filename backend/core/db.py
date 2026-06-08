@@ -292,13 +292,7 @@ CREATE TABLE IF NOT EXISTS factor_metrics (
     computed_at       TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS factor_pools (
-    id           TEXT PRIMARY KEY,
-    name         TEXT UNIQUE NOT NULL,
-    description  TEXT,
-    factor_names JSONB,
-    created_at   TIMESTAMPTZ DEFAULT NOW()
-);
+-- factor_pools table removed — was a dead feature (factor grouping that was never used in computation)
 
 CREATE TABLE IF NOT EXISTS factor_libraries (
     id          TEXT PRIMARY KEY,
@@ -968,6 +962,69 @@ DO $$BEGIN
     ALTER TABLE factor_values ADD PRIMARY KEY (instrument, date, factor_name);
   END IF;
 END$$;
+
+-- ═══════════════════════════════════════════════════════════
+-- Factor type classification (time_series / cross_sectional / hybrid)
+-- ═══════════════════════════════════════════════════════════
+ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series';
+ALTER TABLE factor_metrics ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series';
+
+-- ═══════════════════════════════════════════════════════════
+-- Persistent research log (was in-memory _research_log)
+-- ═══════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS research_log (
+    id              TEXT PRIMARY KEY,
+    factors         JSONB NOT NULL DEFAULT '[]',
+    method          TEXT DEFAULT 'equal_weight',
+    top_n           INTEGER DEFAULT 30,
+    stock_pool      TEXT DEFAULT '',
+    annual_return   DOUBLE PRECISION DEFAULT 0,
+    sharpe          DOUBLE PRECISION DEFAULT 0,
+    max_drawdown    DOUBLE PRECISION DEFAULT 0,
+    win_rate        DOUBLE PRECISION DEFAULT 0,
+    total_trades    INTEGER DEFAULT 0,
+    notes           TEXT DEFAULT '',
+    timestamp       TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_research_log_time ON research_log (timestamp DESC);
+
+-- ═══════════════════════════════════════════════════════════
+-- Persistent factor test results (was in-memory _test_results)
+-- ═══════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS factor_test_results (
+    id              TEXT PRIMARY KEY,
+    factors         JSONB NOT NULL DEFAULT '[]',
+    stock_pool      TEXT DEFAULT '',
+    benchmark       TEXT DEFAULT '000300',
+    status          TEXT NOT NULL DEFAULT 'running',
+    progress        DOUBLE PRECISION DEFAULT 0,
+    metrics_json    JSONB DEFAULT '[]',
+    correlation_matrix JSONB,
+    screening       JSONB,
+    error           TEXT DEFAULT '',
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    completed_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_test_results_time ON factor_test_results (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_test_results_status ON factor_test_results (status);
+
+-- ═══════════════════════════════════════════════════════════
+-- Persistent compute state (was in-memory _compute_state)
+-- ═══════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS compute_state (
+    id              TEXT PRIMARY KEY DEFAULT 'global',
+    status          TEXT DEFAULT 'idle',
+    progress        INTEGER DEFAULT 0,
+    total           INTEGER DEFAULT 0,
+    computed        INTEGER DEFAULT 0,
+    error           TEXT DEFAULT '',
+    logs_json       JSONB DEFAULT '[]',
+    task_id         TEXT DEFAULT '',
+    last_computed_at TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+-- Seed initial row if not exists
+INSERT INTO compute_state (id) SELECT 'global' WHERE NOT EXISTS (SELECT 1 FROM compute_state WHERE id = 'global');
 """
 
 _HYPERTABLE_SQL = """

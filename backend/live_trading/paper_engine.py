@@ -80,6 +80,7 @@ def _resolve_stock_pool(pool_ref) -> list[str]:
     Args:
         pool_ref: can be:
             - "pool_xxx" (stock_pools table ID)
+            - "Some Pool Name" (stock_pools table name)
             - {"pool_id": "pool_xxx"} (dict with pool_id)
             - {"pool_name": "xxx"} (dict with pool_name)
             - list[str] (raw symbol list, passed through)
@@ -99,17 +100,20 @@ def _resolve_stock_pool(pool_ref) -> list[str]:
         pool_id = pool_ref.get("pool_id") or pool_ref.get("pool")
 
     if pool_id:
+        # Try by ID first
         rows = query("SELECT symbols FROM stock_pools WHERE id = %s", (pool_id,))
         if rows:
             import json
             syms = json.loads(rows[0]["symbols"]) if isinstance(rows[0]["symbols"], str) else []
-            return syms
+            if syms:
+                return syms
         # Try by name
         rows = query("SELECT symbols FROM stock_pools WHERE name = %s", (pool_id,))
         if rows:
             import json
             syms = json.loads(rows[0]["symbols"]) if isinstance(rows[0]["symbols"], str) else []
-            return syms
+            if syms:
+                return syms
 
     return []
 
@@ -138,11 +142,10 @@ def _compute_signals(
     params: list = list(factors)
     if target_date:
         date_filter = " AND date = %s"
-        params.append(target_date.isoformat())
+        params.append(target_date.isoformat() if hasattr(target_date, 'isoformat') else str(target_date))
     if symbols:
-        sym_placeholders = ",".join(["%s"] * len(symbols))
-        pool_filter = f" AND instrument IN ({sym_placeholders})"
-        params.extend(symbols)
+        pool_filter = " AND instrument = ANY(%s)"
+        params.append(symbols)
 
     rows = query(
         f"SELECT instrument, date, factor_name, factor_value FROM factor_values "
@@ -597,6 +600,9 @@ def _backfill_account(account_id: str, config: dict) -> dict:
     top_n = config["top_n"]
     stock_pool = config.get("stock_pool")
 
+    # Resolve stock pool symbols
+    symbols = _resolve_stock_pool(stock_pool)
+
     # Get all available trading dates
     rows = query("SELECT DISTINCT date FROM daily_bars ORDER BY date")
     if not rows:
@@ -604,11 +610,16 @@ def _backfill_account(account_id: str, config: dict) -> dict:
 
     all_dates = [r["date"] for r in rows]
 
-    # Get available dates with factor data
+    # Get available dates with factor data (filtered by pool symbols if specified)
     placeholders = ",".join(["%s"] * len(factors))
+    factor_where = f"WHERE factor_name IN ({placeholders})"
+    factor_params: list = list(factors)
+    if symbols:
+        factor_where += " AND instrument = ANY(%s)"
+        factor_params.append(symbols)
     factor_dates = query(
-        f"SELECT DISTINCT date FROM factor_values WHERE factor_name IN ({placeholders}) ORDER BY date",
-        tuple(factors),
+        f"SELECT DISTINCT date FROM factor_values {factor_where} ORDER BY date",
+        tuple(factor_params),
     )
     factor_date_set = {r["date"] for r in factor_dates} if factor_dates else set()
 

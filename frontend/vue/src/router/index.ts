@@ -8,13 +8,24 @@ const routes = [
   // Factor
   { path: '/factor', redirect: '/factor-registry' },
   { path: '/factor-registry', name: 'FactorRegistry', component: () => import('../views/FactorRegistry.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-strategies', name: 'FactorStrategies', component: () => import('../views/FactorStrategies.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-strategy/:id', name: 'FactorStrategyDetail', component: () => import('../views/StrategyDetail.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor/:factor/backtest', name: 'FactorBacktestDetail', component: () => import('../views/FactorBacktestDetail.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor/:factor', name: 'FactorAnalysis', component: () => import('../views/FactorAnalysis.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-compute', name: 'ComputeMonitor', component: () => import('../views/ComputeMonitor.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-mining', name: 'FactorMining', component: () => import('../views/FactorMining.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-mining/:id', name: 'FactorMiningDetail', component: () => import('../views/FactorMiningDetail.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-screening', name: 'FactorScreening', component: () => import('../views/FactorScreening.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-correlation', name: 'FactorCorrelation', component: () => import('../views/FactorCorrelation.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-comparison', name: 'FactorComparison', component: () => import('../views/FactorComparison.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-combination', name: 'FactorCombination', component: () => import('../views/FactorCombination.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-batch-eval', name: 'FactorBatchEval', redirect: '/factor-group-backtest' },
   { path: '/factor-pools', name: 'FactorPools', component: () => import('../views/FactorPools.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-backtest', name: 'FactorBacktest', component: () => import('../views/FactorBacktest.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-backtest/:factor', name: 'FactorBacktestDetail', component: () => import('../views/FactorBacktestDetail.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-portfolio', name: 'FactorPortfolio', component: () => import('../views/FactorPortfolio.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-group-backtest', name: 'FactorGroupAnalysis', component: () => import('../views/FactorGroupAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-risk', name: 'FactorRiskAnalysis', component: () => import('../views/FactorRiskAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-editor', name: 'FactorEditor', component: () => import('../views/FactorEditor.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-dashboard', name: 'FactorDashboard', component: () => import('../views/FactorDashboard.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-portfolio', redirect: '/factor-combination' },
+  { path: '/factor-factory', name: 'StrategyFactory', component: () => import('../views/StrategyFactory.vue'), meta: { topMenu: '/ml' } },
 
   // Agent / ML
   { path: '/ml', redirect: '/experiments' },
@@ -41,9 +52,12 @@ const routes = [
   { path: '/live-trading', name: 'LiveTrading', component: () => import('../views/LiveTrading.vue'), meta: { topMenu: '/trading' } },
   { path: '/live-trading/:id', name: 'LiveTradingDetail', component: () => import('../views/LiveTradingDetail.vue'), meta: { topMenu: '/trading' } },
   { path: '/paper-trading', name: 'PaperTrading', component: () => import('../views/PaperTrading.vue'), meta: { topMenu: '/trading' } },
+  { path: '/paper-trading-manage', name: 'PaperTradingManage', component: () => import('../views/PaperTradingManage.vue'), meta: { topMenu: '/trading' } },
   { path: '/paper-trading/:id', name: 'PaperAccountDetail', component: () => import('../views/PaperAccountDetail.vue'), meta: { topMenu: '/trading' } },
   { path: '/my-strategies', name: 'MyStrategies', component: () => import('../views/MyStrategies.vue'), meta: { topMenu: '/trading' } },
   { path: '/strategy-deploy', name: 'StrategyDeploy', component: () => import('../views/StrategyDeploy.vue'), meta: { topMenu: '/trading' } },
+
+  { path: '/fundamental-data', name: 'FundamentalData', component: () => import('../views/FundamentalData.vue'), meta: { topMenu: '/data' } },
 
   // Data
   { path: '/data', redirect: '/data-overview' },
@@ -59,6 +73,7 @@ const routes = [
 
 // Derive top-menu from route.meta.topMenu or by path prefix fallback
 function getTopMenu(path: string): string {
+  if (path === '/factor-factory') return '/ml'
   if (path.startsWith('/factor')) return '/factor'
   if (path.startsWith('/data')) return '/data'
   if (path.startsWith('/live-trading') || path.startsWith('/paper-trading') || path.startsWith('/strategy-')) return '/trading'
@@ -75,14 +90,9 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   if (to.meta.public) return true
-
-  // Use Pinia store for auth check
   const { useAuthStore } = await import('../stores/auth')
   const authStore = useAuthStore()
-
-  if (!authStore.initialized) {
-    await authStore.fetchUser()
-  }
+  if (!authStore.initialized) await authStore.fetchUser()
   if (!authStore.isLoggedIn) return { path: '/login', query: { redirect: to.fullPath } }
   return true
 })

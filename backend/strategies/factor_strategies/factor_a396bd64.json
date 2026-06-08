@@ -1,0 +1,14 @@
+{
+  "name": "三因子Top3每日调仓",
+  "factors": [
+    "ma_20_ratio",
+    "bb_pct_b",
+    "obv_slope_20"
+  ],
+  "method": "equal_weight",
+  "top_n": 3,
+  "stock_pool": "",
+  "initial_capital": 1000000.0,
+  "code_path": "/Users/lx/dev/AlphaForge/backend/strategies/factor_strategies/factor_a396bd64.py",
+  "created_at": "2026-06-04T16:23:56.938958"
+}

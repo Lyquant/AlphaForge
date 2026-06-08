@@ -263,6 +263,13 @@ try:
 except ImportError as e:
     logger.warning(f"Strategy Studio routes not available: {e}")
 
+# Factor strategy API
+try:
+    from backend.strategies.factor_strategy_routes import router as factor_strategy_router
+    app.include_router(factor_strategy_router)
+except ImportError as e:
+    logger.warning(f"Factor strategy routes not available: {e}")
+
 # System monitoring API
 try:
     from backend.system.routes import router as system_router

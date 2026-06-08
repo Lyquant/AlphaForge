@@ -18,8 +18,9 @@
 #   make deploy-all      Deploy backend + frontend
 #   make deploy-worker   Deploy training worker
 #   make deploy-trading  Deploy trading terminal
+#   make factor-pipeline Run factor mining → screening → backtest → output strategy config
 
-.PHONY: setup-venvs dev-backend dev-worker dev-all install lint format typecheck check test test-cov clean deploy-backend deploy-frontend deploy-all deploy-worker deploy-trading
+.PHONY: setup-venvs dev-backend dev-worker dev-all install lint format typecheck check test test-cov clean deploy-backend deploy-frontend deploy-all deploy-worker deploy-trading factor-pipeline
 
 # ── Development ──
 
@@ -88,3 +89,8 @@ deploy-worker:
 
 deploy-trading:
 	bash scripts/deploy_trading.sh
+
+# ── Factor Pipeline ──
+
+factor-pipeline:
+	PYTHONPATH=. python -m backend.scripts.factor_pipeline

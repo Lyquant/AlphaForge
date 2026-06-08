@@ -781,6 +781,13 @@ async def list_sync_history(frequency: str | None = None, limit: int = 50):
     ) for r in rows]
 
 
+@router.delete("/sync-history/{history_id}")
+async def delete_sync_history(history_id: int):
+    """Delete a sync history record by id."""
+    execute("DELETE FROM sync_run_history WHERE id = %s", (history_id,))
+    return {"ok": True, "deleted_id": history_id}
+
+
 # ── Financial data sync endpoints ──
 
 _FINANCIAL_REPORT_TYPES_LIST = list(_FINANCIAL_REPORT_TYPES.keys())

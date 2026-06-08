@@ -56,6 +56,14 @@ from backend.factors.library.technical_numpy import (
     compute_moving_averages_numpy, compute_macd_numpy, compute_rsi_numpy,
     compute_bollinger_numpy, compute_kdj_numpy,
 )
+from backend.factors.library.fundamental import (
+    compute_valuation, compute_size, compute_quality,
+    compute_growth, compute_leverage,
+)
+from backend.factors.library.fundamental_numpy import (
+    compute_valuation_numpy, compute_size_numpy, compute_quality_numpy,
+    compute_growth_numpy, compute_leverage_numpy,
+)
 
 FACTOR_GROUPS = [
     {
@@ -117,6 +125,49 @@ FACTOR_GROUPS = [
         "compute": compute_kdj,
         "numpy_compute": compute_kdj_numpy,
         "prefixes": ["kdj_"],
+    },
+    # ── Cross-sectional / fundamental factor groups ─────────────────────
+    # These load data from fundamental tables (valuation, financial indicators)
+    # and compute factors per date across all stocks.
+    {
+        "name": "valuation",
+        "compute": compute_valuation,
+        "numpy_compute": compute_valuation_numpy,
+        "prefixes": ["pe_ratio", "pb_ratio", "ps_ratio", "dividend_yield", "inverse_pe"],
+        "factor_type": "cross_sectional",
+        "fundamental": True,
+    },
+    {
+        "name": "size",
+        "compute": compute_size,
+        "numpy_compute": compute_size_numpy,
+        "prefixes": ["market_cap", "ln_market_cap", "market_cap_rank"],
+        "factor_type": "cross_sectional",
+        "fundamental": True,
+    },
+    {
+        "name": "quality",
+        "compute": compute_quality,
+        "numpy_compute": compute_quality_numpy,
+        "prefixes": ["roe", "roa", "gross_margin", "net_margin", "asset_turnover"],
+        "factor_type": "cross_sectional",
+        "fundamental": True,
+    },
+    {
+        "name": "growth",
+        "compute": compute_growth,
+        "numpy_compute": compute_growth_numpy,
+        "prefixes": ["revenue_growth", "net_profit_growth", "roe_change"],
+        "factor_type": "cross_sectional",
+        "fundamental": True,
+    },
+    {
+        "name": "leverage",
+        "compute": compute_leverage,
+        "numpy_compute": compute_leverage_numpy,
+        "prefixes": ["debt_to_asset", "current_ratio", "quick_ratio"],
+        "factor_type": "cross_sectional",
+        "fundamental": True,
     },
 ]
 
@@ -192,6 +243,7 @@ def _make_factor_batches(desired_batch_size: int) -> list[list[dict]]:
     """Partition FACTOR_GROUPS into batches of ~desired_batch_size factors each.
 
     Respects group boundaries — a group is never split across batches.
+    Fundamental (cross-sectional) groups are excluded — they are handled separately.
     Returns list of batches, each batch is a list of group dicts.
     """
     batches = []
@@ -199,6 +251,10 @@ def _make_factor_batches(desired_batch_size: int) -> list[list[dict]]:
     current_count = 0
 
     for group in FACTOR_GROUPS:
+        # Skip fundamental groups — they load from DB, not from dummy data
+        if group.get("fundamental"):
+            continue
+
         # Count factors in this group
         dummy = pd.DataFrame({
             "date": pd.date_range("2023-01-01", periods=30),
@@ -432,11 +488,22 @@ class FactorPipeline:
         n_symbols = len(all_symbols)
 
         # Reshape columns to 2D arrays (n_dates, n_symbols)
+        # Use adjusted_close as primary price when available (avoids split/dividend distortions)
         cols = {}
-        for col_name in ["open", "high", "low", "close", "volume"]:
+        for col_name in ["open", "high", "low", "volume"]:
             if col_name in bars_df.columns:
                 series = bars_df[col_name].unstack(level="symbol")
                 cols[col_name] = series.values.astype(np.float64)
+        # Use adjusted_close for close price if available, fall back to close
+        if "adjusted_close" in bars_df.columns:
+            adj_series = bars_df["adjusted_close"].unstack(level="symbol")
+            if adj_series.notna().sum().sum() > 0:
+                cols["close"] = adj_series.values.astype(np.float64)
+                logger.info("Using adjusted_close for factor computation")
+            else:
+                cols["close"] = bars_df["close"].unstack(level="symbol").values.astype(np.float64)
+        else:
+            cols["close"] = bars_df["close"].unstack(level="symbol").values.astype(np.float64)
         has_amount = "amount" in bars_df.columns
         if has_amount:
             cols["amount"] = bars_df["amount"].unstack(level="symbol").values.astype(np.float64)
@@ -525,6 +592,70 @@ class FactorPipeline:
             else:
                 failed = total_stocks
 
+        # ── Fundamental (cross-sectional) factors ───────────────────────────
+        # Load fundamental data from DB and compute cross-sectional factors
+        fundamental_groups = [g for g in FACTOR_GROUPS if g.get("fundamental")]
+        if fundamental_groups and save:
+            logger.info(f"Computing {len(fundamental_groups)} fundamental factor group(s) for {total_stocks} stocks...")
+            try:
+                from backend.factors.library.fundamental import (
+                    _load_valuation, _load_indicators, _build_fundamental_index,
+                )
+
+                # Determine date range from bars_df
+                fund_dates = bars_df.index.get_level_values(0).unique()
+                fund_symbols = bars_df.index.get_level_values(1).unique()
+                start_date = str(min(fund_dates).date())
+                end_date = str(max(fund_dates).date())
+
+                valuation = _load_valuation(list(fund_symbols), start_date, end_date)
+                indicators = _load_indicators(list(fund_symbols))
+
+                if not valuation.empty:
+                    fund_idx = _build_fundamental_index(
+                        pd.DatetimeIndex(sorted(fund_dates)), list(fund_symbols),
+                        valuation, indicators,
+                    )
+
+                    for group in fundamental_groups:
+                        group_factors = group["compute"](fund_idx)
+                        group_factor_names = list(group_factors.keys())
+                        factor_type = group.get("factor_type", "cross_sectional")
+
+                        if group_factors:
+                            result_df = pd.DataFrame(group_factors, index=fund_idx.index)
+                            result_df.index.names = ["date", "instrument"]
+                            total_rows += len(result_df)
+                            self._save_factors_pg_batched(result_df, group_factor_names)
+
+                            all_factor_names.extend(group_factor_names)
+                            all_processed_symbols = list(fund_symbols)
+                            success = total_stocks
+
+                            logger.info(
+                                f"Fundamental group '{group['name']}' saved: "
+                                f"{len(group_factor_names)} factors, factor_type={factor_type}"
+                            )
+
+                            # Register factors with correct factor_type
+                            for fname in group_factor_names:
+                                from backend.factors.services import _infer_category, _describe_factor
+                                category = _infer_category(fname)
+                                desc = _describe_factor(fname)
+                                execute(
+                                    "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, factor_type) "
+                                    "VALUES (%s, %s, %s, %s, %s, %s) "
+                                    "ON CONFLICT (factor_name) DO UPDATE SET "
+                                    "category=EXCLUDED.category, description=EXCLUDED.description, factor_type=EXCLUDED.factor_type",
+                                    (f"FAC-fund-{fname[:6].upper()}", fname, category, desc, "pipeline", factor_type),
+                                )
+
+                            del result_df
+                            del group_factors
+                            gc.collect()
+            except Exception as e:
+                logger.error(f"Fundamental factor computation failed: {e}")
+
         if not save:
             # Legacy path: return accumulated data (no memory optimization)
             return {"data": pd.DataFrame(), "factor_names": all_factor_names}
@@ -539,6 +670,18 @@ class FactorPipeline:
                 "total_rows": 0,
             }
 
+        # Compute coverage per factor: fraction of (date × instrument) grid that has values
+        coverage = {}
+        total_grid = success * date_count
+        if total_grid > 0:
+            for fname in sorted(all_factor_names):
+                rows = query(
+                    "SELECT COUNT(*) as cnt FROM factor_values WHERE factor_name = %s",
+                    (fname,),
+                )
+                actual = int(rows[0]["cnt"]) if rows else 0
+                coverage[fname] = round(actual / total_grid, 4) if total_grid > 0 else 0.0
+
         result = {
             "factor_names": sorted(all_factor_names),
             "instrument_count": success,
@@ -546,6 +689,7 @@ class FactorPipeline:
             "symbols": all_processed_symbols,
             "total_rows": total_rows,
             "incremental": warmup_start is not None,
+            "coverage": coverage,
         }
         logger.info(
             f"Factor computation complete: {success} succeeded, {failed} failed. "

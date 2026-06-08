@@ -29,6 +29,26 @@ _FACTOR_META: dict[str, tuple[str, str]] = {
     "kdj_": ("KDJ", "KDJ indicator"),
     "upper_shadow": ("Price Pattern", "Upper shadow ratio"),
     "lower_shadow": ("Price Pattern", "Lower shadow ratio"),
+    # Fundamental / cross-sectional factors
+    "pe_ratio": ("Valuation", "Price-to-earnings ratio"),
+    "pb_ratio": ("Valuation", "Price-to-book ratio"),
+    "ps_ratio": ("Valuation", "Price-to-sales ratio"),
+    "dividend_yield": ("Valuation", "Dividend yield"),
+    "inverse_pe": ("Valuation", "Earnings yield (1/PE)"),
+    "market_cap": ("Size", "Market capitalization"),
+    "ln_market_cap": ("Size", "Log market cap"),
+    "market_cap_rank": ("Size", "Market cap percentile rank"),
+    "roe": ("Quality", "Return on equity"),
+    "roa": ("Quality", "Return on assets"),
+    "gross_margin": ("Quality", "Gross profit margin"),
+    "net_margin": ("Quality", "Net profit margin"),
+    "asset_turnover": ("Quality", "Asset turnover ratio"),
+    "revenue_growth": ("Growth", "Year-over-year revenue growth"),
+    "net_profit_growth": ("Growth", "Year-over-year net profit growth"),
+    "roe_change": ("Growth", "Change in ROE"),
+    "debt_to_asset_ratio": ("Leverage", "Debt to asset ratio"),
+    "current_ratio": ("Leverage", "Current ratio"),
+    "quick_ratio": ("Leverage", "Quick ratio"),
 }
 
 _FACTOR_FORMULAS: dict[str, str] = {
@@ -81,6 +101,14 @@ def _infer_category(name: str) -> str:
         return "Volume"
     if "ret" in name.lower() or "roc" in name.lower():
         return "Momentum"
+    # Fundamental factor fallback
+    for kw, cat in [("pe", "Valuation"), ("pb", "Valuation"), ("ps", "Valuation"),
+                     ("dividend", "Valuation"), ("roe", "Quality"), ("roa", "Quality"),
+                     ("margin", "Quality"), ("revenue_growth", "Growth"),
+                     ("profit_growth", "Growth"), ("debt", "Leverage"),
+                     ("current_ratio", "Leverage"), ("market_cap", "Size")]:
+        if kw in name.lower():
+            return cat
     return "Other"
 
 

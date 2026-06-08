@@ -181,7 +181,7 @@ onMounted(load)
 <template>
   <div>
     <div class="page-header">
-      <h2>Training Environments</h2>
+      <h2>ML Training Environments</h2>
       <button class="btn btn-primary btn-sm" @click="openCreate">+ New Environment</button>
     </div>
 
@@ -235,7 +235,7 @@ onMounted(load)
     <!-- Create / Edit dialog -->
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate = false">
       <div class="modal-content modal-lg">
-        <h3>{{ editingEnv ? 'Edit' : 'Create' }} Environment</h3>
+        <h3>{{ editingEnv ? 'Edit' : 'Create' }} ML Environment</h3>
         <div class="form-grid">
           <div class="form-row">
             <label>Name</label>
@@ -287,7 +287,7 @@ onMounted(load)
     <!-- Test result panel -->
     <div v-if="showDetail && selectedEnv" class="modal-overlay" @click.self="showDetail = false">
       <div class="modal-content">
-        <h3>Test: {{ selectedEnv.name }}</h3>
+        <h3>ML Test: {{ selectedEnv.name }}</h3>
         <div v-if="testing" class="testing-indicator">Running test...</div>
         <div v-else-if="testResult">
           <div class="test-result" :class="testResult.status === 'ok' ? 'pass' : 'fail'">
