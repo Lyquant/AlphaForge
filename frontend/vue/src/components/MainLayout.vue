@@ -51,9 +51,16 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
     ] },
     { title: 'Research', items: [
+      { key: 'ResearchWorkbench', label: '🔬 Research Workbench', path: '/research-workbench', icon: 'workspace' },
+      { key: 'FactorDashboard', label: 'Factor Dashboard', path: '/factor-dashboard', icon: 'kanban' },
       { key: 'FactorCorrelation', label: 'Factor Correlation', path: '/factor-correlation', icon: 'compare' },
       { key: 'FactorComparison', label: 'Factor Comparison', path: '/factor-comparison', icon: 'compare' },
       { key: 'FactorGroupBacktest', label: 'Factor Group Analysis', path: '/factor-group-backtest', icon: 'backtest' },
+    ] },
+    { title: 'Monitor', items: [
+      { key: 'FactorMonitoring', label: '📡 Factor Monitoring', path: '/factor-monitoring', icon: 'health' },
+      { key: 'FactorKnowledgeGraph', label: '🔗 Knowledge Graph', path: '/factor-knowledge-graph', icon: 'strategies' },
+      { key: 'FactorEditor', label: '✏️ Factor Editor', path: '/factor-editor', icon: 'factory' },
     ] },
     { title: 'Strategy', items: [
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
@@ -134,6 +141,10 @@ const activeKey = computed(() => {
   if (route.path === '/strategies') return 'MLStrategies'
   if (route.path === '/training-envs') return 'MLTrainingEnvs'
   // Factor pages — order matters: specific paths before catch-all
+  if (route.path === '/research-workbench') return 'ResearchWorkbench'
+  if (route.path === '/factor-monitoring') return 'FactorMonitoring'
+  if (route.path === '/factor-knowledge-graph') return 'FactorKnowledgeGraph'
+  if (route.path === '/factor-dashboard') return 'FactorDashboard'
   if (route.path === '/factor-editor') return 'FactorEditor'
   if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
   if (route.path === '/factor-strategies' || route.path.startsWith('/factor-strategy/')) return 'FactorStrategies'
