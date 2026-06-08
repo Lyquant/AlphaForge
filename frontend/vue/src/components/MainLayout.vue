@@ -42,32 +42,34 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     ] },
   ],
   '/factor': [
-    { title: 'Manage', items: [
+    { title: 'Research', items: [
+      { key: 'ResearchWorkbench', label: 'Research Workbench', path: '/research-workbench', icon: 'workspace' },
       { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
-      { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'strategies' },
-    ] },
-    { title: 'Discover', items: [
-      { key: 'FactorMining', label: 'Factor Mining', path: '/factor-mining', icon: 'mining' },
+      { key: 'FactorAnalysis', label: 'Factor Analysis', path: '/factor-registry', icon: 'factors' },
       { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
     ] },
-    { title: 'Research', items: [
-      { key: 'ResearchWorkbench', label: '🔬 Research Workbench', path: '/research-workbench', icon: 'workspace' },
-      { key: 'FactorDashboard', label: 'Factor Dashboard', path: '/factor-dashboard', icon: 'kanban' },
-      { key: 'FactorCorrelation', label: 'Factor Correlation', path: '/factor-correlation', icon: 'compare' },
-      { key: 'FactorComparison', label: 'Factor Comparison', path: '/factor-comparison', icon: 'compare' },
-      { key: 'FactorGroupBacktest', label: 'Factor Group Analysis', path: '/factor-group-backtest', icon: 'backtest' },
-    ] },
-    { title: 'Monitor', items: [
-      { key: 'FactorMonitoring', label: '📡 Factor Monitoring', path: '/factor-monitoring', icon: 'health' },
-      { key: 'FactorKnowledgeGraph', label: '🔗 Knowledge Graph', path: '/factor-knowledge-graph', icon: 'strategies' },
-      { key: 'FactorEditor', label: '✏️ Factor Editor', path: '/factor-editor', icon: 'factory' },
-    ] },
-    { title: 'Strategy', items: [
+    { title: 'Portfolio', items: [
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
       { key: 'FactorStrategies', label: 'Factor Strategies', path: '/factor-strategies', icon: 'strategies' },
+      { key: 'FactorGroupBacktest', label: 'Group Backtest', path: '/factor-group-backtest', icon: 'backtest' },
     ] },
-    { title: 'Risk', items: [
-      { key: 'FactorRiskAnalysis', label: 'Factor Risk', path: '/factor-risk', icon: 'shield' },
+    { title: 'Analysis', items: [
+      { key: 'FactorComparison', label: 'Factor Comparison', path: '/factor-comparison', icon: 'compare' },
+      { key: 'FactorCorrelation', label: 'Correlation Matrix', path: '/factor-correlation', icon: 'compare' },
+      { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
+      { key: 'FactorVersions', label: 'Factor Versions', path: '/factor-versions', icon: 'history' },
+    ] },
+    { title: 'Mining', items: [
+      { key: 'FactorMining', label: 'Factor Mining', path: '/factor-mining', icon: 'mining' },
+      { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
+      { key: 'FactorDashboard', label: 'Factor Dashboard', path: '/factor-dashboard', icon: 'kanban' },
+    ] },
+    { title: 'Monitor', items: [
+      { key: 'FactorMonitoring', label: 'Factor Monitoring', path: '/factor-monitoring', icon: 'health' },
+      { key: 'FactorKnowledgeGraph', label: 'Knowledge Graph', path: '/factor-knowledge-graph', icon: 'strategies' },
+    ] },
+    { title: 'Data', items: [
+      { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'strategies' },
     ] },
   ],
   '/ml': [
@@ -147,6 +149,7 @@ const activeKey = computed(() => {
   if (route.path === '/factor-dashboard') return 'FactorDashboard'
   if (route.path === '/factor-editor') return 'FactorEditor'
   if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
+  if (route.path === '/factor-versions') return 'FactorVersions'
   if (route.path === '/factor-strategies' || route.path.startsWith('/factor-strategy/')) return 'FactorStrategies'
   if (route.path === '/factor-combination') return 'FactorCombination'
   if (route.path === '/factor-group-backtest') return 'FactorGroupBacktest'
@@ -161,7 +164,7 @@ const activeKey = computed(() => {
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path.startsWith('/factor/')) {
     if (route.path.includes('/backtest')) return 'FactorBacktestDetail'
-    return 'FactorRegistry'  // detail page
+    return 'FactorAnalysis'  // /factor/:factor → Factor Analysis
   }
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
   if (route.path === '/fundamental-data') return 'FundamentalData'
