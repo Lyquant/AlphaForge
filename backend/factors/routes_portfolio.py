@@ -11,7 +11,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -32,6 +32,22 @@ class TestJobCreate(BaseModel):
     start_date: str = ""
     end_date: str = ""
     benchmark: str = "000300"
+
+class PortfolioRequest(BaseModel):
+    """Build a factor portfolio strategy."""
+    factors: list[str] = Field(min_length=1, description="Factor names to combine")
+    stock_pool: str = Field(default="", description="Stock pool ID or name (required)")
+    method: str = Field(default="equal_weight", description="equal_weight, ic_weight, ir_weight")
+    top_n: int = Field(default=30, ge=1, le=200, description="Number of stocks to hold")
+    initial_capital: float = Field(default=1_000_000.0)
+    start_date: str = Field(default="")
+    end_date: str = Field(default="")
+    orthogonalize: bool = Field(default=False, description="Apply Gram-Schmidt orthogonalization")
+    industry_neutral: bool = Field(default=False, description="Industry-neutralize factor values")
+    winsorize: bool = Field(default=False, description="Winsorize extreme values")
+    winsorize_pct: int = Field(default=5, description="Winsorize percentile (1-10)")
+    rebalance_freq: str = Field(default="daily", description="Rebalance frequency: daily, weekly, monthly")
+
 
 @router.post("/portfolio")
 def build_factor_portfolio(req: PortfolioRequest):

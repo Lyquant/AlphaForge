@@ -11,7 +11,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -32,6 +32,20 @@ class TestJobCreate(BaseModel):
     start_date: str = ""
     end_date: str = ""
     benchmark: str = "000300"
+
+
+class CorrelationRequest(BaseModel):
+    factors: list[str]
+    stock_pool: str = ""
+    start_date: str = ""
+    end_date: str = ""
+
+
+class AnalysisJobCreate(BaseModel):
+    type: str
+    name: str = ""
+    params: dict = {}
+
 
 @router.post("/correlation-matrix")
 def compute_factor_correlation(req: CorrelationRequest):

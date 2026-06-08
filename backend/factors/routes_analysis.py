@@ -11,7 +11,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.factors.services import (
     _resolve_factor_formula, _infer_category, _describe_factor,
