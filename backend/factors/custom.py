@@ -364,7 +364,7 @@ def _rank_2d(arr: np.ndarray) -> np.ndarray:
         valid = ~np.isnan(row)
         if valid.sum() > 0:
             from scipy.stats import rankdata
-            result[i][valid] = rankdata(row[valid])
+            result[i, valid] = rankdata(row[valid])
     return result
 
 
@@ -378,7 +378,7 @@ def _zscore_2d(arr: np.ndarray) -> np.ndarray:
             mean = np.mean(row[valid])
             std = np.std(row[valid])
             if std > 1e-10:
-                result[i][valid] = (row[valid] - mean) / std
+                result[i, valid] = (row[valid] - mean) / std
     return result
 
 

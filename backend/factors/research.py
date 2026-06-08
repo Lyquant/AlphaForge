@@ -144,7 +144,7 @@ class FactorResearch:
                 group_daily.append(day_groups)
 
                 diffs = grp_ret.diff().dropna()
-                if len(diffs) > 0 and (diffs > 0).all():
+                if len(diffs) > 0 and ((diffs > 0).all() or (diffs < 0).all()):
                     mono_count += 1
 
                 # Long-short spread

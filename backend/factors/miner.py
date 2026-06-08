@@ -629,10 +629,31 @@ class FactorMiner:
         for c in all_results:
             parts = c.name.split("_")
             if len(parts) >= 3 and parts[0] == "mine":
-                last = parts[-1]
-                try:
-                    c.params = {"window": int(last)}
-                except ValueError:
-                    c.params = {"param": last}
+                # Parse compound parameter names correctly
+                if parts[1] == "macd" and len(parts) >= 5:
+                    # mine_macd_12_26 → {fast: 12, slow: 26}
+                    try:
+                        c.params = {"fast": int(parts[2]), "slow": int(parts[3])}
+                    except ValueError:
+                        c.params = {"fast": parts[2], "slow": parts[3]}
+                elif parts[1] == "bb" and len(parts) >= 5:
+                    # mine_bb_20_2.0 → {window: 20, num_std: 2.0}
+                    try:
+                        c.params = {"window": int(parts[2]), "num_std": float(parts[3])}
+                    except ValueError:
+                        c.params = {"window": parts[2], "num_std": parts[3]}
+                elif parts[1] == "kdj" and len(parts) >= 4:
+                    # mine_kdj_9_k → {window: 9, component: "k"}
+                    try:
+                        c.params = {"window": int(parts[2]), "component": parts[3]}
+                    except ValueError:
+                        c.params = {"window": parts[2], "component": parts[3]}
+                else:
+                    # Simple: mine_roc_20 → {window: 20}
+                    last = parts[-1]
+                    try:
+                        c.params = {"window": int(last)}
+                    except ValueError:
+                        c.params = {"param": last}
 
         return all_results

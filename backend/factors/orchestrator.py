@@ -304,6 +304,7 @@ class FactorPortfolioOrchestrator:
 
         if config.market_cap_neutral and not bar_df.empty:
             # Load actual market cap from fundamental_valuation table
+            from backend.core.db import query
             all_dates = sorted(composite.index.get_level_values(0).unique())
             all_syms = composite.index.get_level_values(1).unique().tolist()
             mc_rows = query(
