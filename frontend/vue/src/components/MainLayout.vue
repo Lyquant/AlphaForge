@@ -63,7 +63,6 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
     ] },
     { title: 'Monitor', items: [
-      { key: 'FactorMonitoring', label: 'Factor Monitoring', path: '/factor-monitoring', icon: 'health' },
       { key: 'FactorKnowledgeGraph', label: 'Knowledge Graph', path: '/factor-knowledge-graph', icon: 'strategies' },
     ] },
     { title: 'Data', items: [
@@ -142,7 +141,6 @@ const activeKey = computed(() => {
   if (route.path === '/training-envs') return 'MLTrainingEnvs'
   // Factor pages — order matters: specific paths before catch-all
   if (route.path === '/research-workbench') return 'ResearchWorkbench'
-  if (route.path === '/factor-monitoring') return 'FactorMonitoring'
   if (route.path === '/factor-knowledge-graph') return 'FactorKnowledgeGraph'
   if (route.path === '/factor-editor') return 'FactorEditor'
   if (route.path === '/factor-risk') return 'FactorRiskAnalysis'

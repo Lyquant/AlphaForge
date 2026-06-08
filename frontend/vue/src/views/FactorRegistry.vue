@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { factorsApi } from '../services/factors'
+import { factorsApi, advancedAnalysisApi } from '../services/factors'
 import { useListData, usePolling } from '../composables'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Pagination from '../components/Pagination.vue'
@@ -13,6 +13,8 @@ interface Factor {
   ic_mean: number | null; ic_ir: number | null; ic_positive_ratio: number | null
   symbol_count: number | null; date_count: number | null; coverage: number | null; computed_at: string | null
   quality_score: number
+  // Monitoring health
+  health_status: string; health_ic_drift: number | null; health_alerts: string[]; health_checked_at: string | null
 }
 
 interface ComputeJob {
@@ -50,6 +52,10 @@ const { items: factors, loading, searchQuery, filtered, load: loadFactors } = us
       coverage: f.coverage ?? null,
       computed_at: f.computed_at ?? null,
       quality_score: ic > 0 ? Math.round(score * 10) / 10 : 0,
+      health_status: 'unknown',
+      health_ic_drift: null,
+      health_alerts: [],
+      health_checked_at: null,
     }
   }),
   {
@@ -59,6 +65,53 @@ const { items: factors, loading, searchQuery, filtered, load: loadFactors } = us
       f.description.toLowerCase().includes(q),
   },
 )
+
+// ── Monitoring ──
+async function loadMonitoring() {
+  try {
+    const resp = await advancedAnalysisApi.listMonitoring() as any
+    const monitoringMap = new Map<string, any>()
+    for (const f of resp.factors || []) {
+      monitoringMap.set(f.factor_name, f)
+    }
+    for (const f of factors.value) {
+      const m = monitoringMap.get(f.factor)
+      if (m) {
+        f.health_status = m.status || 'unknown'
+        f.health_ic_drift = m.ic_drift != null ? Math.abs(m.ic_drift) : null
+        f.health_alerts = m.alerts || []
+        f.health_checked_at = m.check_date || null
+      }
+    }
+  } catch { /* monitoring not critical */ }
+}
+
+async function checkFactorHealth(name: string) {
+  try {
+    await advancedAnalysisApi.checkMonitoring(name)
+    await loadMonitoring()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || 'Health check failed')
+  }
+}
+
+function healthIcon(status: string) {
+  switch (status) {
+    case 'healthy': return '🟢'
+    case 'warning': return '🟡'
+    case 'critical': return '🔴'
+    default: return '⬜'
+  }
+}
+
+function healthColor(status: string) {
+  switch (status) {
+    case 'healthy': return '#059669'
+    case 'warning': return '#f59e0b'
+    case 'critical': return '#dc2626'
+    default: return '#475569'
+  }
+}
 
 const isComputing = ref(false)
 const computeProgress = ref(0)
@@ -205,7 +258,7 @@ async function deleteJob(job: ComputeJob) {
   }, { confirmText: 'Delete', danger: true })
 }
 
-onMounted(async () => { await loadFactors(); await checkComputeStatus(); if (isComputing.value) startPolling() })
+onMounted(async () => { await loadFactors(); await checkComputeStatus(); if (isComputing.value) startPolling(); await loadMonitoring() })
 onUnmounted(() => stopPolling())
 
 async function toggleHistory() {
@@ -217,13 +270,15 @@ async function toggleHistory() {
 
 const stats = computed(() => {
   const all = factors.value
-  if (!all.length) return { total: 0, categories: 0, withIc: 0, good: 0, weak: 0 }
+  if (!all.length) return { total: 0, categories: 0, withIc: 0, good: 0, weak: 0, healthy: 0, unhealthy: 0 }
   return {
     total: all.length,
     categories: new Set(all.map(f => f.category)).size,
     withIc: all.filter(f => f.ic_mean != null).length,
     good: all.filter(f => f.quality_score >= 50).length,
     weak: all.filter(f => f.ic_mean != null && f.quality_score < 30).length,
+    healthy: all.filter(f => f.health_status === 'healthy').length,
+    unhealthy: all.filter(f => f.health_status === 'warning' || f.health_status === 'critical').length,
   }
 })
 const computeMsg = computed(() => {
@@ -235,6 +290,7 @@ const computeMsg = computed(() => {
   return 'Precomputing analysis...'
 })
 
+const healthFilter = ref('')
 const sortBy = ref<'factor' | 'ic' | 'ir'>('factor')
 const categoryFilter = ref('')
 const quickFilter = ref('')
@@ -260,6 +316,10 @@ const sorted = computed(() => {
 
   if (quickFilter.value === 'strong') {
     items = items.filter(f => (f.ic_mean != null && Math.abs(f.ic_mean) > 0.02) && (f.ic_ir != null && Math.abs(f.ic_ir) > 0.3))
+  }
+
+  if (healthFilter.value && healthFilter.value !== 'all') {
+    items = items.filter(f => f.health_status === healthFilter.value)
   }
 
   if (sortBy.value === 'ic') items.sort((a, b) => (b.ic_mean ?? -999) - (a.ic_mean ?? -999))
@@ -458,7 +518,7 @@ function fmtDuration(seconds: number) {
     <div class="page-header">
       <div>
         <h2>Factor Registry</h2>
-        <span class="stats">{{ stats.total }} factors · {{ stats.good }} good · {{ stats.weak }} weak · {{ stats.withIc }} with IC</span>
+        <span class="stats">{{ stats.total }} factors · {{ stats.good }} good · {{ stats.weak }} weak · {{ stats.withIc }} with IC · 🟢{{ stats.healthy }} 🟡🔴{{ stats.unhealthy }}</span>
       </div>
       <div class="header-actions">
         <button class="btn btn-sm" @click="router.push('/research-workbench')" title="Research Workbench">🔬 Workbench</button>
@@ -484,6 +544,12 @@ function fmtDuration(seconds: number) {
       <select v-model="categoryFilter" class="filter-select" title="Filter by category">
         <option value="">All Categories</option>
         <option v-for="cat in categories" :key="cat" :value="cat">{{ cat }}</option>
+      </select>
+      <select v-model="healthFilter" class="filter-select" title="Filter by health status">
+        <option value="">All Health</option>
+        <option value="healthy">🟢 Healthy</option>
+        <option value="warning">🟡 Warning</option>
+        <option value="critical">🔴 Critical</option>
       </select>
       <div v-if="selectedFactors.size > 0" class="selection-bar">
         <span>{{ selectedFactors.size }} selected</span>
@@ -515,6 +581,7 @@ function fmtDuration(seconds: number) {
             <th class="col-num">IR</th>
             <th class="col-num">Hit Rate</th>
             <th class="col-num">Score</th>
+            <th class="col-num" title="Factor health: IC drift detection">Health</th>
             <th class="col-num">Symbols</th>
             <th class="col-num">Dates</th>
             <th class="col-num" title="Factor coverage: fraction of date×stock grid with values">Coverage</th>
@@ -535,6 +602,12 @@ function fmtDuration(seconds: number) {
             <td class="col-num">{{ f.ic_ir != null ? f.ic_ir.toFixed(2) : '—' }}</td>
             <td class="col-num">{{ f.ic_positive_ratio != null ? (f.ic_positive_ratio * 100).toFixed(0) + '%' : '—' }}</td>
             <td class="col-num" :class="scoreClass(f.quality_score)">{{ f.ic_mean != null ? f.quality_score.toFixed(0) : '—' }}</td>
+            <td class="col-num" :title="f.health_alerts?.length ? f.health_alerts.join('\n') : f.health_status">
+              <span v-if="f.health_checked_at" :title="f.health_alerts?.length ? f.health_alerts.join('\n') : 'Healthy'">
+                {{ healthIcon(f.health_status) }}
+              </span>
+              <span v-else class="health-unknown">—</span>
+            </td>
             <td class="col-num">{{ f.symbol_count != null ? f.symbol_count : '—' }}</td>
             <td class="col-num">{{ f.date_count != null ? f.date_count : '—' }}</td>
             <td class="col-num" :class="{ negative: f.coverage != null && f.coverage < 0.5 }" :title="f.coverage != null ? (f.coverage * 100).toFixed(1) + '% coverage' : 'No coverage data'">{{ f.coverage != null ? (f.coverage * 100).toFixed(0) + '%' : '—' }}</td>
@@ -544,6 +617,7 @@ function fmtDuration(seconds: number) {
             </td>
             <td class="col-actions" @click.stop>
               <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="Analyze">IC</button>
+              <button class="btn btn-xs" @click="checkFactorHealth(f.factor)" title="Check health">Health</button>
               <button class="btn btn-xs btn-danger" @click="deleteFactor(f)" title="Delete">Del</button>
             </td>
           </tr>
@@ -796,6 +870,7 @@ function fmtDuration(seconds: number) {
 .row-good { background: rgba(5, 150, 105, 0.03); }
 .row-weak { background: rgba(220, 38, 38, 0.03); }
 .col-date.stale { color: #dc2626; }
+.health-unknown { color: #64748b; }
 
 .btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; }
 .btn:hover { opacity: 0.85; }
