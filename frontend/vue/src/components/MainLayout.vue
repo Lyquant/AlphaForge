@@ -61,7 +61,6 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     { title: 'Mining', items: [
       { key: 'FactorMining', label: 'Factor Mining', path: '/factor-mining', icon: 'mining' },
       { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
-      { key: 'FactorDashboard', label: 'Factor Dashboard', path: '/factor-dashboard', icon: 'kanban' },
     ] },
     { title: 'Monitor', items: [
       { key: 'FactorMonitoring', label: 'Factor Monitoring', path: '/factor-monitoring', icon: 'health' },
@@ -145,7 +144,6 @@ const activeKey = computed(() => {
   if (route.path === '/research-workbench') return 'ResearchWorkbench'
   if (route.path === '/factor-monitoring') return 'FactorMonitoring'
   if (route.path === '/factor-knowledge-graph') return 'FactorKnowledgeGraph'
-  if (route.path === '/factor-dashboard') return 'FactorDashboard'
   if (route.path === '/factor-editor') return 'FactorEditor'
   if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
   if (route.path === '/factor-versions') return 'FactorVersions'
