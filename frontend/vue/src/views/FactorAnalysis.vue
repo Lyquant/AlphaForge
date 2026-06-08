@@ -148,6 +148,113 @@ let navChart: echarts.ECharts | null = null
 let lsChart: echarts.ECharts | null = null
 let decayChart: echarts.ECharts | null = null
 let decayTrendChart: echarts.ECharts | null = null
+let rollingChart: echarts.ECharts | null = null
+let regimeChart: echarts.ECharts | null = null
+let stressChart: echarts.ECharts | null = null
+
+// ── Advanced Single-Factor Analysis ──
+const rollingIC = ref<any>(null)
+const rollingLoading = ref(false)
+const regimeData = ref<any>(null)
+const regimeLoading = ref(false)
+const stressData = ref<any>(null)
+const stressLoading = ref(false)
+
+async function loadRollingIC() {
+  if (!factorName.value || rollingIC.value) return
+  rollingLoading.value = true
+  try {
+    const resp = await advancedAnalysisApi.rollingIC(factorName.value, { stock_pool: undefined, window: 60, step: 20 }) as any
+    rollingIC.value = resp
+    await nextTick()
+    renderRollingICChart()
+  } catch { /* ignore */ }
+  finally { rollingLoading.value = false }
+}
+
+function renderRollingICChart() {
+  const el = document.getElementById('rolling-ic-chart')
+  if (!el || !rollingIC.value) return
+  rollingChart?.dispose()
+  rollingChart = echarts.init(el)
+  const series = rollingIC.value.rolling_ic || []
+  if (!series.length) return
+  const dates = series.map((d: any) => d.end_date?.slice(5, 10) || '')
+  const icVals = series.map((d: any) => +(d.ic_mean * 100).toFixed(2))
+  rollingChart.setOption({
+    grid: { top: 8, right: 16, bottom: 28, left: 48 },
+    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
+    yAxis: { type: 'value', axisLabel: { fontSize: 9, formatter: (v: number) => v.toFixed(1) + '%' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `${arr[0]?.name}<br/>Rolling IC: ${arr[0]?.value?.toFixed(2)}%` },
+    series: [{ type: 'bar', data: icVals, barMaxWidth: 10, itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' } }],
+  })
+}
+
+async function loadRegime() {
+  if (!factorName.value || regimeData.value) return
+  regimeLoading.value = true
+  try {
+    const resp = await advancedAnalysisApi.regimeAnalysis(factorName.value, { stock_pool: undefined }) as any
+    regimeData.value = resp
+    await nextTick()
+    renderRegimeChart()
+  } catch { /* ignore */ }
+  finally { regimeLoading.value = false }
+}
+
+function renderRegimeChart() {
+  const el = document.getElementById('regime-chart')
+  if (!el || !regimeData.value) return
+  regimeChart?.dispose()
+  regimeChart = echarts.init(el)
+  const regimes = ['bull', 'bear', 'neutral']
+  const labels = ['Bull', 'Bear', 'Neutral']
+  const icMeans = regimes.map(reg => regimeData.value[reg]?.ic_mean ?? 0)
+  const icIRs = regimes.map(reg => regimeData.value[reg]?.ic_ir ?? 0)
+  regimeChart.setOption({
+    grid: { top: 30, right: 16, bottom: 28, left: 50 },
+    xAxis: { type: 'category', data: labels },
+    yAxis: { type: 'value', axisLabel: { fontSize: 9, formatter: (v: number) => v.toFixed(3) } },
+    tooltip: { trigger: 'axis' },
+    series: [
+      { name: 'IC', type: 'bar', data: icMeans, itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' } },
+      { name: 'IR', type: 'line', data: icIRs, itemStyle: { color: '#f59e0b' }, lineStyle: { width: 3 } },
+    ],
+  })
+}
+
+async function loadStress() {
+  if (!factorName.value || stressData.value) return
+  stressLoading.value = true
+  try {
+    const resp = await advancedAnalysisApi.stressTest({ factor_name: factorName.value, stock_pool: undefined }) as any
+    stressData.value = resp
+    await nextTick()
+    renderStressChart()
+  } catch { /* ignore */ }
+  finally { stressLoading.value = false }
+}
+
+function renderStressChart() {
+  const el = document.getElementById('stress-chart')
+  if (!el || !stressData.value?.scenarios) return
+  stressChart?.dispose()
+  stressChart = echarts.init(el)
+  const scenarios = stressData.value.scenarios
+  const names = Object.keys(scenarios)
+  const descs = names.map(n => scenarios[n].description)
+  const icVals = names.map(n => scenarios[n].ic_mean ?? 0)
+  stressChart.setOption({
+    grid: { top: 30, right: 16, bottom: 28, left: 100 },
+    xAxis: { type: 'value', axisLabel: { fontSize: 9, formatter: (v: number) => v.toFixed(3) } },
+    yAxis: { type: 'category', data: names, axisLabel: { fontSize: 10 } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
+      const i = arr[0]?.dataIndex
+      return `${descs[i]}<br/>Days: ${scenarios[names[i]]?.n_dates}<br/>IC: ${icVals[i]?.toFixed(4)}`
+    }},
+    series: [{ type: 'bar', data: icVals, itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' } }],
+  })
+}
 
 // ── Decay Trend ──
 const decayWindows = ref<any[]>([])
@@ -417,6 +524,9 @@ function disposeCharts() {
   navChart?.dispose(); navChart = null
   lsChart?.dispose(); lsChart = null
   decayChart?.dispose(); decayChart = null
+  rollingChart?.dispose(); rollingChart = null
+  regimeChart?.dispose(); regimeChart = null
+  stressChart?.dispose(); stressChart = null
 }
 
 function renderDecayChart() {
@@ -663,6 +773,45 @@ function handleResize() {
         <div id="decay-trend-chart" style="height: 200px;"></div>
         <div v-if="!decayTrend && !decayLoading" class="empty">No decay trend data available.</div>
         <div v-if="decayLoading" class="empty">Loading decay trend...</div>
+      </div>
+
+      <!-- Rolling IC -->
+      <div class="card card-chart" style="margin-bottom: 12px;">
+        <div class="card-header-row">
+          <span class="card-title">Rolling IC (60-day window)</span>
+          <button class="btn btn-xs" :disabled="rollingLoading || rollingIC" @click="loadRollingIC()">
+            {{ rollingLoading ? 'Loading...' : rollingIC ? '✓ Loaded' : 'Load' }}
+          </button>
+        </div>
+        <div id="rolling-ic-chart" style="height: 200px;"></div>
+        <div v-if="!rollingIC && !rollingLoading" class="empty">Click "Load" to compute rolling IC</div>
+        <div v-if="rollingLoading" class="empty">Computing rolling IC...</div>
+      </div>
+
+      <!-- Market Regime -->
+      <div class="card card-chart" style="margin-bottom: 12px;">
+        <div class="card-header-row">
+          <span class="card-title">IC by Market Regime</span>
+          <button class="btn btn-xs" :disabled="regimeLoading || regimeData" @click="loadRegime()">
+            {{ regimeLoading ? 'Loading...' : regimeData ? '✓ Loaded' : 'Load' }}
+          </button>
+        </div>
+        <div id="regime-chart" style="height: 220px;"></div>
+        <div v-if="!regimeData && !regimeLoading" class="empty">Click "Load" to see IC performance across Bull/Bear/Neutral regimes</div>
+        <div v-if="regimeLoading" class="empty">Loading regime analysis...</div>
+      </div>
+
+      <!-- Stress Test -->
+      <div class="card card-chart" style="margin-bottom: 12px;">
+        <div class="card-header-row">
+          <span class="card-title">Stress Test</span>
+          <button class="btn btn-xs" :disabled="stressLoading || stressData" @click="loadStress()">
+            {{ stressLoading ? 'Loading...' : stressData ? '✓ Loaded' : 'Load' }}
+          </button>
+        </div>
+        <div id="stress-chart" style="height: 220px;"></div>
+        <div v-if="!stressData && !stressLoading" class="empty">Click "Load" to test factor under market crash, rally, high vol, low liquidity</div>
+        <div v-if="stressLoading" class="empty">Running stress test...</div>
       </div>
 
       <div class="card card-table" v-if="result.peer_correlation && result.peer_correlation.length">

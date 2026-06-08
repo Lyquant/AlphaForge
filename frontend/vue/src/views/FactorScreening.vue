@@ -367,6 +367,14 @@ onMounted(async () => {
   loadBtCache()
 })
 
+function goToWorkbench() {
+  if (selectedFactors.value.size < 1) {
+    showConfirm('Select Factors', 'Select at least 1 factor for deep analysis.', () => {}, { confirmText: 'OK' })
+    return
+  }
+  router.push({ path: '/research-workbench', query: { factors: [...selectedFactors.value].join(',') } })
+}
+
 function goToCorrelation() {
   if (selectedFactors.value.size < 2) {
     showConfirm('Select Factors', 'Select at least 2 factors for correlation analysis.', () => {}, { confirmText: 'OK' })
@@ -443,6 +451,9 @@ const stats = computed(() => ({
         <span v-if="btHasRun" class="stats">· Backtest cached</span>
       </div>
       <div class="header-actions">
+        <button class="btn btn-sm" :class="selectedFactors.size > 0 ? 'btn-primary' : ''" @click="goToWorkbench" :disabled="selectedFactors.size === 0" title="Deep analysis of selected factors">
+          🔬 Workbench ({{ selectedFactors.size }})
+        </button>
         <button class="btn btn-sm" @click="saveToPool" :disabled="selectedFactors.size === 0" title="Save selected factors as a factor pool">
           📦 Save to Pool ({{ selectedFactors.size }})
         </button>

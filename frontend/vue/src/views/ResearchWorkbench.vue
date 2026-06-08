@@ -1,997 +1,512 @@
 <script setup lang="ts">
 /**
- * Research Workbench — unified factor research workspace.
- * Three-panel layout:
- *   Left:   Factor list with search, filter, multi-select
- *   Center: Analysis area with tabbed charts (IC / Group Returns / Decay / Correlation / Fama-MacBeth)
- *   Right:  Action panel (add to comparison, combination, backtest, monitor, export)
+ * Research Workbench — multi-factor analysis workspace.
+ * Factors selected from Screening page via URL query params.
+ * Provides: Fama-MacBeth, Attribution, Correlation Matrix, Weight Optimization.
  */
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { factorsApi, advancedAnalysisApi } from '@/services/factors'
 import * as echarts from 'echarts'
 
+const route = useRoute()
 const router = useRouter()
 
-// ── Factor List Panel ─────────────────────────────────────────────
+const activeTab = ref('fama-macbeth')
+const analysisLoading = ref(false)
+const analysisError = ref('')
+const stockPool = ref('')
+const pools = ref<any[]>([])
+const selectedFactors = ref<Set<string>>(new Set())
+const analysisResult = ref<any>(null)
 
-interface FactorItem {
-  factor_name: string
-  category: string
-  description: string
-  status: string
-  source: string
-  factor_type: string
-  ic_mean: number | null
-  ic_ir: number | null
-  ic_positive_ratio: number | null
-  symbol_count: number | null
-  date_count: number | null
-  computed_at: string | null
+const tabs = [
+  { key: 'fama-macbeth', label: 'Fama-MacBeth', icon: '📐' },
+  { key: 'attribution', label: 'Attribution', icon: '🎯' },
+  { key: 'correlation', label: 'Correlation Matrix', icon: '🔗' },
+  { key: 'optimizer', label: 'Weight Optimizer', icon: '⚖️' },
+]
+
+// ── Fama-MacBeth ──
+const famaData = ref<any>(null)
+
+async function loadFamaMacBeth() {
+  const factors = Array.from(selectedFactors.value)
+  if (factors.length < 2) { analysisError.value = 'Select at least 2 factors'; return }
+  analysisLoading.value = true; analysisError.value = ''; famaData.value = null
+  try {
+    const resp = await advancedAnalysisApi.famaMacbeth({
+      factors, stock_pool: stockPool.value || undefined,
+      start_date: '', end_date: '', winsorize_pct: 1.0,
+    }) as any
+    famaData.value = resp
+    await nextTick()
+    renderFamaMacBethChart()
+  } catch (e: any) {
+    analysisError.value = e?.response?.data?.detail || 'Fama-MacBeth failed'
+  } finally { analysisLoading.value = false }
 }
 
-const factors = ref<FactorItem[]>([])
-const loading = ref(false)
-const searchQuery = ref('')
-const categoryFilter = ref<string[]>([])
-const selectedFactors = ref<Set<string>>(new Set())
-const factorTypeFilter = ref<'all' | 'time_series' | 'cross_sectional'>('all')
-const stockPool = ref('')
+let famaChart: echarts.ECharts | null = null
 
-const categories = computed(() => {
-  const cats = new Set(factors.value.map(f => f.category))
-  return Array.from(cats).sort()
+function renderFamaMacBethChart() {
+  const el = document.getElementById('fama-macbeth-chart')
+  if (!el || !famaData.value) return
+  famaChart?.dispose()
+  famaChart = echarts.init(el)
+  const r = famaData.value
+  const names = r.factor_names || []
+  const coeffs = names.map((n: string) => r.mean_coefficients?.[n] ?? 0)
+  const tstats = names.map((n: string) => r.t_statistics?.[n] ?? 0)
+  const colors = tstats.map((t: number) => Math.abs(t) > 1.96 ? '#059669' : '#f59e0b')
+
+  famaChart.setOption({
+    title: { text: `Fama-MacBeth Regression (n=${r.n_periods} periods)`, textStyle: { fontSize: 13, color: '#94a3b8' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
+      const i = arr[0]?.dataIndex
+      return `<b>${names[i]}</b><br/>Coeff: ${coeffs[i]?.toFixed(6)}<br/>t-stat: ${tstats[i]?.toFixed(2)}<br/>${Math.abs(tstats[i]) > 1.96 ? '✅ Significant' : '⚠️ Not significant'}`
+    }},
+    grid: { top: 40, right: 16, bottom: 60, left: 60 },
+    xAxis: { type: 'category', data: names, axisLabel: { fontSize: 10, rotate: 30, color: '#94a3b8' } },
+    yAxis: { type: 'value', splitLine: { lineStyle: { color: '#1e293b' } }, axisLabel: { color: '#94a3b8' } },
+    series: [
+      { name: 'Coefficient', type: 'bar', data: coeffs, itemStyle: { color: (p: any) => colors[p.dataIndex] }, barMaxWidth: 40 },
+      { name: 't-stat', type: 'line', data: tstats, itemStyle: { color: '#3b82f6' }, lineStyle: { width: 2, type: 'dashed' }, symbolSize: 6 },
+    ],
+    graphic: [{
+      type: 'line', shape: { x1: 60, y1: 0, x2: el.clientWidth, y2: 0 },
+      style: { stroke: '#dc2626', lineWidth: 1, lineDash: [4, 4] },
+    }],
+  })
+}
+
+// ── Attribution ──
+const attributionData = ref<any>(null)
+
+async function loadAttribution() {
+  const factors = Array.from(selectedFactors.value)
+  if (factors.length < 2) { analysisError.value = 'Select at least 2 factors'; return }
+  analysisLoading.value = true; analysisError.value = ''; attributionData.value = null
+  try {
+    const resp = await advancedAnalysisApi.attribution({
+      factors, stock_pool: stockPool.value || undefined,
+      start_date: '', end_date: '',
+    }) as any
+    attributionData.value = resp
+    await nextTick()
+    renderAttributionChart()
+  } catch (e: any) {
+    analysisError.value = e?.response?.data?.detail || 'Attribution failed'
+  } finally { analysisLoading.value = false }
+}
+
+let attrChart: echarts.ECharts | null = null
+
+function renderAttributionChart() {
+  const el = document.getElementById('attribution-chart')
+  if (!el || !attributionData.value) return
+  attrChart?.dispose()
+  attrChart = echarts.init(el)
+  const r = attributionData.value
+  const contribs = r.contributions || []
+  const names = contribs.map((c: any) => c.factor)
+  const values = contribs.map((c: any) => +c.contribution.toFixed(6))
+
+  attrChart.setOption({
+    title: { text: `Factor Attribution — Total Return: ${(r.total_return * 100).toFixed(2)}%`, textStyle: { fontSize: 13, color: '#94a3b8' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
+      const i = arr[0]?.dataIndex
+      return `<b>${names[i]}</b><br/>Contribution: ${(values[i] * 100).toFixed(3)}%<br/>Beta: ${contribs[i]?.beta?.toFixed(4)}`
+    }},
+    grid: { top: 40, right: 16, bottom: 60, left: 80 },
+    xAxis: { type: 'value', axisLabel: { formatter: (v: number) => (v * 100).toFixed(1) + '%', color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    yAxis: { type: 'category', data: names, axisLabel: { color: '#94a3b8' } },
+    series: [{
+      type: 'bar', data: values,
+      itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' },
+      barMaxWidth: 30,
+    }],
+  })
+}
+
+// ── Correlation Matrix ──
+const corrData = ref<any>(null)
+
+async function loadCorrelation() {
+  const factors = Array.from(selectedFactors.value)
+  if (factors.length < 2) { analysisError.value = 'Select at least 2 factors'; return }
+  analysisLoading.value = true; analysisError.value = ''; corrData.value = null
+  try {
+    const resp = await factorsApi.correlationMatrix({ factors, stock_pool: stockPool.value || undefined }) as any
+    corrData.value = resp
+    await nextTick()
+    renderCorrelationMatrix()
+  } catch (e: any) {
+    analysisError.value = e?.response?.data?.detail || 'Correlation failed'
+  } finally { analysisLoading.value = false }
+}
+
+let corrChart: echarts.ECharts | null = null
+
+function renderCorrelationMatrix() {
+  const el = document.getElementById('correlation-chart')
+  if (!el || !corrData.value) return
+  corrChart?.dispose()
+  corrChart = echarts.init(el)
+  const matrix = corrData.value.matrix || []
+  const names = corrData.value.factor_names || []
+  const n = names.length
+  const data: [number, number, number][] = []
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      data.push([j, i, matrix[i]?.[j] ?? 0])
+    }
+  }
+
+  corrChart.setOption({
+    title: { text: `Factor Correlation Matrix (${n}×${n})`, textStyle: { fontSize: 13, color: '#94a3b8' } },
+    tooltip: { formatter: (p: any) => `${names[p.data[1]]} ↔ ${names[p.data[0]]}<br/>Corr: ${p.data[2].toFixed(3)}` },
+    grid: { top: 40, right: 40, bottom: 60, left: 100 },
+    xAxis: { type: 'category', data: names, axisLabel: { fontSize: 10, rotate: 30, color: '#94a3b8' } },
+    yAxis: { type: 'category', data: names, axisLabel: { color: '#94a3b8' } },
+    visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', left: 'center', bottom: 10,
+      inRange: { color: ['#dc2626', '#1e293b', '#059669'] }, textStyle: { color: '#94a3b8' } },
+    series: [{
+      type: 'heatmap', data,
+      label: { show: true, fontSize: 10, formatter: (p: any) => p.data[2].toFixed(2) },
+      itemStyle: { borderColor: '#0f172a', borderWidth: 2 },
+    }],
+  })
+}
+
+// ── Weight Optimizer ──
+const optResult = ref<any>(null)
+const optMethod = ref('mvo')
+
+async function runOptimizer() {
+  const factors = Array.from(selectedFactors.value)
+  if (factors.length < 2) { analysisError.value = 'Select at least 2 factors'; return }
+  analysisLoading.value = true; analysisError.value = ''; optResult.value = null
+  try {
+    const resp = await advancedAnalysisApi.optimizeWeights({
+      factors, stock_pool: stockPool.value || undefined,
+      method: optMethod.value, risk_aversion: 3.0, max_weight: 0.5,
+    }) as any
+    optResult.value = resp
+    await nextTick()
+    renderOptimizerChart()
+  } catch (e: any) {
+    analysisError.value = e?.response?.data?.detail || 'Optimization failed'
+  } finally { analysisLoading.value = false }
+}
+
+let optChart: echarts.ECharts | null = null
+
+function renderOptimizerChart() {
+  const el = document.getElementById('optimizer-chart')
+  if (!el || !optResult.value) return
+  optChart?.dispose()
+  optChart = echarts.init(el)
+  const weights = optResult.value.weights || {}
+  const names = Object.keys(weights)
+  const values = names.map(n => +(weights[n] * 100).toFixed(1))
+
+  optChart.setOption({
+    title: { text: `Optimal Weights (${optMethod.value.toUpperCase()}) — Sharpe: ${optResult.value.portfolio_metrics?.sharpe_ratio?.toFixed(2) ?? '—'}`, textStyle: { fontSize: 13, color: '#94a3b8' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `<b>${arr[0]?.name}</b><br/>Weight: ${arr[0]?.value}%` },
+    grid: { top: 40, right: 16, bottom: 60, left: 60 },
+    xAxis: { type: 'category', data: names, axisLabel: { fontSize: 10, rotate: 30, color: '#94a3b8' } },
+    yAxis: { type: 'value', axisLabel: { formatter: (v: number) => v + '%', color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    series: [{ type: 'bar', data: values, itemStyle: { color: '#3b82f6' }, barMaxWidth: 40 }],
+  })
+}
+
+// ── Factor Picker ──
+const showPicker = ref(false)
+const pickerSearch = ref('')
+const pickerFactors = ref<any[]>([])
+const pickerLoading = ref(false)
+
+const pickerFiltered = computed(() => {
+  if (!pickerSearch.value) return pickerFactors.value.slice(0, 100)
+  const q = pickerSearch.value.toLowerCase()
+  return pickerFactors.value.filter(f => f.factor_name.toLowerCase().includes(q) || f.category.toLowerCase().includes(q)).slice(0, 100)
 })
 
-const filteredFactors = computed(() => {
-  let list = factors.value
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    list = list.filter(f =>
-      f.factor_name.toLowerCase().includes(q) || f.category.toLowerCase().includes(q)
-    )
-  }
-  if (categoryFilter.value.length > 0) {
-    list = list.filter(f => categoryFilter.value.includes(f.category))
-  }
-  if (factorTypeFilter.value !== 'all') {
-    list = list.filter(f => f.factor_type === factorTypeFilter.value)
-  }
-  // Sort by |IC| desc
-  return list.slice(0, 100)
-})
-
-const pools = ref<any[]>([])
-
-async function loadFactors() {
-  loading.value = true
+async function openPicker() {
+  showPicker.value = true; pickerSearch.value = ''; pickerLoading.value = true
   try {
     const resp = await factorsApi.listFactorsWithIC(stockPool.value || undefined) as any
-    factors.value = (resp.factors || [])
-      .filter((f: any) => f.status !== 'deleted' && f.ic_mean != null)
-      .slice(0, 500)
-  } catch (e) { console.error('Failed to load factors:', e) }
-  finally { loading.value = false }
-}
-
-async function loadPools() {
-  try {
-    const resp = await factorsApi.listStockPools() as any
-    pools.value = resp.pools || []
+    pickerFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
   } catch { /* ignored */ }
+  finally { pickerLoading.value = false }
 }
 
-function toggleSelect(name: string) {
+function togglePickerFactor(name: string) {
   const s = selectedFactors.value
   if (s.has(name)) s.delete(name); else s.add(name)
   selectedFactors.value = new Set(s)
+  router.replace({ query: { factors: [...s].join(',') } })
 }
 
-function selectAll() {
-  filteredFactors.value.forEach(f => selectedFactors.value.add(f.factor_name))
-  selectedFactors.value = new Set(selectedFactors.value)
-}
+function removeFactor(name: string) { togglePickerFactor(name) }
 
-function clearSelection() {
-  selectedFactors.value = new Set()
-}
-
-// ── Analysis Panel ────────────────────────────────────────────────
-
-const activeTab = ref('ic')
-const analysisResult = ref<any>(null)
-const analysisLoading = ref(false)
-const neutralization = ref<'none' | 'market_cap' | 'industry'>('none')
-
-const tabs = [
-  { key: 'ic', label: 'IC Analysis', icon: '📊' },
-  { key: 'group', label: 'Group Returns', icon: '📈' },
-  { key: 'decay', label: 'Decay', icon: '⏳' },
-  { key: 'correlation', label: 'Correlation', icon: '🔗' },
-  { key: 'fama-macbeth', label: 'Fama-MacBeth', icon: '📐' },
-  { key: 'rolling', label: 'Rolling IC', icon: '🔄' },
-  { key: 'attribution', label: 'Attribution', icon: '🎯' },
-  { key: 'regime', label: 'Market Regime', icon: '🌤️' },
-  { key: 'stress', label: 'Stress Test', icon: '💥' },
-]
-
-async function analyzeFactor(name: string) {
-  if (!name) return
-  analysisLoading.value = true
-  analysisResult.value = null
-  try {
-    const resp = await factorsApi.analysis(name, stockPool.value || undefined) as any
-    analysisResult.value = resp
-    await nextTick()
-    renderAnalysisChart()
-  } catch (e: any) {
-    console.error('Analysis failed:', e)
-  } finally {
-    analysisLoading.value = false
-  }
-}
-
-// ── Charts ──────────────────────────────────────────────────────────
-
-let chart: echarts.ECharts | null = null
-
-function renderAnalysisChart() {
-  const el = document.getElementById('workbench-chart')
-  if (!el || !analysisResult.value) return
-  chart?.dispose()
-  chart = echarts.init(el)
-
-  const r = analysisResult.value
-
-  if (activeTab.value === 'ic') {
-    renderICChart(chart, r)
-  } else if (activeTab.value === 'group') {
-    renderGroupChart(chart, r)
-  } else if (activeTab.value === 'decay') {
-    renderDecayChart(chart, r)
-  } else if (activeTab.value === 'correlation') {
-    renderCorrelationChart(chart, r)
-  }
-}
-
-async function loadRegimeData() {
-  const selected = Array.from(selectedFactors.value)
-  if (selected.length !== 1) return
-  analysisLoading.value = true
-  try {
-    const resp = await advancedAnalysisApi.regimeAnalysis(selected[0], { stock_pool: stockPool.value }) as any
-    analysisResult.value = resp
-    await nextTick()
-    renderRegimeChart()
-  } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Failed to load')
-  } finally {
-    analysisLoading.value = false
-  }
-}
-
-function renderRegimeChart() {
-  const el = document.getElementById('workbench-chart')
-  if (!el || !analysisResult.value) return
-  chart?.dispose()
-  chart = echarts.init(el)
-
-  const r = analysisResult.value
-  const regimes = ['bull', 'bear', 'neutral']
-  const labels = ['Bull', 'Bear', 'Neutral']
-  const icMeans = regimes.map(reg => r[reg]?.ic_mean || 0)
-  const icIRs = regimes.map(reg => r[reg]?.ic_ir || 0)
-
-  chart.setOption({
-    title: { text: 'IC by Market Regime', textStyle: { fontSize: 13 } },
-    tooltip: { trigger: 'axis' },
-    grid: { top: 40, right: 16, bottom: 30, left: 50 },
-    xAxis: { type: 'category', data: labels },
-    yAxis: { type: 'value', axisLabel: { formatter: (v: number) => v.toFixed(3) } },
-    series: [
-      { name: 'IC', type: 'bar', data: icMeans, itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' } },
-      { name: 'IR', type: 'line', data: icIRs, itemStyle: { color: '#f59e0b' }, lineStyle: { width: 3 } },
-    ],
-  })
-}
-
-async function loadStressData() {
-  const selected = Array.from(selectedFactors.value)
-  if (selected.length !== 1) return
-  analysisLoading.value = true
-  try {
-    const resp = await advancedAnalysisApi.stressTest({ factor_name: selected[0], stock_pool: stockPool.value }) as any
-    analysisResult.value = resp
-    await nextTick()
-    renderStressChart()
-  } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Failed to load')
-  } finally {
-    analysisLoading.value = false
-  }
-}
-
-function renderStressChart() {
-  const el = document.getElementById('workbench-chart')
-  if (!el || !analysisResult.value?.scenarios) return
-  chart?.dispose()
-  chart = echarts.init(el)
-
-  const scenarios = analysisResult.value.scenarios
-  const names = Object.keys(scenarios)
-  const descs = names.map(n => scenarios[n].description)
-  const icVals = names.map(n => scenarios[n].ic_mean ?? 0)
-
-  chart.setOption({
-    title: { text: 'Stress Test Results', textStyle: { fontSize: 13 } },
-    tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
-      const i = arr[0]?.dataIndex
-      return `${descs[i]}<br/>Days: ${scenarios[names[i]]?.n_dates}<br/>IC: ${icVals[i]?.toFixed(4)}`
-    }},
-    grid: { top: 40, right: 16, bottom: 30, left: 100 },
-    xAxis: { type: 'value', axisLabel: { formatter: (v: number) => v.toFixed(3) } },
-    yAxis: { type: 'category', data: names, axisLabel: { fontSize: 10 } },
-    series: [{
-      type: 'bar', data: icVals,
-      itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' },
-    }],
-  })
-}
-
-function renderICChart(chart: echarts.ECharts, r: any) {
-  const icData = r.ic_series || []
-  chart.setOption({
-    title: { text: `IC Time Series — ${r.factor_name || ''}`, textStyle: { fontSize: 13 } },
-    tooltip: { trigger: 'axis' },
-    grid: { top: 40, right: 16, bottom: 30, left: 50 },
-    xAxis: { type: 'category', data: icData.map((d: any) => d.date?.slice(5, 10) || ''), axisLabel: { fontSize: 10, rotate: 45 } },
-    yAxis: { type: 'value', scale: true, axisLabel: { fontSize: 10, formatter: (v: number) => v.toFixed(3) } },
-    visualMap: { show: false, pieces: [{ gt: 0, color: '#059669' }, { lt: 0, color: '#dc2626' }] },
-    series: [{
-      type: 'bar', data: icData.map((d: any) => +d.ic.toFixed(4)),
-      barMaxWidth: 8,
-    }],
-    graphic: [{
-      type: 'text', left: 52, top: 8, style: { text: `IC=${r.ic_stats?.ic_mean?.toFixed(4) || ''}  IR=${r.ic_stats?.ic_ir?.toFixed(2) || ''}`, fill: '#888', font: '11px sans-serif' }
-    }]
-  })
-}
-
-function renderGroupChart(chart: echarts.ECharts, r: any) {
-  const gs = r.group_summary || []
-  chart.setOption({
-    title: { text: 'Group Returns', textStyle: { fontSize: 13 } },
-    tooltip: { trigger: 'axis' },
-    grid: { top: 40, right: 16, bottom: 30, left: 50 },
-    xAxis: { type: 'category', data: gs.map((g: any) => g.group) },
-    yAxis: { type: 'value', axisLabel: { formatter: (v: number) => (v * 100).toFixed(2) + '%' } },
-    series: [{
-      type: 'bar', data: gs.map((g: any) => +(g.mean_return || 0).toFixed(6)),
-      itemStyle: { color: (p: any) => p.value > 0 ? '#059669' : '#dc2626' },
-      label: { show: true, position: 'top', formatter: (p: any) => (p.value * 100).toFixed(2) + '%' },
-    }],
-  })
-}
-
-function renderDecayChart(chart: echarts.ECharts, r: any) {
-  const decay = r.decay || []
-  chart.setOption({
-    title: { text: 'IC Decay', textStyle: { fontSize: 13 } },
-    tooltip: { trigger: 'axis' },
-    grid: { top: 40, right: 16, bottom: 30, left: 50 },
-    xAxis: { type: 'category', data: decay.map((d: any) => `lag ${d.lag}`) },
-    yAxis: { type: 'value', scale: true },
-    series: [{
-      type: 'line', data: decay.map((d: any) => +d.ic.toFixed(4)),
-      smooth: true, areaStyle: { opacity: 0.2 },
-      itemStyle: { color: '#3b82f6' },
-    }],
-  })
-}
-
-function renderCorrelationChart(chart: echarts.ECharts, r: any) {
-  const peers = r.peer_correlation || []
-  const labels = peers.map((p: any) => p.factor)
-  const values = peers.map((p: any) => +p.correlation.toFixed(3))
-  chart.setOption({
-    title: { text: 'Top Factor Correlations', textStyle: { fontSize: 13 } },
-    tooltip: { trigger: 'axis' },
-    grid: { top: 40, right: 16, bottom: 30, left: 100 },
-    xAxis: { type: 'value', min: -1, max: 1 },
-    yAxis: { type: 'category', data: labels, axisLabel: { fontSize: 10 } },
-    series: [{
-      type: 'bar', data: values,
-      itemStyle: { color: (p: any) => p.value > 0 ? 'rgba(5,150,105,0.7)' : 'rgba(220,38,38,0.7)' },
-      barMaxWidth: 20,
-    }],
-  })
-}
-
-// ── Action Panel ────────────────────────────────────────────────────
-
-async function batchAnalyze() {
-  if (selectedFactors.value.size < 2 || selectedFactors.value.size > 10) {
-    alert('Please select 2-10 factors for batch analysis')
-    return
-  }
-  const names = Array.from(selectedFactors.value)
-  analysisLoading.value = true
-  analysisResult.value = null
-  try {
-    const resp = await factorsApi.batchAnalyze({ factors: names, stock_pool: stockPool.value }) as any
-    analysisResult.value = resp
-    await nextTick()
-    renderAnalysisChart()
-  } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Batch analysis failed')
-  } finally {
-    analysisLoading.value = false
-  }
-}
-
-function addToComparison() {
-  if (selectedFactors.value.size < 2) {
-    alert('Please select at least 2 factors for comparison')
-    return
-  }
-  const names = Array.from(selectedFactors.value)
-  router.push({ path: '/factor-comparison', query: { factors: names.join(',') } })
-}
-
-function addToCombination() {
-  if (selectedFactors.value.size < 2) {
-    alert('Please select at least 2 factors')
-    return
-  }
-  const names = Array.from(selectedFactors.value)
-  router.push({ path: '/factor-combination', query: { factors: names.join(',') } })
-}
-
-function runBacktest() {
-  if (selectedFactors.value.size === 0) return
-  if (selectedFactors.value.size === 1) {
-    const name = Array.from(selectedFactors.value)[0]
-    router.push(`/factor/${encodeURIComponent(name)}/backtest`)
-  } else {
-    const names = Array.from(selectedFactors.value)
-    router.push({ path: '/factor-group-backtest', query: { factors: names.join(',') } })
-  }
-}
-
-async function runOptimizer(method: string = 'mvo') {
-  const selected = Array.from(selectedFactors.value)
-  if (selected.length < 2) {
-    alert('Please select at least 2 factors')
-    return
-  }
-  try {
-    const resp = await advancedAnalysisApi.optimizeWeights({
-      factors: selected,
-      stock_pool: stockPool.value,
-      method,
-      risk_aversion: 3.0,
-      max_weight: 0.5,
-    }) as any
-    alert(`Weight Optimization Result (${method}):\n` +
-      Object.entries(resp.weights || {}).map(([f, w]) => `  ${f}: ${(w as number * 100).toFixed(1)}%`).join('\n') +
-      `\n\nSharpe: ${resp.portfolio_metrics?.sharpe_ratio}`)
-  } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Optimization failed')
-  }
-}
-
-function addFavorite(name: string) {
-  // Add single selected factor to favorites
-  if (!name) {
-    if (selectedFactors.value.size === 1) {
-      name = Array.from(selectedFactors.value)[0]
-    } else return
-  }
-  fetch(`/api/factor/favorites/${encodeURIComponent(name)}`, { method: 'POST', credentials: 'include' })
-    .then(() => alert(`Added ${name} to favorites`))
-    .catch(() => alert('Failed'))
-}
-
-// ── Keyboard shortcuts ─────────────────────────────────────────────
-
-function handleKeydown(e: KeyboardEvent) {
-  if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
-    e.preventDefault()
-    document.getElementById('factor-search')?.focus()
-  }
-  if (e.key === 'Enter' && activeTab.value && analysisResult.value) {
-    // Re-render on Enter
-    renderAnalysisChart()
-  }
-}
-
-function handleResize() {
-  chart?.resize()
+async function loadPools() {
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { /* ignored */ }
 }
 
 onMounted(() => {
-  loadFactors()
+  const param = route.query.factors as string
+  if (param) param.split(',').map(s => s.trim()).filter(Boolean).forEach(n => selectedFactors.value.add(n))
   loadPools()
-  window.addEventListener('keydown', handleKeydown)
-  window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
-  chart?.dispose()
-  chart = null
-  window.removeEventListener('keydown', handleKeydown)
-  window.removeEventListener('resize', handleResize)
+  famaChart?.dispose(); attrChart?.dispose(); corrChart?.dispose(); optChart?.dispose()
 })
 
 function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
-function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ? 'pos' : v < -0.03 ? 'neg' : '' }
 </script>
 
 <template>
   <div class="research-workbench">
     <!-- Header -->
     <div class="wb-header">
-      <h2 class="wb-title">🔬 Factor Research Workbench</h2>
+      <h2 class="wb-title">🔬 Multi-Factor Workbench</h2>
+      <div class="wb-tags">
+        <span v-for="name in Array.from(selectedFactors)" :key="name" class="wb-tag">
+          {{ name }}
+          <span class="wb-tag-remove" @click="removeFactor(name)">×</span>
+        </span>
+        <button class="wb-tag-add" @click="openPicker()">+ Add</button>
+      </div>
       <div class="wb-controls">
-        <select v-model="stockPool" @change="loadFactors()" class="wb-select">
+        <select v-model="stockPool" class="wb-select">
           <option value="">All Stocks</option>
-          <option v-for="p in pools" :key="p.id" :value="p.id">{{ p.name }}</option>
+          <option v-for="p in pools" :key="p.name" :value="p.name">{{ p.name }}</option>
         </select>
-        <select v-model="factorTypeFilter" @change="loadFactors()" class="wb-select">
-          <option value="all">All Types</option>
-          <option value="time_series">Time-Series</option>
-          <option value="cross_sectional">Cross-Sectional</option>
-        </select>
+        <button class="wb-btn-sm" @click="router.push('/factor-screening')">← Screening</button>
       </div>
     </div>
 
-    <!-- Three-panel layout -->
-    <div class="wb-body">
-      <!-- Left: Factor List -->
-      <div class="wb-panel wb-panel-left">
-        <div class="panel-header">
-          <input id="factor-search" v-model="searchQuery" placeholder="Search factors... (/)" class="wb-search" />
-          <div class="wb-category-filters">
-            <span v-for="cat in categories" :key="cat"
-                  class="cat-chip" :class="{ active: categoryFilter.includes(cat) }"
-                  @click="toggleCategory(cat)">
-              {{ cat }}
-            </span>
+    <!-- Factor Picker Modal -->
+    <div v-if="showPicker" class="picker-overlay" @click.self="showPicker = false">
+      <div class="picker-modal">
+        <div class="picker-header"><h3>Add Factors</h3><button class="picker-close" @click="showPicker = false">✕</button></div>
+        <input v-model="pickerSearch" placeholder="Search factors..." class="picker-search" />
+        <div class="picker-list">
+          <div v-for="f in pickerFiltered" :key="f.factor_name" class="picker-item" :class="{ selected: selectedFactors.has(f.factor_name) }" @click="togglePickerFactor(f.factor_name)">
+            <input type="checkbox" :checked="selectedFactors.has(f.factor_name)" />
+            <span class="picker-name">{{ f.factor_name }}</span>
+            <span class="picker-ic">{{ f.ic_mean != null ? (f.ic_mean * 100).toFixed(2) + '%' : '—' }}</span>
           </div>
-          <div class="wb-selection">
-            <span>Selected: {{ selectedFactors.size }}</span>
-            <button @click="selectAll" class="wb-btn-sm">Select All</button>
-            <button @click="clearSelection" class="wb-btn-sm">Clear</button>
+          <div v-if="pickerLoading" class="picker-empty">Loading...</div>
+          <div v-if="!pickerLoading && pickerFiltered.length === 0" class="picker-empty">No factors found</div>
+        </div>
+        <div class="picker-footer"><span>{{ selectedFactors.size }} selected</span></div>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="wb-tabs">
+      <button v-for="tab in tabs" :key="tab.key" class="wb-tab" :class="{ active: activeTab === tab.key }" @click="activeTab = tab.key">
+        {{ tab.icon }} {{ tab.label }}
+      </button>
+    </div>
+
+    <!-- Error Banner -->
+    <div v-if="analysisError" class="wb-error">{{ analysisError }}</div>
+
+    <!-- Content -->
+    <div class="wb-content">
+      <!-- Fama-MacBeth -->
+      <div v-if="activeTab === 'fama-macbeth'" class="wb-panel">
+        <div class="wb-panel-header">
+          <span class="wb-panel-title">Fama-MacBeth Two-Pass Regression</span>
+          <button class="wb-btn" :disabled="analysisLoading || selectedFactors.size < 2" @click="loadFamaMacBeth()">
+            {{ analysisLoading ? 'Running...' : famaData ? '↻ Re-run' : '▶ Run Regression' }}
+          </button>
+        </div>
+        <div class="wb-chart-wrap" v-if="famaData">
+          <div id="fama-macbeth-chart" class="wb-chart"></div>
+          <div class="wb-table-wrap">
+            <table class="wb-table">
+              <thead><tr><th>Factor</th><th>Mean Coeff</th><th>SE</th><th>t-stat</th><th>p-value</th><th>Significant</th></tr></thead>
+              <tbody>
+                <tr v-for="n in famaData.factor_names" :key="n">
+                  <td class="mono">{{ n }}</td>
+                  <td class="mono">{{ (famaData.mean_coefficients?.[n] ?? 0).toFixed(6) }}</td>
+                  <td class="mono">{{ (famaData.se_coefficients?.[n] ?? 0).toFixed(6) }}</td>
+                  <td class="mono" :style="{ color: Math.abs(famaData.t_statistics?.[n] ?? 0) > 1.96 ? '#059669' : '#f59e0b' }">{{ (famaData.t_statistics?.[n] ?? 0).toFixed(2) }}</td>
+                  <td class="mono">{{ (famaData.p_values?.[n] ?? 1).toFixed(4) }}</td>
+                  <td>{{ famaData.significant?.[n] ? '✅ Yes' : '❌ No' }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
-        <div class="wb-factor-list">
-          <div v-if="loading" class="wb-loading">Loading factors...</div>
-          <div v-for="f in filteredFactors" :key="f.factor_name"
-               class="wb-factor-item"
-               :class="{ selected: selectedFactors.has(f.factor_name), 'is-pos': (f.ic_mean ?? 0) > 0, 'is-neg': (f.ic_mean ?? 0) < 0 }"
-               @click="toggleSelect(f.factor_name)"
-               @dblclick="analyzeFactor(f.factor_name)">
-            <input type="checkbox" :checked="selectedFactors.has(f.factor_name)" @click.stop="toggleSelect(f.factor_name)" />
-            <span class="wb-factor-name" :title="f.factor_name">{{ f.factor_name }}</span>
-            <span class="wb-factor-ic" :class="icClass(f.ic_mean)">{{ fmtPct(f.ic_mean) }}</span>
-          </div>
-        </div>
+        <div v-else class="wb-placeholder">Select 2+ factors, then click "Run Regression"</div>
       </div>
 
-      <!-- Center: Analysis -->
-      <div class="wb-panel wb-panel-center">
-        <!-- Tabs -->
-        <div class="wb-tabs">
-          <button v-for="tab in tabs" :key="tab.key"
-                  class="wb-tab" :class="{ active: activeTab === tab.key }"
-                  @click="activeTab = tab.key; renderAnalysisChart()">
-            {{ tab.icon }} {{ tab.label }}
+      <!-- Attribution -->
+      <div v-if="activeTab === 'attribution'" class="wb-panel">
+        <div class="wb-panel-header">
+          <span class="wb-panel-title">Factor Attribution (Time-Series Regression)</span>
+          <button class="wb-btn" :disabled="analysisLoading || selectedFactors.size < 2" @click="loadAttribution()">
+            {{ analysisLoading ? 'Running...' : attributionData ? '↻ Re-run' : '▶ Run Attribution' }}
           </button>
         </div>
-
-        <!-- Neutralization toggle -->
-        <div class="wb-neutralization">
-          <label>Neutralization:</label>
-          <button :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'">Raw</button>
-          <button :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'">Mkt-Cap Neutral</button>
-          <button :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'">Industry Neutral</button>
-        </div>
-
-        <!-- Chart area -->
-        <div class="wb-chart-area">
-          <div v-if="analysisLoading" class="wb-chart-loading">Loading analysis...</div>
-          <div id="workbench-chart" class="wb-chart"></div>
-          <div v-if="!analysisResult && !analysisLoading" class="wb-placeholder">
-            <p v-if="activeTab === 'regime' || activeTab === 'stress'">
-              Select a single factor, then click below to load
-            </p>
-            <p v-else>
-              Double-click a factor on the left to analyze
-            </p>
-            <p class="hint" v-if="activeTab === 'regime'">
-              <button @click="loadRegimeData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">Load Regime Analysis</button>
-            </p>
-            <p class="hint" v-if="activeTab === 'stress'">
-              <button @click="loadStressData()" class="wb-btn-sm" :disabled="selectedFactors.size !== 1">Load Stress Test</button>
-            </p>
-            <p class="hint" v-else>Or select factors and switch tabs to view</p>
-            <p class="hint" style="margin-top:12px;color:#64748b;font-size:11px;">
-              Tip: Double-click any factor for quick IC analysis. Select 2+ factors for comparison or combination.
-            </p>
+        <div class="wb-chart-wrap" v-if="attributionData">
+          <div id="attribution-chart" class="wb-chart"></div>
+          <div class="wb-table-wrap">
+            <table class="wb-table">
+              <thead><tr><th>Factor</th><th>Contribution</th><th>Beta</th><th>% of Total</th></tr></thead>
+              <tbody>
+                <tr v-for="c in attributionData.contributions" :key="c.factor">
+                  <td class="mono">{{ c.factor }}</td>
+                  <td class="mono" :style="{ color: c.contribution > 0 ? '#059669' : '#dc2626' }">{{ (c.contribution * 100).toFixed(3) }}%</td>
+                  <td class="mono">{{ c.beta?.toFixed(4) }}</td>
+                  <td class="mono">{{ c.pct_of_total?.toFixed(1) }}%</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="wb-table-summary">
+              Total Return: {{ (attributionData.total_return * 100).toFixed(2) }}% | Alpha: {{ (attributionData.alpha * 100).toFixed(2) }}% | R²: {{ attributionData.r_squared?.toFixed(4) }}
+            </div>
           </div>
         </div>
-
-        <!-- Key metrics bar -->
-        <div v-if="analysisResult" class="wb-metrics">
-          <div class="metric" v-if="analysisResult.ic_stats">
-            <span class="metric-label">IC</span>
-            <span class="metric-value" :class="icClass(analysisResult.ic_stats.ic_mean)">{{ analysisResult.ic_stats.ic_mean?.toFixed(4) }}</span>
-          </div>
-          <div class="metric" v-if="analysisResult.ic_stats">
-            <span class="metric-label">IR</span>
-            <span class="metric-value">{{ analysisResult.ic_stats.ic_ir?.toFixed(2) }}</span>
-          </div>
-          <div class="metric" v-if="analysisResult.ic_stats">
-            <span class="metric-label">IC+%</span>
-            <span class="metric-value">{{ fmtPct(analysisResult.ic_stats.ic_positive_ratio) }}</span>
-          </div>
-          <div class="metric" v-if="analysisResult.ic_stats">
-            <span class="metric-label">Monotonicity</span>
-            <span class="metric-value">{{ analysisResult.ic_stats.monotonicity?.toFixed(2) }}</span>
-          </div>
-          <div class="metric" v-if="analysisResult.stats">
-            <span class="metric-label">LS Sharpe</span>
-            <span class="metric-value">{{ analysisResult.stats.ls_sharpe?.toFixed(2) }}</span>
-          </div>
-          <div class="metric" v-if="analysisResult.stats">
-            <span class="metric-label">Max DD</span>
-            <span class="metric-value neg">{{ (analysisResult.stats.max_drawdown * 100)?.toFixed(1) }}%</span>
-          </div>
-          <div class="metric" v-if="analysisResult.ic_stats">
-            <span class="metric-label">Quality</span>
-            <span class="metric-value good">{{ analysisResult.ic_stats.quality_score?.toFixed(0) }}</span>
-          </div>
-        </div>
+        <div v-else class="wb-placeholder">Select 2+ factors, then click "Run Attribution"</div>
       </div>
 
-      <!-- Right: Actions -->
-      <div class="wb-panel wb-panel-right">
-        <div class="panel-header">
-          <h3>Actions</h3>
-        </div>
-        <div class="wb-actions">
-          <button class="wb-action-btn" @click="batchAnalyze()" :disabled="selectedFactors.size < 2 || selectedFactors.size > 10">
-            📈 Batch Analyze
-          </button>
-          <button class="wb-action-btn" @click="addToComparison()" :disabled="selectedFactors.size < 2">
-            📊 Add to Comparison
-          </button>
-          <button class="wb-action-btn" @click="addToCombination()" :disabled="selectedFactors.size < 2">
-            🔗 Add to Combination
-          </button>
-          <button class="wb-action-btn" @click="runBacktest()" :disabled="selectedFactors.size === 0">
-            ⚙️ Run Backtest
-          </button>
-          <button class="wb-action-btn" @click="addFavorite(selectedFactors.size === 1 ? Array.from(selectedFactors)[0] : '')" :disabled="selectedFactors.size > 1">
-            ⭐ Favorite
-          </button>
-          <hr />
-          <!-- Weight Optimization -->
-          <div class="action-section-label">Weight Optimization</div>
-          <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('mvo')" :disabled="selectedFactors.size < 2">
-            📐 MVO
-          </button>
-          <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('risk_parity')" :disabled="selectedFactors.size < 2">
-            ⚖️ Risk Parity
-          </button>
-          <button class="wb-action-btn wb-action-btn-sm" @click="runOptimizer('ic_weight')" :disabled="selectedFactors.size < 2">
-            🔢 IC-Weighted
-          </button>
-          <hr />
-          <button class="wb-action-btn" @click="router.push(`/factor/${encodeURIComponent(Array.from(selectedFactors)[0])}`)" :disabled="selectedFactors.size !== 1">
-            🔍 Deep Analysis
-          </button>
-          <button class="wb-action-btn" @click="router.push({ path: '/factor-screening' })">
-            🔎 Screening
-          </button>
-          <button class="wb-action-btn" @click="router.push('/factor-editor')">
-            ✏️ Factor Editor
-          </button>
-          <button class="wb-action-btn" @click="router.push('/factor-mining')">
-            ⛏️ Factor Mining
-          </button>
-          <button class="wb-action-btn" @click="router.push('/factor-dashboard')">
-            📋 Dashboard
-          </button>
-          <button class="wb-action-btn" @click="router.push('/factor-monitoring')">
-            📡 Monitoring
-          </button>
-          <button class="wb-action-btn" @click="router.push('/factor-knowledge-graph')">
-            🔗 Knowledge Graph
+      <!-- Correlation Matrix -->
+      <div v-if="activeTab === 'correlation'" class="wb-panel">
+        <div class="wb-panel-header">
+          <span class="wb-panel-title">Factor Correlation Matrix (Spearman)</span>
+          <button class="wb-btn" :disabled="analysisLoading || selectedFactors.size < 2" @click="loadCorrelation()">
+            {{ analysisLoading ? 'Loading...' : corrData ? '↻ Refresh' : '▶ Load Matrix' }}
           </button>
         </div>
+        <div class="wb-chart-wrap" v-if="corrData">
+          <div id="correlation-chart" class="wb-chart"></div>
+        </div>
+        <div v-else class="wb-placeholder">Select 2+ factors, then click "Load Matrix"</div>
+      </div>
 
-        <!-- Quick stats for selected -->
-        <div v-if="selectedFactors.size > 0" class="wb-selected-summary">
-          <h4>Selected Factors</h4>
-          <div v-for="name in Array.from(selectedFactors)" :key="name" class="selected-item">
-            <span>{{ name }}</span>
-            <button @click="toggleSelect(name)" class="remove-btn">×</button>
+      <!-- Weight Optimizer -->
+      <div v-if="activeTab === 'optimizer'" class="wb-panel">
+        <div class="wb-panel-header">
+          <span class="wb-panel-title">Portfolio Weight Optimization</span>
+          <div class="wb-opt-controls">
+            <select v-model="optMethod" class="wb-select-sm">
+              <option value="mvo">MVO (Markowitz)</option>
+              <option value="risk_parity">Risk Parity</option>
+              <option value="ic_weight">IC-Weighted</option>
+              <option value="ir_weight">IR-Weighted</option>
+              <option value="equal_weight">Equal Weight</option>
+            </select>
+            <button class="wb-btn" :disabled="analysisLoading || selectedFactors.size < 2" @click="runOptimizer()">
+              {{ analysisLoading ? 'Optimizing...' : optResult ? '↻ Re-run' : '▶ Optimize' }}
+            </button>
           </div>
         </div>
+        <div class="wb-chart-wrap" v-if="optResult">
+          <div id="optimizer-chart" class="wb-chart"></div>
+          <div class="wb-table-wrap">
+            <table class="wb-table">
+              <thead><tr><th>Factor</th><th>Weight</th><th>Mean Ret</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr></thead>
+              <tbody>
+                <tr v-for="(w, n) in optResult.weights" :key="n">
+                  <td class="mono">{{ n }}</td>
+                  <td class="mono" style="color: #3b82f6; font-weight: 600">{{ (w * 100).toFixed(1) }}%</td>
+                  <td class="mono">{{ optResult.factor_stats?.[n]?.mean_return?.toFixed(6) ?? '—' }}</td>
+                  <td class="mono">{{ optResult.factor_stats?.[n]?.volatility?.toFixed(4) ?? '—' }}</td>
+                  <td class="mono">{{ optResult.factor_stats?.[n]?.sharpe?.toFixed(3) ?? '—' }}</td>
+                  <td class="mono">{{ ((optResult.factor_stats?.[n]?.max_drawdown ?? 0) * 100).toFixed(2) }}%</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="wb-table-summary">
+              Portfolio — Total Return: {{ (optResult.portfolio_metrics?.total_return * 100).toFixed(2) }}% | Annual: {{ (optResult.portfolio_metrics?.annual_return * 100).toFixed(2) }}% | Vol: {{ (optResult.portfolio_metrics?.annual_volatility * 100).toFixed(2) }}% | Sharpe: {{ optResult.portfolio_metrics?.sharpe_ratio?.toFixed(2) }}
+            </div>
+          </div>
+        </div>
+        <div v-else class="wb-placeholder">Select 2+ factors, choose method, then click "Optimize"</div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.research-workbench {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  background: #0f172a;
-  color: #e2e8f0;
-}
+.research-workbench { display: flex; flex-direction: column; height: 100vh; background: #0f172a; color: #e2e8f0; }
 
-.wb-header {
-  display: flex;
-  align-items: center;
-  padding: 8px 16px;
-  background: #1e293b;
-  border-bottom: 1px solid #334155;
-}
+/* Header */
+.wb-header { display: flex; align-items: center; padding: 8px 16px; background: #1e293b; border-bottom: 1px solid #334155; gap: 12px; }
+.wb-title { font-size: 16px; font-weight: 600; margin: 0; white-space: nowrap; }
 
-.wb-title {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 0;
-}
+/* Tags */
+.wb-tags { display: flex; align-items: center; gap: 6px; flex: 1; overflow-x: auto; }
+.wb-tag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; background: #1e3a5f; border: 1px solid #3b82f6; border-radius: 4px; font-size: 11px; font-family: monospace; white-space: nowrap; }
+.wb-tag-remove { cursor: pointer; color: #94a3b8; font-size: 13px; line-height: 1; }
+.wb-tag-remove:hover { color: #f87171; }
+.wb-tag-add { background: none; border: 1px dashed #475569; border-radius: 4px; padding: 3px 8px; color: #94a3b8; font-size: 11px; cursor: pointer; }
+.wb-tag-add:hover { border-color: #3b82f6; color: #3b82f6; }
 
-.wb-controls {
-  margin-left: auto;
-  display: flex;
-  gap: 8px;
-}
+/* Controls */
+.wb-controls { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.wb-select { background: #334155; border: 1px solid #475569; border-radius: 4px; padding: 4px 8px; color: #e2e8f0; font-size: 12px; }
+.wb-btn-sm { background: #334155; border: 1px solid #475569; border-radius: 4px; padding: 4px 10px; color: #e2e8f0; font-size: 12px; cursor: pointer; }
+.wb-btn-sm:hover { background: #475569; }
 
-.wb-select {
-  background: #334155;
-  border: 1px solid #475569;
-  border-radius: 4px;
-  padding: 4px 8px;
-  color: #e2e8f0;
-  font-size: 12px;
-}
+/* Picker Modal */
+.picker-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 300; }
+.picker-modal { background: #1e293b; border: 1px solid #334155; border-radius: 8px; width: 500px; max-height: 70vh; display: flex; flex-direction: column; }
+.picker-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid #334155; }
+.picker-header h3 { margin: 0; font-size: 14px; }
+.picker-close { background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 16px; }
+.picker-search { width: calc(100% - 32px); margin: 8px 16px; background: #334155; border: 1px solid #475569; border-radius: 4px; padding: 6px 10px; color: #e2e8f0; font-size: 13px; }
+.picker-list { flex: 1; overflow-y: auto; max-height: 40vh; padding: 4px 0; }
+.picker-item { display: flex; align-items: center; gap: 8px; padding: 6px 16px; cursor: pointer; }
+.picker-item:hover { background: #334155; }
+.picker-item.selected { background: #1e3a5f; }
+.picker-name { flex: 1; font-size: 12px; font-family: monospace; }
+.picker-ic { font-size: 11px; color: #94a3b8; min-width: 50px; text-align: right; }
+.picker-empty { text-align: center; padding: 20px; color: #64748b; font-size: 12px; }
+.picker-footer { display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; border-top: 1px solid #334155; font-size: 12px; color: #94a3b8; }
 
-.wb-body {
-  display: flex;
-  flex: 1;
-  overflow: hidden;
-}
+/* Tabs */
+.wb-tabs { display: flex; gap: 2px; padding: 8px 16px 0; background: #0f172a; overflow-x: auto; }
+.wb-tab { background: #1e293b; border: 1px solid #334155; border-bottom: none; border-radius: 6px 6px 0 0; padding: 6px 12px; color: #94a3b8; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.wb-tab.active { background: #1e293b; border-color: #3b82f6; color: #e2e8f0; }
+.wb-tab:hover:not(.active) { background: #334155; }
 
-.wb-panel {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
+/* Error */
+.wb-error { padding: 8px 16px; background: #7f1d1d; color: #fca5a5; font-size: 12px; }
 
-.wb-panel-left {
-  width: 260px;
-  min-width: 220px;
-  border-right: 1px solid #334155;
-}
+/* Content */
+.wb-content { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+.wb-panel { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.wb-panel-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: #1e293b; border-bottom: 1px solid #334155; }
+.wb-panel-title { font-size: 13px; font-weight: 600; color: #e2e8f0; }
 
-.wb-panel-center {
-  flex: 1;
-  min-width: 400px;
-}
+/* Button */
+.wb-btn { background: #3b82f6; border: none; border-radius: 4px; padding: 6px 14px; color: white; font-size: 12px; cursor: pointer; font-weight: 600; }
+.wb-btn:hover:not(:disabled) { background: #2563eb; }
+.wb-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.wb-panel-right {
-  width: 240px;
-  min-width: 200px;
-  border-left: 1px solid #334155;
-}
+/* Chart */
+.wb-chart-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.wb-chart { width: 100%; height: 50%; min-height: 250px; }
+.wb-table-wrap { flex: 1; overflow: auto; padding: 8px 16px; }
+.wb-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.wb-table th { text-align: left; padding: 6px 8px; color: #94a3b8; font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid #334155; }
+.wb-table td { padding: 5px 8px; border-bottom: 1px solid #1e293b; }
+.wb-table .mono { font-family: monospace; font-size: 10px; }
+.wb-table-summary { margin-top: 8px; padding: 6px 10px; background: #1e293b; border-radius: 4px; font-size: 11px; color: #94a3b8; }
 
-.panel-header {
-  padding: 8px 12px;
-  background: #1e293b;
-  border-bottom: 1px solid #334155;
-}
+/* Optimizer controls */
+.wb-opt-controls { display: flex; align-items: center; gap: 8px; }
+.wb-select-sm { background: #334155; border: 1px solid #475569; border-radius: 4px; padding: 4px 8px; color: #e2e8f0; font-size: 11px; }
 
-.wb-search {
-  width: 100%;
-  background: #334155;
-  border: 1px solid #475569;
-  border-radius: 4px;
-  padding: 6px 10px;
-  color: #e2e8f0;
-  font-size: 13px;
-  outline: none;
-}
-
-.wb-search:focus {
-  border-color: #3b82f6;
-}
-
-.wb-category-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.cat-chip {
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 10px;
-  background: #334155;
-  cursor: pointer;
-  user-select: none;
-}
-
-.cat-chip.active {
-  background: #3b82f6;
-}
-
-.wb-selection {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.wb-btn-sm {
-  background: #334155;
-  border: none;
-  border-radius: 3px;
-  padding: 2px 8px;
-  color: #e2e8f0;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.wb-btn-sm:hover {
-  background: #475569;
-}
-
-.wb-factor-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 4px;
-}
-
-.wb-factor-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  transition: background 0.1s;
-}
-
-.wb-factor-item:hover {
-  background: #1e293b;
-}
-
-.wb-factor-item.selected {
-  background: #1e3a5f;
-  outline: 1px solid #3b82f6;
-}
-
-.wb-factor-name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wb-factor-ic {
-  font-family: monospace;
-  font-size: 11px;
-  min-width: 52px;
-  text-align: right;
-}
-
-.wb-factor-ic.pos { color: #059669; }
-.wb-factor-ic.neg { color: #dc2626; }
-
-.wb-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 8px 12px;
-  background: #1e293b;
-  border-bottom: 1px solid #334155;
-  overflow-x: auto;
-}
-
-.wb-tab {
-  background: transparent;
-  border: none;
-  padding: 6px 12px;
-  border-radius: 4px;
-  color: #94a3b8;
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.wb-tab:hover { background: #334155; }
-.wb-tab.active { background: #3b82f6; color: white; }
-
-.wb-neutralization {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  background: #1e293b;
-  font-size: 12px;
-}
-
-.wb-neutralization button {
-  background: #334155;
-  border: 1px solid #475569;
-  padding: 3px 10px;
-  border-radius: 3px;
-  color: #e2e8f0;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.wb-neutralization button.active {
-  background: #3b82f6;
-  border-color: #3b82f6;
-}
-
-.wb-chart-area {
-  flex: 1;
-  position: relative;
-  min-height: 300px;
-}
-
-.wb-loading, .wb-chart-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 40px;
-  color: #64748b;
-  font-size: 13px;
-}
-.wb-chart-loading {
-  position: absolute;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.8);
-  z-index: 10;
-}
-
-.wb-chart {
-  width: 100%;
-  height: 100%;
-  min-height: 300px;
-}
-
-.wb-placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: #64748b;
-  font-size: 14px;
-}
-
-.wb-placeholder .hint {
-  font-size: 12px;
-  margin-top: 8px;
-  color: #475569;
-}
-
-.wb-metrics {
-  display: flex;
-  gap: 16px;
-  padding: 8px 12px;
-  background: #1e293b;
-  border-top: 1px solid #334155;
-  flex-wrap: wrap;
-}
-
-.metric {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.metric-label {
-  font-size: 10px;
-  color: #64748b;
-  text-transform: uppercase;
-}
-
-.metric-value {
-  font-size: 14px;
-  font-weight: 600;
-  font-family: monospace;
-}
-
-.metric-value.pos { color: #059669; }
-.metric-value.neg { color: #dc2626; }
-.metric-value.good { color: #3b82f6; }
-
-.wb-actions {
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.wb-action-btn {
-  background: #334155;
-  border: 1px solid #475569;
-  padding: 8px 12px;
-  border-radius: 4px;
-  color: #e2e8f0;
-  font-size: 12px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.wb-action-btn:hover:not(:disabled) {
-  background: #3b82f6;
-  border-color: #3b82f6;
-}
-
-.wb-action-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.wb-action-btn-sm {
-  padding: 5px 8px !important;
-  font-size: 11px !important;
-}
-
-.action-section-label {
-  font-size: 10px;
-  color: #64748b;
-  text-transform: uppercase;
-  margin: 4px 0 2px;
-  letter-spacing: 0.5px;
-}
-
-.wb-selected-summary {
-  padding: 8px;
-  border-top: 1px solid #334155;
-  margin-top: auto;
-  max-height: 200px;
-  overflow-y: auto;
-}
-
-.wb-selected-summary h4 {
-  font-size: 12px;
-  margin: 0 0 4px;
-  color: #94a3b8;
-}
-
-.selected-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 2px 4px;
-  font-size: 11px;
-  background: #334155;
-  border-radius: 3px;
-  margin-bottom: 2px;
-}
-
-.remove-btn {
-  background: none;
-  border: none;
-  color: #dc2626;
-  font-size: 14px;
-  cursor: pointer;
-  padding: 0 4px;
-}
+/* Placeholder */
+.wb-placeholder { flex: 1; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 14px; }
 </style>
