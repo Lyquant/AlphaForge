@@ -153,16 +153,17 @@ let rollingChart: echarts.ECharts | null = null
 let regimeChart: echarts.ECharts | null = null
 let stressChart: echarts.ECharts | null = null
 
-// ── Advanced Single-Factor Analysis ──
+// ── Advanced Single-Factor Analysis (auto-loaded lazily) ──
 const rollingIC = ref<any>(null)
 const rollingLoading = ref(false)
 const regimeData = ref<any>(null)
 const regimeLoading = ref(false)
 const stressData = ref<any>(null)
 const stressLoading = ref(false)
+const advancedLoaded = ref(false)
 
 async function loadRollingIC() {
-  if (!factorName.value || rollingIC.value) return
+  if (!factorName.value || rollingIC.value || rollingLoading.value) return
   rollingLoading.value = true
   try {
     const resp = await advancedAnalysisApi.rollingIC(factorName.value, { stock_pool: undefined, window: 60, step: 20 }) as any
@@ -192,7 +193,7 @@ function renderRollingICChart() {
 }
 
 async function loadRegime() {
-  if (!factorName.value || regimeData.value) return
+  if (!factorName.value || regimeData.value || regimeLoading.value) return
   regimeLoading.value = true
   try {
     const resp = await advancedAnalysisApi.regimeAnalysis(factorName.value, { stock_pool: undefined }) as any
@@ -225,7 +226,7 @@ function renderRegimeChart() {
 }
 
 async function loadStress() {
-  if (!factorName.value || stressData.value) return
+  if (!factorName.value || stressData.value || stressLoading.value) return
   stressLoading.value = true
   try {
     const resp = await advancedAnalysisApi.stressTest({ factor_name: factorName.value, stock_pool: undefined }) as any
@@ -383,6 +384,16 @@ async function runAnalysis() {
 watch(() => [route.params.factor, route.query.lib], () => { runAnalysis() })
 
 onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize) })
+// Auto-load advanced analysis after main result renders
+watch(() => result.value, async (r) => {
+  if (r && !advancedLoaded.value) {
+    advancedLoaded.value = true
+    await nextTick()
+    loadRollingIC()
+    loadRegime()
+    loadStress()
+  }
+}, { once: true })
 onUnmounted(() => { disposeCharts(); decayTrendChart?.dispose(); decayTrendChart = null; window.removeEventListener('keydown', handleKeydown); window.removeEventListener('resize', handleResize) })
 
 function goBack() {
@@ -810,7 +821,7 @@ function handleResize() {
           </button>
         </div>
         <div id="rolling-ic-chart" style="height: 200px;"></div>
-        <div v-if="!rollingIC && !rollingLoading" class="empty">Click "Load" to compute rolling IC</div>
+        <div v-if="!rollingIC && !rollingLoading" class="empty">Auto-loading rolling IC...</div>
         <div v-if="rollingLoading" class="empty">Computing rolling IC...</div>
       </div>
 
@@ -823,7 +834,7 @@ function handleResize() {
           </button>
         </div>
         <div id="regime-chart" style="height: 220px;"></div>
-        <div v-if="!regimeData && !regimeLoading" class="empty">Click "Load" to see IC performance across Bull/Bear/Neutral regimes</div>
+        <div v-if="!regimeData && !regimeLoading" class="empty">Auto-loading regime analysis...</div>
         <div v-if="regimeLoading" class="empty">Loading regime analysis...</div>
       </div>
 
@@ -836,7 +847,7 @@ function handleResize() {
           </button>
         </div>
         <div id="stress-chart" style="height: 220px;"></div>
-        <div v-if="!stressData && !stressLoading" class="empty">Click "Load" to test factor under market crash, rally, high vol, low liquidity</div>
+        <div v-if="!stressData && !stressLoading" class="empty">Auto-loading stress test...</div>
         <div v-if="stressLoading" class="empty">Running stress test...</div>
       </div>
 

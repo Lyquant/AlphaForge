@@ -36,17 +36,9 @@ export const factorsApi = {
   portfolioWalkForward: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; scheme?: string; train_months?: number; test_months?: number; embargo_days?: number }) =>
     api.post('/factor/portfolio/walk-forward', data),
 
-  // Batch Walk-Forward
-  batchWalkForward: (data: { factors: string[]; stock_pool?: string; scheme?: string; train_months?: number; test_months?: number; embargo_days?: number }) =>
-    api.post('/factor/risk/batch-walk-forward', data),
-  batchWalkForwardProgress: () =>
-    api.get('/factor/risk/batch-walk-forward/progress'),
-
   // Custom Factor
   evaluateCustomFactor: (data: { expression: string; factor_name: string; symbols?: string[]; start_date?: string; end_date?: string }) =>
     api.post('/factor/custom/evaluate', data),
-  saveCustomFactor: (data: { expression: string; factor_name: string; symbols?: string[]; start_date?: string; end_date?: string }) =>
-    api.post('/factor/custom/save', data),
   saveCustomFactor: (data: { expression: string; factor_name: string; symbols?: string[]; start_date?: string; end_date?: string }) =>
     api.post('/factor/custom/save', data),
 
@@ -162,12 +154,6 @@ export const advancedAnalysisApi = {
   // Factor Knowledge Graph
   knowledgeGraph: (params?: { stock_pool?: string; min_correlation?: number; top_n?: number }) =>
     api.get('/factor/knowledge-graph', { params }),
-}
-
-// Add batch backtest alias for batch eval page
-export const batchBacktestApi = {
-  run: (params: { stock_pool?: string }) =>
-    api.post('/factor/backtest/batch', null, { params }),
 }
 
 export const factorStrategyApi = {

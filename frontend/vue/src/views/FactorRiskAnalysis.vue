@@ -434,6 +434,8 @@ onMounted(async () => {
   const preFactor = route.query.factor as string
   if (preFactor) {
     factorName.value = preFactor
+    // Auto-run analysis when navigated from another page
+    await nextTick()
     loadTab(activeTab.value)
   }
 
