@@ -143,7 +143,9 @@ function csGoToAnalysis(name: string) { router.push(`/factor/${encodeURIComponen
 function csGoToCombination() {
   if (!csResult.value?.top_factors?.length) return
   const passed = csResult.value.top_factors.filter((f: any) => f.passed).map((f: any) => f.name)
-  if (passed.length) router.push({ path: '/factor-combination', query: { factors: passed.join(',') } })
+  // If no factors passed, allow combining all top factors for manual review
+  const factors = passed.length > 0 ? passed : csResult.value.top_factors.map((f: any) => f.name)
+  router.push({ path: '/factor-combination', query: { factors: factors.join(',') } })
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -280,7 +282,7 @@ onUnmounted(stop)
                 <td><strong>{{ f.score.toFixed(1) }}</strong></td>
                 <td>
                   <button class="btn btn-xs" @click="csGoToAnalysis(f.name)">IC</button>
-                  <button v-if="f.passed" class="btn btn-xs btn-primary" @click="csGoToCombination()">Combine</button>
+                  <button class="btn btn-xs" :class="f.passed ? 'btn-primary' : ''" @click="csGoToCombination()" :title="f.passed ? 'Combine passed factors' : 'Combine for manual review'">{{ f.passed ? 'Combine' : 'Combine*' }}</button>
                 </td>
               </tr>
             </tbody>

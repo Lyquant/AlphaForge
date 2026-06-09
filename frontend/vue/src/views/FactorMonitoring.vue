@@ -3,8 +3,11 @@
  * Factor Monitoring — health dashboard with IC drift detection.
  */
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { advancedAnalysisApi, factorsApi } from '@/services/factors'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+
+const router = useRouter()
 
 const factors = ref<any[]>([])
 const loading = ref(false)
@@ -126,7 +129,7 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
           </tr>
         </thead>
         <tbody>
-          <tr v-for="f in factors" :key="f.factor_name" class="clickable-row">
+          <tr v-for="f in factors" :key="f.factor_name" class="clickable-row" @click="router.push(`/factor/${encodeURIComponent(f.factor_name)}`)">
             <td class="mono">{{ f.factor_name }}</td>
             <td>
               <span class="status-badge" :class="'status-' + f.status">

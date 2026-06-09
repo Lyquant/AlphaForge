@@ -829,7 +829,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 
           <!-- Progress -->
           <div v-if="wfBatchLoading || wfBatchProgress.status === 'running'" class="progress-bar-compact" style="margin-top: 8px;">
-            <div class="progress-fill" :style="{ width: (wfBatchProgress.completed / Math.max(wfBatchProgress.total, 1) * 100) + '%' }"></div>
+            <div class="progress-fill" :style="{ width: (wfBatchProgress.total > 0 ? (wfBatchProgress.completed / wfBatchProgress.total * 100) : 0) + '%' }"></div>
             <span class="progress-pct">{{ wfBatchProgress.completed }}/{{ wfBatchProgress.total }}</span>
           </div>
         </div>
