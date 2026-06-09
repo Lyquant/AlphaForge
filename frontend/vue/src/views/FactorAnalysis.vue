@@ -397,8 +397,14 @@ async function reAnalyze() {
     await api.post(`/factor/analysis/${encodeURIComponent(factorName.value)}/compute`, null, {
       params: { stock_pool: '' },
     })
-    // Poll for completion (simple delay, then refresh)
-    await new Promise(r => setTimeout(r, 3000))
+    // Poll for completion (5s interval, max 30 attempts = 2.5min)
+    for (let i = 0; i < 30; i++) {
+      await new Promise(r => setTimeout(r, 5000))
+      try {
+        const status = await api.get(`/factor/analysis/${encodeURIComponent(factorName.value)}/compute/progress`) as any
+        if (status.status === 'completed' || status.status === 'failed') break
+      } catch { /* progress endpoint may not be ready yet */ }
+    }
     await runAnalysis()
   } catch (e: any) {
     error.value = e?.response?.data?.detail || 'Re-analysis failed'
