@@ -35,6 +35,8 @@ const routes = [
   { path: '/factor-notes', name: 'FactorNotes', component: () => import('../views/FactorNotes.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-walk-forward', name: 'WalkForwardValidation', component: () => import('../views/WalkForwardValidation.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-stress-test', name: 'StressTesting', component: () => import('../views/StressTesting.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-stats', name: 'FactorStats', component: () => import('../views/FactorStats.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-compute-jobs', name: 'FactorComputeJobs', component: () => import('../views/FactorComputeJobs.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-factory', name: 'StrategyFactory', component: () => import('../views/StrategyFactory.vue'), meta: { topMenu: '/ml' } },
 
   // Agent / ML

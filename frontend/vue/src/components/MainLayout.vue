@@ -56,6 +56,7 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'WeightOptimizationAnalysis', label: 'Weight Optimization', path: '/weight-optimization', icon: 'compare' },
       { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
       { key: 'FactorTesting', label: 'Factor Testing', path: '/factor-testing', icon: 'compare' },
+      { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
     ] },
     { title: 'Portfolio', items: [
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
@@ -69,6 +70,7 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorNotes', label: 'Research Notes', path: '/factor-notes', icon: 'workspace' },
       { key: 'FactorKnowledgeGraph', label: 'Knowledge Graph', path: '/factor-knowledge-graph', icon: 'strategies' },
       { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'catalog' },
+      { key: 'FactorComputeJobs', label: 'Compute Jobs', path: '/factor-compute-jobs', icon: 'kanban' },
     ] },
   ],
   '/ml': [
@@ -151,6 +153,8 @@ const activeKey = computed(() => {
   if (route.path === '/factor-notes') return 'FactorNotes'
   if (route.path === '/factor-walk-forward') return 'WalkForwardValidation'
   if (route.path === '/factor-stress-test') return 'StressTesting'
+  if (route.path === '/factor-stats') return 'FactorStats'
+  if (route.path === '/factor-compute-jobs') return 'FactorComputeJobs'
   if (route.path === '/factor-knowledge-graph') return 'FactorKnowledgeGraph'
   if (route.path === '/factor-strategies' || route.path.startsWith('/factor-strategy/')) return 'FactorStrategies'
   if (route.path === '/factor-combination') return 'FactorCombination'
