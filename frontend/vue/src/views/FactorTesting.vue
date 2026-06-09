@@ -160,7 +160,10 @@ onMounted(async () => {
   await loadPools()
   await loadJobs()
   const preFactors = route.query.factors as string
-  if (preFactors) { selectedFactors.value = preFactors.split(',').map(s => s.trim()).filter(Boolean); currentView.value = 'create' }
+  if (preFactors) {
+    selectedFactors.value = preFactors.split(',').map(s => s.trim()).filter(Boolean)
+    runTest()
+  }
 })
 </script>
 
@@ -173,8 +176,8 @@ onMounted(async () => {
         <span class="stats">Run IC evaluations on factor candidates</span>
       </div>
       <div style="display: flex; gap: 8px;">
+        <button class="btn btn-sm btn-primary" @click="router.push('/factor-screening')" title="Factor Screening">← Screening to Select Factors</button>
         <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back</button>
-        <button v-if="currentView === 'list'" class="btn btn-primary btn-sm" @click="currentView = 'create'">+ New Test</button>
       </div>
     </div>
 
@@ -248,42 +251,9 @@ onMounted(async () => {
       </template>
 
       <template v-if="currentView === 'create' && !running && (!result || result.length === 0)">
-        <div class="layout">
-          <div class="left-panel">
-            <div class="card">
-              <div class="card-header"><span class="card-title">Config</span></div>
-              <select v-model="stockPool" class="input-full">
-                <option value="">All Stocks</option>
-                <option v-for="p in pools" :key="p.name" :value="p.name">{{ p.name }}</option>
-              </select>
-              <label style="font-size:11px;color:var(--text2);margin-top:8px;display:block">Benchmark</label>
-              <input v-model="benchmark" class="input-full" placeholder="000300" />
-            </div>
-            <div class="card">
-              <div class="card-header"><span class="card-title">Select Factors ({{ selectedFactors.length }})</span></div>
-              <input v-model="factorSearch" class="input-full" placeholder="Search..." />
-              <div class="factor-list">
-                <div v-for="f in filteredFactors" :key="f.factor_name"
-                     class="factor-item" :class="{ selected: selectedFactors.includes(f.factor_name) }"
-                     @click="toggleFactor(f.factor_name)">
-                  <span class="factor-name">{{ f.factor_name }}</span>
-                  <span class="factor-ic" :class="icClass(f.ic_mean)">{{ f.ic_mean != null ? (f.ic_mean * 100).toFixed(2) + '%' : '—' }}</span>
-                </div>
-              </div>
-            </div>
-            <button class="btn btn-primary" :disabled="running || selectedFactors.length < 1" @click="runTest">
-              {{ running ? 'Running...' : 'Run Test' }}
-            </button>
-          </div>
-          <div class="right-panel">
-            <div class="card">
-              <div class="card-header"><span class="card-title">Preview</span></div>
-              <p v-if="selectedFactors.length === 0" class="empty-state">Select at least 1 factor</p>
-              <div v-else class="selected-tags">
-                <span v-for="f in selectedFactors" :key="f" class="selected-tag">{{ f }}</span>
-              </div>
-            </div>
-          </div>
+        <div class="placeholder">
+          <p>No test running. Select factors from Screening to start.</p>
+          <button class="btn btn-primary btn-sm" style="margin-top: 12px;" @click="router.push('/factor-screening')">→ Go to Screening</button>
         </div>
       </template>
     </template>

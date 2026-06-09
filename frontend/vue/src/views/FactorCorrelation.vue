@@ -279,7 +279,7 @@ onMounted(async () => {
   await loadFactors()
   await loadJobs()
 
-  // Pre-select from query params (from Screening)
+  // Pre-select from query params (from Screening) and auto-compute
   const preFactors = route.query.factors as string
   if (preFactors) {
     selectedFactors.value = preFactors.split(',').map(s => s.trim()).filter(Boolean)
@@ -341,9 +341,8 @@ import api from '@/services/client'
         <span class="stats">Detect redundant factors by pairwise correlation</span>
       </div>
       <div style="display: flex; gap: 8px;">
-        <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Factor Screening">Screening</button>
+        <button class="btn btn-sm btn-primary" @click="router.push('/factor-screening')" title="Factor Screening">← Screening to Select Factors</button>
         <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back to List</button>
-        <button v-if="currentView === 'list'" class="btn btn-primary btn-sm" @click="currentView = 'create'">+ New Analysis</button>
       </div>
     </div>
 
@@ -408,7 +407,7 @@ import api from '@/services/client'
     <template v-if="currentView === 'create' || currentView === 'detail'">
       <!-- Results first if available -->
       <div v-if="error" class="error-banner">{{ error }}</div>
-      <div v-if="loading" class="placeholder"><div class="spinner"></div><p>Computing correlation matrix...</p></div>
+      <div v-else-if="loading" class="placeholder"><div class="spinner"></div><p>Computing correlation matrix...</p></div>
 
       <template v-else-if="matrix.length > 0">
         <div class="layout">
@@ -461,65 +460,12 @@ import api from '@/services/client'
       </template>
 
       <!-- No results yet (create mode) -->
-      <div v-else-if="currentView === 'create'" class="placeholder">
+      <div v-else class="placeholder">
         <p v-if="selectedFactors.length < 2">
-          Select at least 2 factors from the <strong>Factors</strong> section below and click <strong>Compute Matrix</strong>.
+          Select factors from Screening to compute correlation matrix.
         </p>
         <p v-else class="hint">High correlation (>0.7) means factors are saying the same thing — consider removing redundant ones.</p>
       </div>
-
-      <!-- Factor Selection (only in create mode, below results) -->
-      <template v-if="currentView === 'create'">
-        <div class="layout" style="margin-top: 16px;">
-          <div class="left-panel">
-            <div class="card">
-              <div class="card-header">
-                <span class="card-title">Select Factors</span>
-                <span class="badge">{{ selectedFactors.length }}/30</span>
-              </div>
-              <input v-model="factorSearch" class="search-input" placeholder="Search factors..." />
-              <div class="factor-list">
-                <div v-for="f in filteredFactors" :key="f.factor_name"
-                     class="factor-item" :class="{ selected: selectedFactors.includes(f.factor_name) }"
-                     @click="toggleFactor(f.factor_name)">
-                  <span class="factor-name" :title="f.factor_name">{{ f.factor_name }}</span>
-                  <span class="factor-ic">{{ fmtPct(f.ic_mean) }}</span>
-                </div>
-                <div v-if="filteredFactors.length === 0" class="empty-list">No factors found</div>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-header"><span class="card-title">Configuration</span></div>
-              <div class="config-section">
-                <div class="config-row"><label>Stock Pool</label>
-                  <select v-model="stockPool">
-                    <option value="">All Stocks</option>
-                    <option v-for="p in pools" :key="p.id" :value="p.name">{{ p.name }}</option>
-                  </select>
-                </div>
-                <div class="config-row"><label>Start Date</label><input v-model="startDate" type="date" /></div>
-                <div class="config-row"><label>End Date</label><input v-model="endDate" type="date" /></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="right-panel">
-            <div class="card">
-              <div class="card-header">
-                <span class="card-title">Selected Factors</span>
-                <button class="btn btn-primary btn-sm" :disabled="loading || selectedFactors.length < 2" @click="computeCorrelation">
-                  {{ loading ? 'Computing...' : 'Compute Matrix' }}
-                </button>
-              </div>
-              <div v-if="selectedFactors.length === 0" class="empty-list" style="padding: 20px;">No factors selected</div>
-              <div class="selected-tags" v-else>
-                <span v-for="f in selectedFactors" :key="f" class="selected-tag">{{ f }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </template>
     </template>
   </div>
 </template>

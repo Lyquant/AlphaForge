@@ -457,6 +457,29 @@ const stats = computed(() => ({
   selected: selectedFactors.value.size,
   favorites: favorites.value.size,
 }))
+
+// ── Analysis Dropdown ──
+const showAnalyzeMenu = ref(false)
+
+function goToAnalysis(path: string, minFactors: number) {
+  if (selectedFactors.value.size < minFactors) {
+    alert(`Select at least ${minFactors} factor${minFactors > 1 ? 's' : ''} for this analysis`)
+    return
+  }
+  router.push({ path, query: { factors: [...selectedFactors.value].join(',') } })
+  showAnalyzeMenu.value = false
+}
+
+function goToSingleFactorAnalysis(page: string) {
+  // For pages that work with a single factor (Risk, etc.)
+  if (selectedFactors.value.size < 1) {
+    alert('Select at least 1 factor')
+    return
+  }
+  const first = [...selectedFactors.value][0]
+  router.push({ path: page, query: { factor: first } })
+  showAnalyzeMenu.value = false
+}
 </script>
 
 <template>
@@ -469,22 +492,40 @@ const stats = computed(() => ({
         <span v-if="btHasRun" class="stats">· Backtest cached</span>
       </div>
       <div class="header-actions">
-        <button class="btn btn-sm" :class="selectedFactors.size > 0 ? 'btn-primary' : ''" @click="goToWorkbench" :disabled="selectedFactors.size === 0" title="Deep analysis of selected factors">
-          🔬 Workbench ({{ selectedFactors.size }})
-        </button>
+        <!-- Analyze Dropdown — central entry point for all analysis types -->
+        <div class="dropdown-wrap" @click.outside="showAnalyzeMenu = false">
+          <button class="btn btn-sm btn-primary" :disabled="selectedFactors.size === 0" @click="showAnalyzeMenu = !showAnalyzeMenu">
+            📊 Analyze ({{ selectedFactors.size }}) ▾
+          </button>
+          <div v-if="showAnalyzeMenu" class="analyze-dropdown">
+            <div class="dropdown-section">
+              <span class="dropdown-section-label">Comparison</span>
+              <button class="dropdown-item" @click="goToAnalysis('/factor-comparison', 2)">📈 Factor Comparison</button>
+              <button class="dropdown-item" @click="goToAnalysis('/factor-correlation', 2)">🔗 Correlation Matrix</button>
+            </div>
+            <div class="dropdown-section">
+              <span class="dropdown-section-label">Regression</span>
+              <button class="dropdown-item" @click="goToAnalysis('/fama-macbeth', 2)">🔬 Fama-MacBeth Regression</button>
+              <button class="dropdown-item" @click="goToAnalysis('/factor-attribution', 2)">📊 Factor Attribution</button>
+            </div>
+            <div class="dropdown-section">
+              <span class="dropdown-section-label">Optimization</span>
+              <button class="dropdown-item" @click="goToAnalysis('/weight-optimization', 2)">⚖️ Weight Optimization</button>
+              <button class="dropdown-item" @click="goToAnalysis('/factor-group-backtest', 1)">📋 Group Backtest</button>
+            </div>
+            <div class="dropdown-section">
+              <span class="dropdown-section-label">Validation</span>
+              <button class="dropdown-item" @click="goToSingleFactorAnalysis('/factor-risk')">🛡️ Risk Analysis</button>
+              <button class="dropdown-item" @click="goToSingleFactorAnalysis('/factor-testing')">🧪 Factor Testing</button>
+            </div>
+          </div>
+        </div>
+
         <button class="btn btn-sm" @click="saveToPool" :disabled="selectedFactors.size === 0" title="Save selected factors as a factor pool">
           📦 Save to Pool ({{ selectedFactors.size }})
         </button>
-        <button class="btn btn-sm" @click="router.push('/factor-group-backtest')" title="Batch Backtest">⚡ Batch Backtest</button>
-        <button class="btn btn-sm" @click="router.push('/factor-risk')" title="Risk & Validation Analysis">🛡️ Risk</button>
-        <button class="btn btn-sm" :disabled="selectedFactors.size < 2" @click="goToComparison">
-          Compare ({{ selectedFactors.size }})
-        </button>
-        <button class="btn btn-sm" :disabled="selectedFactors.size < 2" @click="goToCorrelation">
-          Correlation ({{ selectedFactors.size }})
-        </button>
-        <button class="btn btn-primary btn-sm" :disabled="selectedFactors.size === 0" @click="goToCombination">
-          Combine ({{ selectedFactors.size }})
+        <button class="btn btn-sm" :disabled="selectedFactors.size === 0" @click="goToCombination">
+          🔗 Combine ({{ selectedFactors.size }})
         </button>
       </div>
     </div>
@@ -700,6 +741,21 @@ const stats = computed(() => ({
 .page-header h2 { margin: 0; font-size: 18px; }
 .stats { font-size: 11px; color: var(--text2); margin-left: 12px; }
 .header-actions { display: flex; gap: 8px; }
+
+/* Analyze Dropdown */
+.dropdown-wrap { position: relative; }
+.analyze-dropdown {
+  position: absolute; top: 100%; right: 0; z-index: 100;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4); padding: 8px 0; min-width: 220px;
+}
+.dropdown-section { padding: 0 8px; }
+.dropdown-section-label { display: block; font-size: 9px; text-transform: uppercase; color: var(--text2); padding: 4px 8px 2px; letter-spacing: 0.05em; }
+.dropdown-item {
+  display: block; width: 100%; text-align: left; padding: 6px 10px; border: none; background: none;
+  color: var(--text); font-size: 12px; cursor: pointer; border-radius: 4px;
+}
+.dropdown-item:hover { background: var(--hover); }
 
 .layout { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
 .filters-panel { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; max-height: calc(100vh - 100px); overflow-y: auto; }
