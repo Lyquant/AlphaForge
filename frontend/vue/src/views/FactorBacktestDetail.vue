@@ -5,6 +5,7 @@
  */
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 import * as echarts from 'echarts'
 import { factorsApi, factorBacktestApi } from '@/services/factors'
 
@@ -252,6 +253,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 
 <template>
   <div>
+    <ResearchWorkflowNav />
     <!-- Header -->
     <div class="page-header">
       <div>

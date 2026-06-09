@@ -47,6 +47,8 @@ export const factorsApi = {
     api.post('/factor/custom/evaluate', data),
   saveCustomFactor: (data: { expression: string; factor_name: string; symbols?: string[]; start_date?: string; end_date?: string }) =>
     api.post('/factor/custom/save', data),
+  saveCustomFactor: (data: { expression: string; factor_name: string; symbols?: string[]; start_date?: string; end_date?: string }) =>
+    api.post('/factor/custom/save', data),
 
   // Compute History
   listComputeJobs: (status?: string, limit?: number) =>
@@ -73,6 +75,10 @@ export const factorsApi = {
   // Custom Factor Editor (legacy alias)
   computeCustom: (data: { expression: string; stock_pool?: string; start_date?: string; end_date?: string; factor_name?: string; save?: boolean }) =>
     api.post('/factor/custom/evaluate', data),
+
+  // Workflow Stage
+  updateWorkflowStage: (factorName: string, stage: string) =>
+    api.patch(`/factor/workflow-stage/${encodeURIComponent(factorName)}`, null, { params: { stage } }),
 
   // Save Pool — persist selected stocks from combination/backtest as a stock pool
   savePool: (data: { name: string; description?: string; stock_pool?: string }) =>

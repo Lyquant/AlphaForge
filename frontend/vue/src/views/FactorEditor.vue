@@ -21,6 +21,7 @@ const startDate = ref('')
 const endDate = ref('')
 const saveFactor = ref(false)
 const loading = ref(false)
+const saving = ref(false)
 const error = ref('')
 
 // Result
@@ -151,10 +152,23 @@ function renderChart() {
   })
 }
 
-function saveAndRegister() {
-  if (!result.value) return
-  saveFactor.value = true
-  compute()
+async function saveAndRegister() {
+  if (!result.value || !expression.value.trim()) return
+  saving.value = true
+  try {
+    const resp = await factorsApi.saveCustomFactor({
+      expression: expression.value.trim(),
+      stock_pool: stockPool.value || undefined,
+      start_date: startDate.value || undefined,
+      end_date: endDate.value || undefined,
+      factor_name: factorName.value || undefined,
+    }) as any
+    result.value.saved = true
+    result.value.factor_name = resp.factor_name
+    result.value.factor_id = resp.factor_id
+  } catch (e: any) {
+    error.value = 'Save failed: ' + (e?.response?.data?.detail || e.message)
+  } finally { saving.value = false }
 }
 
 function goToAnalysis(name: string) {
@@ -230,7 +244,9 @@ onMounted(async () => {
             <button class="btn btn-primary btn-sm" :disabled="loading || !expression" @click="compute">
               {{ loading ? 'Computing...' : 'Compute' }}
             </button>
-            <button class="btn btn-sm" :disabled="!result" @click="saveAndRegister">Save & Register</button>
+            <button class="btn btn-sm" :disabled="!result || saving || result.saved" @click="saveAndRegister">
+              {{ saving ? 'Saving...' : result.saved ? '✅ Saved' : 'Save & Register' }}
+            </button>
           </div>
         </div>
 

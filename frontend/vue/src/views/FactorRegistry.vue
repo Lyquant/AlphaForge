@@ -9,7 +9,7 @@ import ResearchWorkflowNav from '../components/ResearchWorkflowNav.vue'
 
 interface Factor {
   id: string; factor: string; category: string; description: string
-  status: string; source: string; factor_type: string; created_at: string | null
+  status: string; source: string; factor_type: string; workflow_stage: string; created_at: string | null
   ic_mean: number | null; ic_ir: number | null; ic_positive_ratio: number | null
   symbol_count: number | null; date_count: number | null; coverage: number | null; computed_at: string | null
   quality_score: number
@@ -43,6 +43,7 @@ const { items: factors, loading, searchQuery, filtered, load: loadFactors } = us
       status: f.status || 'active',
       source: f.source || 'manual',
       factor_type: f.factor_type || 'time_series',
+      workflow_stage: f.workflow_stage || 'discovery',
       created_at: f.created_at || null,
       ic_mean: f.ic_mean,
       ic_ir: f.ic_ir,
@@ -233,6 +234,30 @@ async function toggleStatus(factor: string) {
   } catch (e) { console.error('toggle status failed:', e) }
 }
 
+const STAGES = [
+  { value: 'discovery', label: 'Discovery', icon: '🔍' },
+  { value: 'evaluation', label: 'Evaluation', icon: '📊' },
+  { value: 'backtest', label: 'Backtest', icon: '🧪' },
+  { value: 'deployed', label: 'Deployed', icon: '🚀' },
+  { value: 'monitoring', label: 'Monitoring', icon: '🛡️' },
+]
+
+function stageInfo(stage: string) { return STAGES.find(s => s.value === stage) || STAGES[0] }
+
+function nextStage(current: string): string {
+  const idx = STAGES.findIndex(s => s.value === current)
+  return idx < STAGES.length - 1 ? STAGES[idx + 1].value : current
+}
+
+async function advanceStage(f: Factor) {
+  const ns = nextStage(f.workflow_stage)
+  if (ns === f.workflow_stage) return
+  try {
+    await factorsApi.updateWorkflowStage(f.factor, ns)
+    f.workflow_stage = ns
+  } catch (e: any) { console.error('advance stage failed:', e) }
+}
+
 // ── Confirm Dialog ──
 const confirmState = ref({ visible: false, title: '', message: '', confirmText: '', danger: false })
 const pendingAction = ref<(() => void) | null>(null)
@@ -311,6 +336,7 @@ const computeMsg = computed(() => {
 
 const healthFilter = ref('')
 const familyFilter = ref('')
+const stageFilter = ref('')
 const sortBy = ref<'factor' | 'ic' | 'ir'>('factor')
 const categoryFilter = ref('')
 const quickFilter = ref('')
@@ -377,6 +403,10 @@ const sorted = computed(() => {
 
   if (healthFilter.value && healthFilter.value !== 'all') {
     items = items.filter(f => f.health_status === healthFilter.value)
+  }
+
+  if (stageFilter.value) {
+    items = items.filter(f => f.workflow_stage === stageFilter.value)
   }
 
   if (sortBy.value === 'ic') items.sort((a, b) => (b.ic_mean ?? -999) - (a.ic_mean ?? -999))
@@ -616,6 +646,10 @@ function fmtDuration(seconds: number) {
         <option value="warning">🟡 Warning</option>
         <option value="critical">🔴 Critical</option>
       </select>
+      <select v-model="stageFilter" class="filter-select" title="Filter by workflow stage">
+        <option value="">All Stages</option>
+        <option v-for="s in STAGES" :key="s.value" :value="s.value">{{ s.icon }} {{ s.label }}</option>
+      </select>
       <div v-if="selectedFactors.size > 0" class="selection-bar">
         <span>{{ selectedFactors.size }} selected</span>
         <button class="btn btn-xs" @click="batchAnalyzeFromRegistry()">Analyze</button>
@@ -653,6 +687,7 @@ function fmtDuration(seconds: number) {
             <th class="col-num" title="Factor coverage: fraction of date×stock grid with values">Coverage</th>
             <th class="col-date">Updated</th>
             <th class="col-status">Status</th>
+            <th class="col-stage">Stage</th>
             <th class="col-actions">Actions</th>
           </tr>
         </thead>
@@ -686,6 +721,11 @@ function fmtDuration(seconds: number) {
             <td class="col-date" :class="{ stale: isStale(f.computed_at) }">{{ fmtComputed(f.computed_at) }}</td>
             <td class="col-status">
               <span class="status-badge" :class="'status-' + f.status" @click="toggleStatus(f.factor)" style="cursor:pointer" :title="'Click to ' + (f.status === 'active' ? 'deactivate' : 'activate')">{{ f.status }}</span>
+            </td>
+            <td class="col-stage">
+              <span class="stage-badge" :class="'stage-' + f.workflow_stage" @click="advanceStage(f)" :title="'Click to advance to ' + stageInfo(nextStage(f.workflow_stage)).label" style="cursor:pointer">
+                {{ stageInfo(f.workflow_stage).icon }} {{ stageInfo(f.workflow_stage).label }}
+              </span>
             </td>
             <td class="col-actions" @click.stop>
               <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="Analyze">IC</button>
@@ -914,6 +954,7 @@ function fmtDuration(seconds: number) {
 .factor-table .col-num   { min-width: 60px; text-align: right; font-family: var(--mono); font-size: 10px; }
 .factor-table .col-date  { min-width: 65px; font-size: 10px; color: var(--text2); white-space: nowrap; }
 .factor-table .col-status { min-width: 70px; text-align: center; }
+.factor-table .col-stage { min-width: 110px; text-align: center; }
 .factor-table .col-actions { min-width: 70px; text-align: right; white-space: nowrap; }
 
 .factor-name { color: var(--primary); cursor: pointer; text-decoration: none; font-weight: 500; }
@@ -928,6 +969,14 @@ function fmtDuration(seconds: number) {
 .status-badge { font-size: 9px; padding: 1px 5px; border-radius: 3px; text-transform: capitalize; }
 .status-active { background: #dcfce7; color: #15803d; }
 .status-inactive { background: #fee2e2; color: #991b1b; }
+
+.stage-badge { font-size: 10px; padding: 2px 8px; border-radius: 4px; font-weight: 500; display: inline-block; transition: all 0.15s; }
+.stage-badge:hover { opacity: 0.8; transform: scale(1.05); }
+.stage-discovery { background: #dbeafe; color: #1e40af; }
+.stage-evaluation { background: #fef3c7; color: #92400e; }
+.stage-backtest { background: #f3e8ff; color: #7e22ce; }
+.stage-deployed { background: #dcfce7; color: #15803d; }
+.stage-monitoring { background: #e0f2fe; color: #075985; }
 
 .src-pipeline { background: #dbeafe; color: #1e40af; }
 .src-mining { background: #f3e8ff; color: #7e22ce; }

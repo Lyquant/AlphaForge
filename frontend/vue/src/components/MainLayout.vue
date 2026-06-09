@@ -57,6 +57,8 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
       { key: 'FactorTesting', label: 'Factor Testing', path: '/factor-testing', icon: 'compare' },
       { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
+      { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'compare' },
+      { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'shield' },
     ] },
     { title: 'Portfolio', items: [
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
@@ -152,6 +154,8 @@ const activeKey = computed(() => {
   if (route.path === '/factor-walk-forward') return 'WalkForwardValidation'
   if (route.path === '/factor-stress-test') return 'StressTesting'
   if (route.path === '/factor-stats') return 'FactorStats'
+  if (route.path === '/rolling-ic') return 'RollingICAnalysis'
+  if (route.path === '/factor-regime-analysis') return 'RegimeAnalysis'
   if (route.path === '/factor-compute-jobs') return 'FactorComputeJobs'
   if (route.path === '/factor-strategies' || route.path.startsWith('/factor-strategy/')) return 'FactorStrategies'
   if (route.path === '/factor-combination') return 'FactorCombination'

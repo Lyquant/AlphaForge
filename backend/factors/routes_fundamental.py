@@ -34,7 +34,7 @@ def list_factors_with_ic(stock_pool: str = "", factor_type: str = ""):
     where += " ORDER BY factor_name"
 
     f_rows = query(
-        f"SELECT factor_id, factor_name, category, description, status, source, factor_type FROM factor_registry {where}",
+        f"SELECT factor_id, factor_name, category, description, status, source, factor_type, workflow_stage FROM factor_registry {where}",
         tuple(params),
     )
 
@@ -68,6 +68,7 @@ def list_factors_with_ic(stock_pool: str = "", factor_type: str = ""):
             "status": r["status"],
             "source": r["source"],
             "factor_type": r.get("factor_type", "time_series"),
+            "workflow_stage": r.get("workflow_stage", "discovery"),
             "ic_mean": safe_float(ic["ic_mean"]) if ic and ic["ic_mean"] is not None else None,
             "ic_std": safe_float(ic["ic_std"]) if ic and ic["ic_std"] is not None else None,
             "ic_ir": safe_float(ic["ic_ir"]) if ic and ic["ic_ir"] is not None else None,
