@@ -16,17 +16,26 @@ const routes = [
   { path: '/factor-mining/:id', name: 'FactorMiningDetail', component: () => import('../views/FactorMiningDetail.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-screening', name: 'FactorScreening', component: () => import('../views/FactorScreening.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-correlation', name: 'FactorCorrelation', component: () => import('../views/FactorCorrelation.vue'), meta: { topMenu: '/factor' } },
+  // Factor Analysis
   { path: '/factor-comparison', name: 'FactorComparison', component: () => import('../views/FactorComparison.vue'), meta: { topMenu: '/factor' } },
+  { path: '/fama-macbeth', name: 'FamaMacBethAnalysis', component: () => import('../views/FamaMacBethAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-attribution', name: 'FactorAttributionAnalysis', component: () => import('../views/FactorAttributionAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/weight-optimization', name: 'WeightOptimizationAnalysis', component: () => import('../views/WeightOptimizationAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-risk', name: 'FactorRiskAnalysis', component: () => import('../views/FactorRiskAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-testing', name: 'FactorTesting', component: () => import('../views/FactorTesting.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-combination', name: 'FactorCombination', component: () => import('../views/FactorCombination.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-batch-eval', name: 'FactorBatchEval', redirect: '/factor-group-backtest' },
   { path: '/factor-pools', name: 'FactorPools', component: () => import('../views/FactorPools.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-group-backtest', name: 'FactorGroupAnalysis', component: () => import('../views/FactorGroupAnalysis.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-risk', name: 'FactorRiskAnalysis', component: () => import('../views/FactorRiskAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-editor', name: 'FactorEditor', component: () => import('../views/FactorEditor.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-versions', name: 'FactorVersions', component: () => import('../views/FactorVersions.vue'), meta: { topMenu: '/factor' } },
-  { path: '/research-workbench', name: 'ResearchWorkbench', component: () => import('../views/ResearchWorkbench.vue'), meta: { topMenu: '/factor' } },
+  // Removed: FactorVersions — merged into Registry (Fam column)
+  // Removed: ResearchWorkbench — split into individual Analysis pages
   { path: '/factor-knowledge-graph', name: 'FactorKnowledgeGraph', component: () => import('../views/FactorKnowledgeGraph.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-portfolio', redirect: '/factor-combination' },
+  { path: '/factor-monitoring', name: 'FactorMonitoring', component: () => import('../views/FactorMonitoring.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-notes', name: 'FactorNotes', component: () => import('../views/FactorNotes.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-walk-forward', name: 'WalkForwardValidation', component: () => import('../views/WalkForwardValidation.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-stress-test', name: 'StressTesting', component: () => import('../views/StressTesting.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-factory', name: 'StrategyFactory', component: () => import('../views/StrategyFactory.vue'), meta: { topMenu: '/ml' } },
 
   // Agent / ML

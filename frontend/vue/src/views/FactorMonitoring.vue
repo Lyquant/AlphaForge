@@ -1,297 +1,185 @@
 <script setup lang="ts">
 /**
- * Factor Monitoring — dashboard for tracking deployed factor health.
- * Shows IC drift, status alerts, and trend analysis.
+ * Factor Monitoring — health dashboard with IC drift detection.
  */
-import { ref, onMounted } from 'vue'
-import { advancedAnalysisApi } from '@/services/factors'
-import * as echarts from 'echarts'
+import { ref, computed, onMounted } from 'vue'
+import { advancedAnalysisApi, factorsApi } from '@/services/factors'
 
-interface MonitoredFactor {
-  factor_name: string
-  check_date: string | null
-  status: string
-  recent_ic_mean: number | null
-  historical_ic_mean: number | null
-  ic_drift: number | null
-  alerts: string[]
-}
-
-const factors = ref<MonitoredFactor[]>([])
+const factors = ref<any[]>([])
 const loading = ref(false)
-const filterStatus = ref('all')
-let chart: echarts.ECharts | null = null
+const checkAllLoading = ref(false)
+const stockPool = ref('')
+const pools = ref<any[]>([])
 
-const filteredFactors = ref<MonitoredFactor[]>([])
+const stats = computed(() => {
+  const s = { healthy: 0, warning: 0, critical: 0, notChecked: 0, total: factors.value.length }
+  for (const f of factors.value) {
+    const st = f.status || 'not_checked'
+    if (st === 'healthy') s.healthy++
+    else if (st === 'warning') s.warning++
+    else if (st === 'critical') s.critical++
+    else s.notChecked++
+  }
+  return s
+})
 
-const statusCounts = ref({ healthy: 0, warning: 0, critical: 0, not_checked: 0 })
+async function loadPools() {
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { /* ignored */ }
+}
 
 async function loadMonitoring() {
   loading.value = true
   try {
-    const resp = await advancedAnalysisApi.listMonitoring() as any
-    factors.value = resp.factors || []
-
-    // Count statuses
-    const counts = { healthy: 0, warning: 0, critical: 0, not_checked: 0 }
-    for (const f of factors.value) {
-      if (f.status in counts) counts[f.status as keyof typeof counts]++
-    }
-    statusCounts.value = counts
-
-    applyFilter()
-  } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Failed to load')
-  } finally {
-    loading.value = false
-  }
+    const resp = await advancedAnalysisApi.listMonitoring(stockPool.value || '', 500) as any
+    factors.value = (resp.factors || []).sort((a: any, b: any) => (a.factor_name || '').localeCompare(b.factor_name || ''))
+  } catch { /* ignored */ }
+  finally { loading.value = false }
 }
 
-function applyFilter() {
-  if (filterStatus.value === 'all') {
-    filteredFactors.value = factors.value
-  } else {
-    filteredFactors.value = factors.value.filter(f => f.status === filterStatus.value)
-  }
-}
-
-function statusIcon(status: string): string {
-  switch (status) {
-    case 'healthy': return '✅'
-    case 'warning': return '⚠️'
-    case 'critical': return '🚨'
-    case 'not_checked': return '⬜'
-    default: return '❌'
-  }
-}
-
-function statusColor(status: string): string {
-  switch (status) {
-    case 'healthy': return '#059669'
-    case 'warning': return '#f59e0b'
-    case 'critical': return '#dc2626'
-    default: return '#64748b'
-  }
-}
-
-async function checkFactorHealth(name: string) {
+async function checkAll() {
+  checkAllLoading.value = true
   try {
-    await advancedAnalysisApi.checkMonitoring(name)
+    await advancedAnalysisApi.checkAllMonitoring(stockPool.value || '', 60)
     await loadMonitoring()
   } catch (e: any) {
-    alert(e?.response?.data?.detail || 'Check failed')
+    alert(e?.response?.data?.detail || 'Batch check failed')
   }
+  finally { checkAllLoading.value = false }
 }
 
-onMounted(() => { loadMonitoring() })
+async function checkOne(factor: any) {
+  try {
+    await advancedAnalysisApi.checkMonitoring(factor.factor_name, { stock_pool: stockPool.value || '', lookback: 60 })
+    await loadMonitoring()
+  } catch { /* ignored */ }
+}
+
+function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
+function fmtNum(v: number | null) { return v != null ? v.toFixed(4) : '—' }
+
+function statusIcon(status: string) {
+  if (status === 'healthy') return '✓'
+  if (status === 'warning') return '⚠'
+  if (status === 'critical') return '✗'
+  return '?'
+}
+
+onMounted(async () => { await loadPools(); await loadMonitoring() })
 </script>
 
 <template>
-  <div class="monitoring-page">
-    <div class="monitoring-header">
-      <h2>📡 Factor Monitoring</h2>
-      <button class="refresh-btn" @click="loadMonitoring" :disabled="loading">
-        {{ loading ? 'Loading...' : '🔄 Refresh' }}
-      </button>
-    </div>
-
-    <!-- Status summary cards -->
-    <div class="status-summary">
-      <div class="status-card healthy" @click="filterStatus = 'healthy'" :class="{ active: filterStatus === 'healthy' }">
-        <span class="count">{{ statusCounts.healthy }}</span>
-        <span class="label">✅ Healthy</span>
+  <div>
+    <div class="page-header">
+      <div>
+        <h2>Factor Monitoring</h2>
+        <span class="stats">Health checks & IC drift detection for all factors</span>
       </div>
-      <div class="status-card warning" @click="filterStatus = 'warning'" :class="{ active: filterStatus === 'warning' }">
-        <span class="count">{{ statusCounts.warning }}</span>
-        <span class="label">⚠️ Warning</span>
-      </div>
-      <div class="status-card critical" @click="filterStatus = 'critical'" :class="{ active: filterStatus === 'critical' }">
-        <span class="count">{{ statusCounts.critical }}</span>
-        <span class="label">🚨 Critical</span>
-      </div>
-      <div class="status-card not-checked" @click="filterStatus = 'not_checked'" :class="{ active: filterStatus === 'not_checked' }">
-        <span class="count">{{ statusCounts.not_checked }}</span>
-        <span class="label">⬜ Not Checked</span>
-      </div>
-      <div class="status-card all" @click="filterStatus = 'all'" :class="{ active: filterStatus === 'all' }">
-        <span class="count">{{ factors.length }}</span>
-        <span class="label">All</span>
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <select v-model="stockPool" class="pool-select" @change="loadMonitoring">
+          <option value="">All Pools</option>
+          <option v-for="p in pools" :key="p.name" :value="p.name">{{ p.name }}</option>
+        </select>
+        <button class="btn btn-primary btn-sm" :disabled="checkAllLoading" @click="checkAll">
+          {{ checkAllLoading ? 'Checking...' : 'Check All' }}
+        </button>
+        <button class="btn btn-sm" @click="loadMonitoring">↻ Refresh</button>
       </div>
     </div>
 
-    <!-- Factor list -->
-    <div class="monitoring-list" >
-      <div v-for="f in filteredFactors" :key="f.factor_name" class="monitoring-item" :style="{ borderLeftColor: statusColor(f.status) }">
-        <div class="mi-left">
-          <span class="mi-status">{{ statusIcon(f.status) }}</span>
-          <span class="mi-name">{{ f.factor_name }}</span>
-          <span v-if="f.check_date" class="mi-date">{{ f.check_date.slice(0, 19) }}</span>
-        </div>
-        <div class="mi-center">
-          <div class="mi-metrics">
-            <span v-if="f.historical_ic_mean != null" class="mi-ic-hist">Hist IC: {{ f.historical_ic_mean.toFixed(4) }}</span>
-            <span v-if="f.recent_ic_mean != null" class="mi-ic-recent">Recent IC: {{ f.recent_ic_mean.toFixed(4) }}</span>
-            <span v-if="f.ic_drift != null" class="mi-drift" :class="{ 'drift-bad': Math.abs(f.ic_drift) > 0.01 }">
-              Drift: {{ f.ic_drift.toFixed(4) }}
-            </span>
-          </div>
-        </div>
-        <div class="mi-right">
-          <button class="check-btn" @click="checkFactorHealth(f.factor_name)">Check</button>
-        </div>
-        <!-- Alerts -->
-        <div v-if="f.alerts?.length" class="mi-alerts">
-          <div v-for="(alert, i) in f.alerts" :key="i" class="alert-msg">⚠️ {{ alert }}</div>
-        </div>
-      </div>
+    <!-- Stats Cards -->
+    <div class="stats-row">
+      <div class="stat-card"><span class="stat-value" style="color: var(--green)">{{ stats.healthy }}</span><span class="stat-label">Healthy</span></div>
+      <div class="stat-card"><span class="stat-value" style="color: var(--amber)">{{ stats.warning }}</span><span class="stat-label">Warning</span></div>
+      <div class="stat-card"><span class="stat-value" style="color: var(--red)">{{ stats.critical }}</span><span class="stat-label">Critical</span></div>
+      <div class="stat-card"><span class="stat-value">{{ stats.notChecked }}</span><span class="stat-label">Not Checked</span></div>
+      <div class="stat-card"><span class="stat-value">{{ stats.total }}</span><span class="stat-label">Total</span></div>
+    </div>
 
-      <div v-if="!filteredFactors.length && !loading" class="empty-state">
-        <p>No matching factors</p>
-      </div>
+    <!-- Table -->
+    <div v-if="loading" class="loading">Loading...</div>
+    <div v-else-if="factors.length === 0" class="empty-state">
+      <p>No factors with IC data yet. Run factor analysis to populate monitoring data.</p>
+    </div>
+    <div v-else class="card table-card">
+      <table class="af">
+        <thead>
+          <tr>
+            <th>Factor</th>
+            <th style="width:80px">Status</th>
+            <th style="width:80px">Hist IC</th>
+            <th style="width:80px">Recent IC</th>
+            <th style="width:80px">Drift</th>
+            <th>Alerts</th>
+            <th style="width:140px">Last Check</th>
+            <th style="width:60px">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="f in factors" :key="f.factor_name" class="clickable-row">
+            <td class="mono">{{ f.factor_name }}</td>
+            <td>
+              <span class="status-badge" :class="'status-' + f.status">
+                {{ statusIcon(f.status) }} {{ f.status?.replace('_', ' ') || 'unknown' }}
+              </span>
+            </td>
+            <td class="mono">{{ fmtNum(f.historical_ic_mean) }}</td>
+            <td class="mono" :style="{ color: f.recent_ic_mean != null && f.historical_ic_mean != null && ((f.recent_ic_mean > 0 && f.recent_ic_mean < f.historical_ic_mean) || (f.recent_ic_mean < 0 && f.recent_ic_mean > f.historical_ic_mean)) ? '#dc2626' : undefined }">
+              {{ fmtNum(f.recent_ic_mean) }}
+            </td>
+            <td class="mono" :style="{ color: f.ic_drift != null && Math.abs(f.ic_drift) > 0.02 ? '#dc2626' : undefined }">
+              {{ fmtNum(f.ic_drift) }}
+            </td>
+            <td>
+              <span v-for="(alert, i) in (f.alerts || [])" :key="i" class="alert-badge">{{ alert }}</span>
+              <span v-if="!f.alerts?.length" class="text-muted">—</span>
+            </td>
+            <td class="mono">{{ fmtDate(f.check_date || '') }}</td>
+            <td>
+              <button class="btn btn-xs" :title="`Check ${f.factor_name}`" @click="checkOne(f)">↻</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </div>
 </template>
 
 <style scoped>
-.monitoring-page {
-  padding: 20px;
-  background: #0f172a;
-  min-height: 100vh;
-  color: #e2e8f0;
-}
+.page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.page-header h2 { margin: 0; font-size: 18px; }
+.stats { font-size: 11px; color: var(--text2); margin-left: 12px; }
+.pool-select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 12px; }
 
-.monitoring-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-}
+.stats-row { display: flex; gap: 8px; margin-bottom: 16px; }
+.stat-card { flex: 1; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; text-align: center; }
+.stat-value { font-size: 22px; font-weight: 700; display: block; }
+.stat-label { font-size: 11px; color: var(--text2); }
 
-.monitoring-header h2 {
-  font-size: 20px;
-  margin: 0;
-}
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+.table-card { overflow-x: auto; padding: 0; }
+.af { width: 100%; border-collapse: collapse; font-size: 11px; white-space: nowrap; }
+.af th { text-align: left; padding: 7px 8px; color: var(--text2); font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.af td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.clickable-row:hover td { background: var(--hover); }
 
-.refresh-btn {
-  background: #3b82f6;
-  border: none;
-  padding: 8px 16px;
-  border-radius: 6px;
-  color: white;
-  cursor: pointer;
-}
+.status-badge { font-size: 10px; padding: 2px 8px; border-radius: 3px; color: white; text-transform: capitalize; }
+.status-healthy { background: var(--green); }
+.status-warning { background: var(--amber); }
+.status-critical { background: var(--red); }
+.status-not_checked { background: #555; }
+.status-unknown { background: #666; }
 
-.status-summary {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 20px;
-}
+.alert-badge { display: inline-block; font-size: 10px; padding: 1px 6px; background: #fef2f2; color: #dc2626; border-radius: 3px; margin-right: 4px; margin-bottom: 2px; }
+.text-muted { color: var(--text2); }
 
-.status-card {
-  padding: 16px 24px;
-  border-radius: 8px;
-  text-align: center;
-  cursor: pointer;
-  opacity: 0.6;
-  transition: opacity 0.2s;
-}
+.loading { text-align: center; padding: 60px; color: var(--text2); }
+.empty-state { text-align: center; color: var(--text2); font-size: 13px; padding: 60px; }
 
-.status-card:hover, .status-card.active { opacity: 1; }
-
-.status-card .count {
-  display: block;
-  font-size: 28px;
-  font-weight: 700;
-}
-
-.status-card .label {
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.status-card.healthy { background: #059669; }
-.status-card.warning { background: #f59e0b; }
-.status-card.critical { background: #dc2626; }
-.status-card.not-checked { background: #475569; }
-.status-card.all { background: #3b82f6; }
-
-.monitoring-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.monitoring-item {
-  display: flex;
-  align-items: center;
-  padding: 12px 16px;
-  background: #1e293b;
-  border-radius: 8px;
-  border-left: 4px solid #334155;
-  gap: 16px;
-}
-
-.mi-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 250px;
-}
-
-.mi-status { font-size: 16px; }
-
-.mi-name {
-  font-weight: 600;
-  font-family: monospace;
-}
-
-.mi-date { font-size: 11px; color: #64748b; }
-
-.mi-center { flex: 1; }
-
-.mi-metrics {
-  display: flex;
-  gap: 16px;
-  font-size: 13px;
-  font-family: monospace;
-}
-
-.mi-drift.drift-bad { color: #dc2626; }
-
-.mi-right {
-  display: flex;
-  gap: 8px;
-}
-
-.check-btn {
-  background: #334155;
-  border: 1px solid #475569;
-  padding: 4px 12px;
-  border-radius: 4px;
-  color: #e2e8f0;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.check-btn:hover { background: #3b82f6; }
-
-.mi-alerts {
-  width: 100%;
-  margin-top: 8px;
-}
-
-.alert-msg {
-  font-size: 12px;
-  color: #f59e0b;
-  padding: 2px 8px;
-  background: rgba(245, 158, 11, 0.1);
-  border-radius: 4px;
-  margin-bottom: 2px;
-}
-
-.empty-state {
-  text-align: center;
-  padding: 40px;
-  color: #64748b;
-}
+.btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; color: white; }
+.btn:hover { opacity: 0.85; }
+.btn-primary { background: var(--primary); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-xs { padding: 2px 7px; font-size: 12px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
+.btn-xs:hover { opacity: 0.85; }
 </style>
