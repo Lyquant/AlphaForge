@@ -100,6 +100,7 @@ onMounted(async () => { await loadJobs() })
         <span class="stats">Factor computation job history and logs</span>
       </div>
       <div style="display: flex; gap: 8px;">
+        <button v-if="selectedJob" class="btn btn-sm" @click="selectedJob = null">← Back to List</button>
         <button class="btn btn-sm" @click="loadJobs">↻ Refresh</button>
         <button class="btn btn-primary btn-sm" @click="$router.push('/factor-registry')">Go to Registry</button>
       </div>
@@ -113,72 +114,115 @@ onMounted(async () => { await loadJobs() })
       <div class="stat-card"><span class="stat-value" style="color: var(--red)">{{ stats.failed }}</span><span class="stat-label">Failed</span></div>
     </div>
 
-    <div class="compute-layout">
-      <!-- Job List -->
-      <div>
-        <div class="toolbar">
-          <input v-model="searchQuery" type="text" class="search-input" placeholder="Search jobs..." />
-          <div class="filter-row">
-            <span class="filter-label">Status:</span>
-            <button class="filter-btn" :class="{ active: statusFilter === '' }" @click="statusFilter = ''">All</button>
-            <button v-for="s in ['running','completed','failed']" :key="s" class="filter-btn" :class="{ active: statusFilter === s }" @click="statusFilter = statusFilter === s ? '' : s">{{ s }}</button>
-          </div>
-        </div>
-
-        <div v-if="loading" class="loading">Loading...</div>
-        <div v-else-if="filteredJobs.length === 0" class="empty-state">
-          <p>No compute jobs yet. Trigger factor computation from the Registry.</p>
-        </div>
-        <div v-else class="card table-card">
-          <table class="af">
-            <thead><tr><th style="width:100px">ID</th><th>Library</th><th>Pool</th><th style="width:80px">Status</th><th style="width:100px">Progress</th><th style="width:80px">Factors</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:80px">Actions</th></tr></thead>
-            <tbody>
-              <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j)" class="clickable-row">
-                <td class="mono job-id">{{ j.id }}</td>
-                <td>{{ j.library_name || j.library_id || '—' }}</td>
-                <td>{{ j.stock_pool || 'All' }}</td>
-                <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
-                <td>
-                  <div class="progress-bar">
-                    <div class="progress-fill" :style="{ width: j.progress + '%' }"></div>
-                  </div>
-                  <span style="font-size:10px">{{ j.progress }}%</span>
-                </td>
-                <td class="mono">{{ j.computed_factors }}/{{ j.total_factors }}</td>
-                <td class="mono">{{ fmtDuration(j.duration_seconds) }}</td>
-                <td class="mono">{{ fmtDate(j.created_at) }}</td>
-                <td class="actions-cell" @click.stop>
-                  <button class="btn btn-xs" @click="viewJob(j)">View</button>
-                  <button class="btn btn-xs btn-danger" @click="deleteJob(j.id)">×</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+    <!-- ═══ Job List ═══ -->
+    <template v-if="!selectedJob">
+      <div class="toolbar">
+        <input v-model="searchQuery" type="text" class="search-input" placeholder="Search jobs..." />
+        <div class="filter-row">
+          <span class="filter-label">Status:</span>
+          <button class="filter-btn" :class="{ active: statusFilter === '' }" @click="statusFilter = ''">All</button>
+          <button v-for="s in ['running','completed','failed']" :key="s" class="filter-btn" :class="{ active: statusFilter === s }" @click="statusFilter = statusFilter === s ? '' : s">{{ s }}</button>
         </div>
       </div>
 
-      <!-- Job Detail Panel -->
-      <div v-if="selectedJob" class="detail-panel">
+      <div v-if="loading" class="loading">Loading...</div>
+      <div v-else-if="filteredJobs.length === 0" class="empty-state">
+        <p>No compute jobs yet. Trigger factor computation from the Registry.</p>
+      </div>
+      <div v-else class="table-wrap">
+        <table class="af">
+          <thead>
+            <tr>
+              <th style="width:120px">ID</th>
+              <th>Library</th>
+              <th style="width:100px">Pool</th>
+              <th style="width:90px">Status</th>
+              <th style="width:120px">Progress</th>
+              <th style="width:80px">Factors</th>
+              <th style="width:80px">Duration</th>
+              <th style="width:140px">Created</th>
+              <th style="width:100px">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j)" class="clickable-row">
+              <td class="mono job-id">{{ j.id }}</td>
+              <td class="name-cell">{{ j.library_name || j.library_id || '—' }}</td>
+              <td>{{ j.stock_pool || 'All' }}</td>
+              <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
+              <td>
+                <div class="progress-cell">
+                  <div class="progress-bar">
+                    <div class="progress-fill" :style="{ width: j.progress + '%' }"></div>
+                  </div>
+                  <span>{{ j.progress }}%</span>
+                </div>
+              </td>
+              <td class="mono">{{ j.computed_factors }}/{{ j.total_factors }}</td>
+              <td class="mono">{{ fmtDuration(j.duration_seconds) }}</td>
+              <td class="mono">{{ fmtDate(j.created_at) }}</td>
+              <td class="actions-cell" @click.stop>
+                <button class="btn btn-xs" @click="viewJob(j)">View</button>
+                <button class="btn btn-xs btn-danger" @click="deleteJob(j.id)">×</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <!-- ═══ Job Detail ═══ -->
+    <template v-if="selectedJob">
+      <div class="detail-section">
         <div class="card">
-          <div class="card-header">
-            <span class="card-title">Job Detail: {{ selectedJob.id }}</span>
-            <button class="btn btn-xs" @click="selectedJob = null">✕</button>
-          </div>
-          <div class="detail-info">
-            <div class="info-row"><span class="info-label">Status</span><span class="status-badge" :class="'status-' + selectedJob.status">{{ selectedJob.status }}</span></div>
-            <div class="info-row"><span class="info-label">Library</span><span>{{ selectedJob.library_name || selectedJob.library_id }}</span></div>
-            <div class="info-row"><span class="info-label">Stock Pool</span><span>{{ selectedJob.stock_pool || 'All' }}</span></div>
-            <div class="info-row"><span class="info-label">Progress</span><span>{{ selectedJob.progress }}% ({{ selectedJob.computed_factors }}/{{ selectedJob.total_factors }})</span></div>
-            <div class="info-row"><span class="info-label">Created</span><span>{{ fmtDate(selectedJob.created_at) }}</span></div>
-            <div class="info-row"><span class="info-label">Started</span><span>{{ selectedJob.started_at ? fmtDate(selectedJob.started_at) : '—' }}</span></div>
-            <div class="info-row"><span class="info-label">Completed</span><span>{{ selectedJob.completed_at ? fmtDate(selectedJob.completed_at) : '—' }}</span></div>
-            <div class="info-row"><span class="info-label">Duration</span><span>{{ fmtDuration(selectedJob.duration_seconds) }}</span></div>
-            <div v-if="selectedJob.error" class="info-row error"><span class="info-label">Error</span><span>{{ selectedJob.error }}</span></div>
+          <div class="card-header"><span class="card-title">Job: {{ selectedJob.id }}</span></div>
+          <div class="detail-grid">
+            <div class="detail-item">
+              <span class="detail-label">Status</span>
+              <span class="status-badge" :class="'status-' + selectedJob.status">{{ selectedJob.status }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Library</span>
+              <span class="mono">{{ selectedJob.library_name || selectedJob.library_id || '—' }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Stock Pool</span>
+              <span>{{ selectedJob.stock_pool || 'All' }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Progress</span>
+              <div class="detail-progress">
+                <div class="progress-bar wide">
+                  <div class="progress-fill" :style="{ width: selectedJob.progress + '%' }"></div>
+                </div>
+                <span class="mono">{{ selectedJob.progress }}% ({{ selectedJob.computed_factors }}/{{ selectedJob.total_factors }})</span>
+              </div>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Created</span>
+              <span class="mono">{{ fmtDate(selectedJob.created_at) }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Started</span>
+              <span class="mono">{{ selectedJob.started_at ? fmtDate(selectedJob.started_at) : '—' }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Completed</span>
+              <span class="mono">{{ selectedJob.completed_at ? fmtDate(selectedJob.completed_at) : '—' }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Duration</span>
+              <span class="mono">{{ fmtDuration(selectedJob.duration_seconds) }}</span>
+            </div>
+            <div v-if="selectedJob.error" class="detail-item error">
+              <span class="detail-label">Error</span>
+              <span class="error-text">{{ selectedJob.error }}</span>
+            </div>
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-header"><span class="card-title">Logs (last {{ jobLogs.length }})</span></div>
+        <div class="card log-card">
+          <div class="card-header"><span class="card-title">Logs ({{ jobLogs.length }} entries)</span></div>
           <div v-if="logsLoading" class="loading-sm">Loading logs...</div>
           <div v-else-if="jobLogs.length === 0" class="empty-sm">No logs available</div>
           <div v-else class="log-container">
@@ -189,7 +233,7 @@ onMounted(async () => { await loadJobs() })
           </div>
         </div>
       </div>
-    </div>
+    </template>
   </div>
 </template>
 
@@ -203,30 +247,26 @@ onMounted(async () => { await loadJobs() })
 .stat-value { font-size: 22px; font-weight: 700; display: block; }
 .stat-label { font-size: 11px; color: var(--text2); }
 
-.compute-layout { display: grid; grid-template-columns: 1fr 380px; gap: 16px; align-items: start; }
-.detail-panel { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 16px; }
-
-.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
-.card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.card-title { font-size: 13px; font-weight: 600; }
-
 .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
 .filter-row { display: flex; align-items: center; gap: 4px; }
 .filter-label { font-size: 11px; color: var(--text2); }
 .filter-btn { padding: 3px 8px; font-size: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--card); color: var(--text2); cursor: pointer; }
 .filter-btn.active { background: var(--primary); color: white; border-color: var(--primary); }
-.search-input { width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; }
+.search-input { flex: 1; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; }
 
-.table-card { overflow-x: auto; padding: 0; }
+.table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
 .af { width: 100%; border-collapse: collapse; font-size: 11px; white-space: nowrap; }
-.af th { text-align: left; padding: 7px 8px; color: var(--text2); font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.af th { text-align: left; padding: 8px; color: var(--text2); font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
 .af td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .clickable-row { cursor: pointer; }
 .clickable-row:hover td { background: var(--hover); }
 .job-id { font-weight: 600; font-size: 10px; font-family: var(--mono); }
+.name-cell { font-weight: 500; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actions-cell { white-space: nowrap; }
 
-.progress-bar { width: 60px; height: 6px; background: var(--border); border-radius: 3px; display: inline-block; vertical-align: middle; margin-right: 4px; }
+.progress-cell { display: flex; align-items: center; gap: 6px; }
+.progress-bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; }
+.progress-bar.wide { width: 120px; display: inline-block; vertical-align: middle; }
 .progress-fill { height: 100%; background: var(--primary); border-radius: 3px; transition: width 0.3s; }
 
 .status-badge { font-size: 10px; padding: 2px 8px; border-radius: 3px; color: white; text-transform: capitalize; }
@@ -235,19 +275,27 @@ onMounted(async () => { await loadJobs() })
 .status-pending { background: var(--amber); }
 .status-running { background: #3b82f6; }
 
-.detail-info { font-size: 12px; }
-.info-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); }
-.info-row:last-child { border-bottom: none; }
-.info-label { color: var(--text2); font-size: 11px; }
-.info-row.error span:last-child { color: #dc2626; }
+.detail-section { display: flex; flex-direction: column; gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+.card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.card-title { font-size: 13px; font-weight: 600; }
 
-.log-container { max-height: 300px; overflow-y: auto; font-family: var(--mono); font-size: 10px; background: #0f172a; padding: 8px; border-radius: 4px; }
-.log-line { display: flex; gap: 8px; line-height: 1.5; }
-.log-ts { color: #64748b; min-width: 60px; }
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.detail-item { display: flex; flex-direction: column; gap: 4px; padding: 8px; background: var(--bg); border-radius: 6px; }
+.detail-label { font-size: 10px; color: var(--text2); text-transform: uppercase; }
+.detail-item.error { grid-column: 1 / -1; }
+.error-text { color: #dc2626; font-size: 12px; }
+.detail-progress { display: flex; align-items: center; gap: 8px; }
+
+.log-card { padding: 0; overflow: hidden; }
+.log-card .card-header { padding: 14px; margin-bottom: 0; border-bottom: 1px solid var(--border); }
+.log-container { max-height: 400px; overflow-y: auto; font-family: var(--mono); font-size: 10px; background: #0f172a; padding: 8px 14px; }
+.log-line { display: flex; gap: 8px; line-height: 1.5; padding: 1px 0; }
+.log-ts { color: #64748b; min-width: 60px; flex-shrink: 0; }
 .log-msg { color: #e2e8f0; word-break: break-all; }
 
 .loading { text-align: center; padding: 60px; color: var(--text2); }
-.empty-state { text-align: center; color: var(--text2); font-size: 13px; padding: 60px; }
+.empty-state { text-align: center; color: var(--text2); font-size: 13px; padding: 60px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
 .loading-sm { text-align: center; color: var(--text2); font-size: 12px; padding: 16px; }
 .empty-sm { text-align: center; color: var(--text2); font-size: 12px; padding: 16px; }
 
@@ -258,4 +306,6 @@ onMounted(async () => { await loadJobs() })
 .btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
 .btn-xs.btn-danger { background: var(--red); color: white; }
 .btn-xs:hover { opacity: 0.85; }
+
+.mono { font-family: var(--mono); }
 </style>
