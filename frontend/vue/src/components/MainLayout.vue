@@ -124,14 +124,13 @@ const sidebarItems = computed(() => {
 })
 
 const activeKey = computed(() => {
-  if (route.path.startsWith('/strategy/')) return 'MLStrategies'
-  if (route.path.startsWith('/training/')) return 'MLTrainingEnvs'
+  if (route.path.startsWith('/task/')) return 'TasksQueue'
+  if (route.path.startsWith('/training/')) return 'MLExperiments'
   if (route.path.startsWith('/model/')) return 'MLModels'
-  if (route.path.startsWith('/live-trading/')) return 'LiveTrading'
-  if (route.path.startsWith('/paper-trading/')) return 'PaperTrading'  // detail page highlights parent
+  if (route.path.startsWith('/strategy/')) return 'MLStrategies'
   if (route.path === '/paper-trading-manage') return 'PaperTradingManage'
   if (route.path === '/paper-trading') return 'PaperTrading'
-  if (route.path.startsWith('/task/')) return 'TaskDetail'
+  if (route.path.startsWith('/live-trading/')) return 'LiveTrading'  // detail highlights parent
   if (route.path === '/workers') return 'Workers'
   if (route.path === '/tasks') return 'TasksQueue'
   if (route.path.startsWith('/monitor') || route.path.startsWith('/schedule') || route.path.startsWith('/pipeline')) return 'TasksQueue'
