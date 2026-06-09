@@ -223,6 +223,28 @@ function fmtComputed(d: string | null) {
   return d.slice(5, 10)
 }
 
+function exportCSV() {
+  const headers = ['Factor', 'Category', 'Type', 'IC Mean', 'IC IR', 'Hit Rate', 'Score', 'Symbols', 'Dates', 'Coverage', 'Stage', 'Status', 'Updated']
+  const rows = filtered.value.map(f => [
+    f.factor, f.category, f.factor_type,
+    f.ic_mean != null ? (f.ic_mean * 100).toFixed(2) + '%' : '',
+    f.ic_ir != null ? f.ic_ir.toFixed(2) : '',
+    f.ic_positive_ratio != null ? (f.ic_positive_ratio * 100).toFixed(0) + '%' : '',
+    f.ic_mean != null ? f.quality_score.toFixed(0) : '',
+    f.symbol_count != null ? f.symbol_count : '',
+    f.date_count != null ? f.date_count : '',
+    f.coverage != null ? (f.coverage * 100).toFixed(0) + '%' : '',
+    f.workflow_stage, f.status,
+    f.computed_at ? new Date(f.computed_at).toLocaleDateString() : '',
+  ])
+  const csv = [headers.join(','), ...rows.map(r => r.map(v => `"${v}"`).join(','))].join('\n')
+  const blob = new Blob([csv], { type: 'text/csv' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url; a.download = `factors_${new Date().toISOString().slice(0, 10)}.csv`; a.click()
+  URL.revokeObjectURL(url)
+}
+
 async function toggleStatus(factor: string) {
   const f = factors.value.find(x => x.factor === factor)
   if (!f) return
@@ -686,6 +708,7 @@ function fmtDuration(seconds: number) {
         <button class="btn btn-sm" @click="openNewFactorModal" title="Register New Factor">+ New Factor</button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Factor Screening">Screening</button>
         <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
+        <button class="btn btn-sm" @click="exportCSV" title="Export factor list as CSV">📥 Export</button>
         <button v-if="isComputing" class="btn btn-danger btn-sm" @click="cancelCompute">⏹ Cancel</button>
         <button v-if="!isComputing" class="btn btn-primary btn-sm" @click="startComputeAll">⚡ Compute All</button>
         <div v-else class="compute-badge">

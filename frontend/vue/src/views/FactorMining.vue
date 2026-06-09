@@ -109,6 +109,10 @@ async function retryJob(job: MiningJob) {
   }
 }
 
+async function deployJob(job: MiningJob) {
+  router.push({ path: '/factor-combination', query: { mining_job: job.id } })
+}
+
 function viewJob(id: string) { router.push(`/factor-mining/${id}`) }
 
 // ── Cross-Sectional Mining ──
@@ -231,6 +235,7 @@ onUnmounted(stop)
             <td class="actions-cell" @click.stop>
               <button v-if="j.status === 'running' || j.status === 'queued'" class="btn btn-xs btn-danger" @click="cancelJob(j)">Cancel</button>
               <button v-else-if="j.status === 'failed'" class="btn btn-xs" @click="retryJob(j)">Retry</button>
+              <button v-else class="btn btn-xs btn-primary" @click="router.push(`/factor-mining/${j.id}`)">{{ j.passed > 0 ? 'Deploy' : 'View' }}</button>
             </td>
           </tr>
         </tbody>
