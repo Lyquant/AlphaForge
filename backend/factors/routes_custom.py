@@ -150,77 +150,7 @@ class CustomFactorRequest(BaseModel):
     save: bool = Field(default=False, description="Save result to factor_values")
 
 
-@router.post("/custom")
-def compute_custom_factor(req: CustomFactorRequest):
-    """Compute a custom factor from a user-defined expression.
-
-    Supports: close, open, high, low, volume, amount, adjusted_close fields,
-    arithmetic operators, rolling_mean/std/min/max/sum, lag/shift, ewm_mean,
-    rank, zscore, sign, abs, log, sqrt.
-
-    Example: "close / rolling_mean(close, 20) - 1"
-    """
-    from backend.factors.custom import compute_custom_factor
-    from backend.core.db import execute
-    import uuid
-
-    result_df = compute_custom_factor(
-        expression=req.expression,
-        symbols=req.symbols,
-        start_date=req.start_date,
-        end_date=req.end_date,
-        factor_name=req.factor_name or req.expression[:50],
-    )
-
-    if result_df.empty:
-        return {"status": "empty", "rows": 0, "expression": req.expression}
-
-    if req.save:
-        fname = req.factor_name or f"custom_{uuid.uuid4().hex[:8]}"
-        rows = result_df[["instrument", "date", "factor_value"]].values.tolist()
-        batch_size = 50000
-        saved = 0
-        for i in range(0, len(rows), batch_size):
-            batch = [(str(r[0]), str(r[1]), fname, float(r[2])) for r in rows[i:i+batch_size]]
-            from psycopg2.extras import execute_values
-            from backend.core.db import _connection
-            with _connection() as conn:
-                cur = conn.cursor()
-                execute_values(
-                    cur,
-                    "INSERT INTO factor_values (instrument, date, factor_name, factor_value) "
-                    "VALUES %s ON CONFLICT (instrument, date, factor_name) "
-                    "DO UPDATE SET factor_value=EXCLUDED.factor_value",
-                    batch, page_size=10000,
-                )
-                conn.commit()
-                cur.close()
-            saved += len(batch)
-
-        # Register factor
-        from backend.factors.services import _infer_category
-        execute(
-            "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, factor_type) "
-            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (factor_name) DO NOTHING",
-            (f"FAC-custom-{uuid.uuid4().hex[:6]}", fname, _infer_category(fname),
-             f"Custom: {req.expression}", "custom", "time_series"),
-        )
-    else:
-        saved = 0
-
-    return {
-        "status": "completed",
-        "expression": req.expression,
-        "factor_name": result_df.columns[-1] if len(result_df.columns) > 1 else "factor_value",
-        "rows": len(result_df),
-        "symbols": int(result_df["instrument"].nunique()),
-        "dates": int(result_df["date"].nunique()),
-        "saved": saved,
-        "sample": result_df.head(10).to_dict(orient="records"),
-    }
-
-
-# (factor delete moved to routes_core.py)
+# ── Analysis Jobs ───────────────────────────────────────────────────
 
 @router.get("/analysis-jobs")
 def list_analysis_jobs(type: str = "", status: str = "", limit: int = 100):

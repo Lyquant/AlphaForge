@@ -12,6 +12,7 @@ const factorName = ref('')
 const libId = ref('')
 const libName = ref('')
 const loading = ref(false)
+const analyzing = ref(false)
 const error = ref('')
 const showFormula = ref(false)
 const neutralization = ref<'none' | 'market_cap' | 'industry'>('none')
@@ -388,6 +389,22 @@ function goBack() {
   router.push('/factor-registry')
 }
 
+async function reAnalyze() {
+  if (!factorName.value || analyzing.value) return
+  analyzing.value = true; error.value = ''
+  try {
+    const api = (await import('@/services/client')).default
+    await api.post(`/factor/analysis/${encodeURIComponent(factorName.value)}/compute`, null, {
+      params: { stock_pool: '' },
+    })
+    // Poll for completion (simple delay, then refresh)
+    await new Promise(r => setTimeout(r, 3000))
+    await runAnalysis()
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || 'Re-analysis failed'
+  } finally { analyzing.value = false }
+}
+
 function fmtPct(v: number) { return (v * 100).toFixed(2) + '%' }
 function icClass(v: number) { return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
 function fmtDate(d: string) { return d.slice(5, 10) }
@@ -572,6 +589,9 @@ function handleResize() {
         <span v-if="result?.factor_type" class="type-badge" :class="'type-' + result.factor_type">{{ result.factor_type === 'cross_sectional' ? 'CS' : result.factor_type === 'hybrid' ? 'HYB' : 'TS' }}</span>
         <span v-if="libName" class="lib-tag">{{ libName }}</span>
         <button v-if="result?.factor_type === 'cross_sectional'" class="btn btn-sm btn-pool-gen" @click="generatePoolFromFactor" title="Generate stock pool from this factor">📦 Generate Pool</button>
+        <button class="btn btn-sm btn-analyze" @click="reAnalyze" :disabled="analyzing" :title="'Re-run analysis for this factor'">
+          {{ analyzing ? '⏳ Analyzing...' : '↻ Re-Analyze' }}
+        </button>
       </div>
       <div class="header-actions">
         <div class="date-range">
@@ -962,6 +982,9 @@ function handleResize() {
 .lib-tag { font-size: 11px; color: var(--text2); background: var(--hover); padding: 2px 8px; border-radius: 4px; }
 .btn-pool-gen { background: rgba(5,150,105,0.15); color: #059669; border: 1px solid #059669; }
 .btn-pool-gen:hover { background: #059669; color: white; }
+.btn-analyze { background: rgba(59,130,246,0.15); color: #3b82f6; border: 1px solid #3b82f6; }
+.btn-analyze:hover { background: #3b82f6; color: white; }
+.btn-analyze:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Date Range */
 .date-range { display: flex; align-items: center; gap: 4px; }

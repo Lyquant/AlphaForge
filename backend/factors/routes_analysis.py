@@ -867,6 +867,16 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
     except Exception:
         logger.warning(f"Failed to write peer correlation for {factor_name}/{effective_pool}")
 
+    # Auto-advance workflow stage: discovery → evaluation
+    try:
+        from backend.core.db import execute
+        execute(
+            "UPDATE factor_registry SET workflow_stage = 'evaluation' WHERE workflow_stage = 'discovery' AND factor_name = %s",
+            (factor_name,),
+        )
+    except Exception:
+        logger.debug("Workflow stage auto-advance failed", exc_info=True)
+
     return _sanitize(result)
 
 
@@ -1679,6 +1689,17 @@ def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = "
         except Exception:
             logger.exception("batch backtest failed for %s", fname)
             continue
+
+    # Auto-advance workflow stage: evaluation → backtest
+    if results:
+        try:
+            from backend.core.db import execute
+            execute(
+                "UPDATE factor_registry SET workflow_stage = 'backtest' WHERE workflow_stage = 'evaluation' AND factor_name = ANY(%s)",
+                ([r["factor_name"] for r in results],),
+            )
+        except Exception:
+            logger.debug("Workflow stage auto-advance failed", exc_info=True)
 
     return {"results": results}
 

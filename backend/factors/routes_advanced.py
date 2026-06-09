@@ -592,6 +592,19 @@ def check_all_factors_health(
         if s in summary:
             summary[s] += 1
 
+    # Auto-advance workflow stage: deployed → monitoring (for healthy factors)
+    if results:
+        try:
+            from backend.core.db import execute
+            healthy_names = [r["factor_name"] for r in results if r.get("status") == "healthy"]
+            if healthy_names:
+                execute(
+                    "UPDATE factor_registry SET workflow_stage = 'monitoring' WHERE workflow_stage = 'deployed' AND factor_name = ANY(%s)",
+                    (healthy_names,),
+                )
+        except Exception:
+            logger.debug("Workflow stage auto-advance failed", exc_info=True)
+
     return {"checked": checked, "total": len(factor_names), "summary": summary, "results": results}
 
 
@@ -940,163 +953,3 @@ def optimize_portfolio_weights(
 
 
 # ── Factor Knowledge Graph ──────────────────────────────────────────────
-
-@router.get("/knowledge-graph")
-def factor_knowledge_graph(
-    stock_pool: str = "",
-    min_correlation: float = 0.5,
-    top_n: int = 50,
-):
-    """Build factor knowledge graph — nodes (factors) and edges (relationships).
-
-    Relationships include:
-    - correlation: Spearman correlation > threshold
-    - category: Same category grouping
-    - hierarchy: Parent factor group (e.g., momentum → roc_20)
-    """
-    from backend.core.db import query
-    from backend.factors.services import _FACTOR_META
-
-    # Get factors with IC data
-    if stock_pool:
-        where_clause = "INNER JOIN factor_ic_metrics m ON r.factor_name = m.factor_name AND m.stock_pool = %s"
-        params = [stock_pool]
-        select_cols = "r.factor_id, r.factor_name, r.category, r.description, r.source, r.factor_type, m.ic_mean, m.ic_ir"
-        order_by = "ORDER BY ABS(m.ic_mean) DESC"
-    else:
-        where_clause = ""
-        params = []
-        select_cols = "r.factor_id, r.factor_name, r.category, r.description, r.source, r.factor_type"
-        order_by = "ORDER BY r.factor_name"
-
-    rows = query(
-        f"SELECT {select_cols} "
-        f"FROM factor_registry r {where_clause} {order_by} LIMIT %s",
-        tuple(params) + (top_n,),
-    )
-
-    if not rows:
-        return {"nodes": [], "edges": []}
-
-    # Build nodes
-    category_colors = {
-        "Momentum": "#ef4444",
-        "Reversal": "#f97316",
-        "Volatility": "#eab308",
-        "Volume": "#22c55e",
-        "Trend": "#06b6d4",
-        "MACD": "#3b82f6",
-        "RSI": "#8b5cf6",
-        "Bollinger": "#ec4899",
-        "KDJ": "#a855f7",
-        "Price Pattern": "#f43f5e",
-        "Valuation": "#14b8a6",
-        "Size": "#0ea5e9",
-        "Quality": "#84cc16",
-        "Growth": "#a3e635",
-        "Leverage": "#fb923c",
-    }
-
-    nodes = []
-    factor_names = []
-    for r in rows:
-        fname = r["factor_name"]
-        if fname is None:
-            continue
-        factor_names.append(fname)
-        category = r.get("category", "other") or "other"
-        nodes.append({
-            "id": fname,
-            "label": fname,
-            "category": category,
-            "description": r.get("description", ""),
-            "source": r.get("source", ""),
-            "factor_type": r.get("factor_type", "time_series"),
-            "ic_mean": round(float(r["ic_mean"]), 4) if r.get("ic_mean") is not None else None,
-            "ic_ir": round(float(r["ic_ir"]), 2) if r.get("ic_ir") is not None else None,
-            "color": category_colors.get(category, "#6b7280"),
-            "symbolSize": max(20, min(60, abs(r.get("ic_mean") or 0) * 1000 + 20)),
-        })
-
-    # Build edges from correlation data
-    edges = []
-    seen_edges = set()
-
-    # Load peer correlations
-    if stock_pool:
-        corr_rows = query(
-            "SELECT factor_name, peer_factor, correlation FROM factor_peer_correlation "
-            "WHERE stock_pool = %s AND factor_name = ANY(%s) AND ABS(correlation) >= %s",
-            (stock_pool, factor_names, min_correlation),
-        )
-    else:
-        corr_rows = query(
-            "SELECT factor_name, peer_factor, correlation FROM factor_peer_correlation "
-            "WHERE ABS(correlation) >= %s",
-            (min_correlation,),
-        )
-
-    for cr in (corr_rows or []):
-        fname = cr["factor_name"]
-        peer = cr["peer_factor"]
-        corr_val = float(cr["correlation"])
-
-        if fname not in factor_names or peer not in factor_names:
-            continue
-
-        edge_key = tuple(sorted([fname, peer]))
-        if edge_key in seen_edges:
-            continue
-        seen_edges.add(edge_key)
-
-        edges.append({
-            "source": fname,
-            "target": peer,
-            "label": f"corr={corr_val:.2f}",
-            "type": "correlation",
-            "value": round(corr_val, 3),
-            "lineStyle": {
-                "color": "#059669" if corr_val > 0 else "#dc2626",
-                "width": min(6, abs(corr_val) * 6),
-                "curveness": 0.2,
-            },
-        })
-
-    # Add category edges (same-category factors linked)
-    category_groups = {}
-    for node in nodes:
-        cat = node["category"]
-        if cat not in category_groups:
-            category_groups[cat] = []
-        category_groups[cat].append(node["id"])
-
-    for cat, fnames in category_groups.items():
-        if len(fnames) < 2:
-            continue
-        # Link first few in each category (avoid too many edges)
-        for i in range(min(len(fnames) - 1, 5)):
-            edge_key = tuple(sorted([fnames[i], fnames[i + 1]]))
-            if edge_key in seen_edges:
-                continue
-            seen_edges.add(edge_key)
-            edges.append({
-                "source": fnames[i],
-                "target": fnames[i + 1],
-                "label": f"category: {cat}",
-                "type": "category",
-                "value": 0,
-                "lineStyle": {
-                    "color": "#475569",
-                    "width": 1,
-                    "type": "dashed",
-                    "curveness": 0.1,
-                },
-            })
-
-    return {
-        "nodes": nodes,
-        "edges": edges,
-        "n_nodes": len(nodes),
-        "n_edges": len(edges),
-        "categories": list(category_groups.keys()),
-    }

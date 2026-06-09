@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { factorsApi, advancedAnalysisApi } from '../services/factors'
+import { factorsApi, advancedAnalysisApi, favoritesApi, filterPresetsApi } from '../services/factors'
 import { useListData, usePolling } from '../composables'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Pagination from '../components/Pagination.vue'
@@ -302,7 +302,7 @@ async function deleteJob(job: ComputeJob) {
   }, { confirmText: 'Delete', danger: true })
 }
 
-onMounted(async () => { await loadFactors(); await checkComputeStatus(); if (isComputing.value) startPolling(); await loadMonitoring() })
+onMounted(async () => { await loadFactors(); await checkComputeStatus(); if (isComputing.value) startPolling(); await loadMonitoring(); await loadFavorites(); await loadPresets() })
 onUnmounted(() => stopPolling())
 
 async function toggleHistory() {
@@ -337,9 +337,78 @@ const computeMsg = computed(() => {
 const healthFilter = ref('')
 const familyFilter = ref('')
 const stageFilter = ref('')
-const sortBy = ref<'factor' | 'ic' | 'ir'>('factor')
+const sortBy = ref<'factor' | 'ic' | 'ir' | 'favorite'>('factor')
 const categoryFilter = ref('')
 const quickFilter = ref('')
+
+// ── Favorites ──
+const favorites = ref<Set<string>>(new Set())
+
+async function loadFavorites() {
+  try {
+    const resp = await favoritesApi.list() as any
+    favorites.value = new Set((resp.favorites || []).map((f: any) => f.factor_name))
+  } catch { favorites.value = new Set() }
+}
+
+async function toggleFavorite(name: string) {
+  const favs = new Set(favorites.value)
+  if (favs.has(name)) { favs.delete(name); try { await favoritesApi.remove(name) } catch { /* ignore */ } }
+  else { favs.add(name); try { await favoritesApi.add(name) } catch { /* ignore */ } }
+  favorites.value = favs
+}
+
+// ── Filter Presets ──
+interface Preset { id: string; name: string; filters: Record<string, any> }
+const presets = ref<Preset[]>([])
+const showSavePreset = ref(false)
+const presetName = ref('')
+const presetError = ref('')
+const presetSubmitting = ref(false)
+
+async function loadPresets() {
+  try {
+    const resp = await filterPresetsApi.list() as any
+    presets.value = (resp.presets || []).map((p: any) => ({ id: p.id, name: p.name, filters: JSON.parse(p.filters || '{}') }))
+  } catch { presets.value = [] }
+}
+
+function saveCurrentAsPreset() {
+  showSavePreset.value = true
+  presetName.value = ''
+  presetError.value = ''
+}
+
+async function confirmSavePreset() {
+  if (!presetName.value.trim()) { presetError.value = 'Name is required'; return }
+  presetSubmitting.value = true; presetError.value = ''
+  try {
+    const filters = {
+      categoryFilter: categoryFilter.value, familyFilter: familyFilter.value,
+      healthFilter: healthFilter.value, stageFilter: stageFilter.value,
+      quickFilter: quickFilter.value, sortBy: sortBy.value,
+    }
+    await filterPresetsApi.create({ name: presetName.value.trim(), filters })
+    showSavePreset.value = false
+    await loadPresets()
+  } catch (e: any) {
+    presetError.value = e?.response?.data?.detail || 'Failed to save preset'
+  } finally { presetSubmitting.value = false }
+}
+
+function applyPreset(preset: Preset) {
+  const f = preset.filters
+  if (f.categoryFilter != null) categoryFilter.value = f.categoryFilter
+  if (f.familyFilter != null) familyFilter.value = f.familyFilter
+  if (f.healthFilter != null) healthFilter.value = f.healthFilter
+  if (f.stageFilter != null) stageFilter.value = f.stageFilter
+  if (f.quickFilter != null) quickFilter.value = f.quickFilter
+  if (f.sortBy != null) sortBy.value = f.sortBy
+}
+
+async function deletePreset(id: string) {
+  try { await filterPresetsApi.delete(id); await loadPresets() } catch { /* ignore */ }
+}
 // ── Family grouping (same logic as FactorVersions) ──
 const familyMap = computed(() => {
   const groups: Record<string, Factor[]> = {}
@@ -411,6 +480,7 @@ const sorted = computed(() => {
 
   if (sortBy.value === 'ic') items.sort((a, b) => (b.ic_mean ?? -999) - (a.ic_mean ?? -999))
   else if (sortBy.value === 'ir') items.sort((a, b) => (b.ic_ir ?? -999) - (a.ic_ir ?? -999))
+  else if (sortBy.value === 'favorite') items.sort((a, b) => (favorites.value.has(b.factor) ? 1 : 0) - (favorites.value.has(a.factor) ? 1 : 0))
   return items
 })
 
@@ -650,6 +720,14 @@ function fmtDuration(seconds: number) {
         <option value="">All Stages</option>
         <option v-for="s in STAGES" :key="s.value" :value="s.value">{{ s.icon }} {{ s.label }}</option>
       </select>
+      <select class="filter-select" title="Apply preset" @change="applyPreset(presets[+$event.target.value]); $event.target.value = ''">
+        <option value="">📋 Presets</option>
+        <option v-for="(p, i) in presets" :key="p.id" :value="i">
+          {{ p.name }}
+          <span class="preset-delete" @click.stop="deletePreset(p.id)">×</span>
+        </option>
+      </select>
+      <button class="btn btn-xs" @click="saveCurrentAsPreset" title="Save current filters as preset">💾 Save Preset</button>
       <div v-if="selectedFactors.size > 0" class="selection-bar">
         <span>{{ selectedFactors.size }} selected</span>
         <button class="btn btn-xs" @click="batchAnalyzeFromRegistry()">Analyze</button>
@@ -663,6 +741,7 @@ function fmtDuration(seconds: number) {
         <option value="factor">Name</option>
         <option value="ic">|IC| Mean ↓</option>
         <option value="ir">IC IR ↓</option>
+        <option value="favorite">★ Favorites</option>
       </select>
       <button class="btn btn-xs" @click="toggleHistory()">{{ showHistory ? 'Hide' : 'Show' }} History</button>
     </div>
@@ -695,6 +774,7 @@ function fmtDuration(seconds: number) {
           <tr v-for="f in paginated" :key="f.factor" :class="scoreRowClass(f.quality_score)">
             <td class="col-select"><input type="checkbox" :checked="selectedFactors.has(f.factor)" @click.stop="toggleFactorSelection(f.factor)" /></td>
             <td class="col-name">
+              <span class="fav-star" :class="{ active: favorites.has(f.factor) }" @click.stop="toggleFavorite(f.factor)" :title="favorites.has(f.factor) ? 'Remove favorite' : 'Add favorite'">★</span>
               <span class="factor-name" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)">{{ f.factor }}</span>
             </td>
             <td class="col-cat"><span class="badge" :class="'cat-' + f.category.toLowerCase().replace(/\s+/g, '-')">{{ f.category }}</span></td>
@@ -728,12 +808,31 @@ function fmtDuration(seconds: number) {
               </span>
             </td>
             <td class="col-actions" @click.stop>
-              <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="Analyze">IC</button>
+              <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="View IC Analysis">IC</button>
+              <button class="btn btn-xs btn-backtest" @click="router.push(`/factor/${encodeURIComponent(f.factor)}/backtest`)" title="Backtest">BT</button>
               <button class="btn btn-xs btn-danger" @click="deleteFactor(f)" title="Delete">Del</button>
             </td>
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <!-- Save Preset Modal -->
+    <div v-if="showSavePreset" class="modal-overlay" @click.self="showSavePreset = false">
+      <div class="preset-modal">
+        <h3>Save Filter Preset</h3>
+        <div class="form-group">
+          <label>Name</label>
+          <input v-model="presetName" class="af-input" placeholder="e.g., Strong IC Factors" />
+        </div>
+        <div v-if="presetError" class="error-text">{{ presetError }}</div>
+        <div class="modal-actions">
+          <button class="btn btn-sm" @click="showSavePreset = false">Cancel</button>
+          <button class="btn btn-sm btn-primary" :disabled="presetSubmitting" @click="confirmSavePreset">
+            {{ presetSubmitting ? 'Saving...' : 'Save' }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Pagination -->
@@ -960,6 +1059,21 @@ function fmtDuration(seconds: number) {
 .factor-name { color: var(--primary); cursor: pointer; text-decoration: none; font-weight: 500; }
 .factor-name:hover { text-decoration: underline; }
 
+.fav-star { font-size: 12px; cursor: pointer; color: #4b5563; margin-right: 4px; transition: all 0.15s; display: inline-block; }
+.fav-star:hover { color: #fbbf24; transform: scale(1.2); }
+.fav-star.active { color: #fbbf24; }
+
+.preset-delete { color: var(--red); cursor: pointer; font-weight: 700; margin-left: 4px; font-size: 11px; }
+.preset-delete:hover { color: #dc2626; }
+
+.preset-modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; width: 360px; }
+.preset-modal h3 { margin: 0 0 16px; font-size: 16px; }
+.preset-modal .form-group { margin-bottom: 12px; }
+.preset-modal .form-group label { display: block; font-size: 12px; color: var(--text2); margin-bottom: 4px; }
+.preset-modal .af-input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; box-sizing: border-box; }
+.preset-modal .error-text { color: var(--red); font-size: 12px; margin-bottom: 8px; }
+.preset-modal .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
 .badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: 500; }
 .type-badge { font-size: 9px; padding: 1px 5px; border-radius: 3px; font-weight: 600; font-family: var(--mono); }
 .type-time_series { background: rgba(59,130,246,0.2); color: #60a5fa; }
@@ -1001,6 +1115,8 @@ function fmtDuration(seconds: number) {
 .btn-primary { background: var(--primary); color: white; }
 .btn-danger { background: #dc2626; color: white; }
 .btn-danger:hover { background: #b91c1c; }
+.btn-backtest { background: rgba(168,85,247,0.2); color: #c084fc; }
+.btn-backtest:hover { background: #a855f7; color: white; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; }
 

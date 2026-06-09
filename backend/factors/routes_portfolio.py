@@ -642,6 +642,17 @@ def strategy_backtest(req: StrategyBacktestRequest):
     for r, dd in zip(pv_records, dd_values[-len(pv_records):]):
         r["drawdown"] = round(float(dd), 4)
 
+    # Auto-advance workflow stage: evaluation → backtest
+    if available:
+        try:
+            from backend.core.db import execute
+            execute(
+                "UPDATE factor_registry SET workflow_stage = 'backtest' WHERE workflow_stage = 'evaluation' AND factor_name = ANY(%s)",
+                (available,),
+            )
+        except Exception:
+            logger.debug("Workflow stage auto-advance failed", exc_info=True)
+
     return _sanitize({
         "status": "completed",
         "factors_used": available,
