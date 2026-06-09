@@ -29,7 +29,7 @@ const routes = [
   { path: '/factor-editor', name: 'FactorEditor', component: () => import('../views/FactorEditor.vue'), meta: { topMenu: '/factor' } },
   // Removed: FactorVersions — merged into Registry (Fam column)
   // Removed: ResearchWorkbench — split into individual Analysis pages
-  { path: '/factor-knowledge-graph', name: 'FactorKnowledgeGraph', component: () => import('../views/FactorKnowledgeGraph.vue'), meta: { topMenu: '/factor' } },
+  // Removed: FactorKnowledgeGraph — redundant with Pools + Correlation Matrix
   { path: '/factor-portfolio', redirect: '/factor-combination' },
   { path: '/factor-monitoring', name: 'FactorMonitoring', component: () => import('../views/FactorMonitoring.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-notes', name: 'FactorNotes', component: () => import('../views/FactorNotes.vue'), meta: { topMenu: '/factor' } },

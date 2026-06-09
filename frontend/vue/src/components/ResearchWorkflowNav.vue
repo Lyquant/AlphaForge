@@ -27,7 +27,7 @@ const currentStage = computed(() => {
   if (path.includes('factor-comparison') || path.includes('factor-correlation') || path.includes('fama-macbeth') || path.includes('factor-attribution') || path.includes('weight-optimization') || path.includes('factor-testing') || path.includes('factor-stats')) return 'analysis'
   if (path.includes('factor-combination') || path.includes('factor-strateg') || path.includes('factor-group-backtest')) return 'portfolio'
   if (path.includes('factor-risk') || path.includes('factor-walk-forward') || path.includes('factor-stress-test')) return 'validation'
-  if (path.includes('factor-monitoring') || path.includes('factor-notes') || path.includes('factor-knowledge-graph') || path.includes('factor-compute')) return 'production'
+  if (path.includes('factor-monitoring') || path.includes('factor-notes') || path.includes('factor-compute')) return 'production'
   if (path.includes('factor')) return 'analysis'
   return ''
 })
