@@ -555,6 +555,7 @@ async function createStrategy() {
               <button class="btn" @click="saveCombination" :disabled="saving">{{ saving ? 'Saving...' : '💾 Save' }}</button>
               <span v-if="saved" class="strategy-created">✓ Saved! Redirecting...</span>
               <button class="btn btn-success" @click="createStrategy" title="Create strategy from this combination">🚀 Create Strategy</button>
+              <button class="btn" @click="router.push({ path: '/factor-risk', query: { factors: selectedFactors.join(',') } })" title="Run Walk-Forward validation">🛡️ Validate</button>
               <button class="btn" @click="goBack">← Back to Config</button>
             </template>
             <template v-if="currentView === 'detail'">

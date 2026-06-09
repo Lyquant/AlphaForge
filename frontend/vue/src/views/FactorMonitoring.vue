@@ -2,7 +2,7 @@
 /**
  * Factor Monitoring — health dashboard with IC drift detection.
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { advancedAnalysisApi, factorsApi } from '@/services/factors'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 
@@ -66,6 +66,15 @@ function statusIcon(status: string) {
 }
 
 onMounted(async () => { await loadPools(); await loadMonitoring() })
+// Auto-refresh monitoring data every 30s if there are unhealthy factors
+let refreshTimer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  refreshTimer = setInterval(async () => {
+    const hasUnhealthy = factors.value.some(f => f.status === 'warning' || f.status === 'critical')
+    if (hasUnhealthy) await loadMonitoring()
+  }, 30000)
+})
+onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
 </script>
 
 <template>

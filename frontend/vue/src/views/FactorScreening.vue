@@ -4,14 +4,15 @@
  * Provides multi-metric threshold filtering, composite scoring, batch selection,
  * batch backtest, CSV export, and favorite factors.
  */
-import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { factorsApi, factorBacktestApi, filterPresetsApi, favoritesApi } from '@/services/factors'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 import Pagination from '@/components/Pagination.vue'
 
 const router = useRouter()
+const route = useRoute()
 
 interface ScreeningFactor {
   factor_name: string
@@ -355,10 +356,15 @@ async function loadPools() {
 }
 
 onMounted(async () => {
-  // Initialize factor type filter from URL query
-  const typeParam = route.query.type as string
-  if (typeParam === 'time_series' || typeParam === 'cross_sectional') {
-    factorTypeFilter.value = typeParam
+  // Restore filters from URL query params
+  if (route.query.minAbsIC) minAbsIC.value = Number(route.query.minAbsIC)
+  if (route.query.minIR) minIR.value = Number(route.query.minIR)
+  if (route.query.minHitRate) minHitRate.value = Number(route.query.minHitRate)
+  if (route.query.sortBy) sortBy.value = route.query.sortBy as typeof sortBy.value
+  if (route.query.category) selectedCategories.value = new Set((route.query.category as string).split(','))
+  if (route.query.factorType) {
+    const ft = route.query.factorType as string
+    if (ft === 'time_series' || ft === 'cross_sectional') factorTypeFilter.value = ft
   }
   await loadPools()
   await loadFactors()
@@ -366,6 +372,18 @@ onMounted(async () => {
   loadFavorites()
   loadBtCache()
 })
+
+// Sync filter changes to URL (replace, not push, to avoid history bloat)
+watch([minAbsIC, minIR, minHitRate, sortBy, selectedCategories, factorTypeFilter], () => {
+  const q: Record<string, string> = {}
+  if (minAbsIC.value > 0) q.minAbsIC = String(minAbsIC.value)
+  if (minIR.value > 0) q.minIR = String(minIR.value)
+  if (minHitRate.value > 0) q.minHitRate = String(minHitRate.value)
+  if (sortBy.value !== 'score') q.sortBy = sortBy.value
+  if (selectedCategories.value.size > 0) q.category = [...selectedCategories.value].join(',')
+  if (factorTypeFilter.value !== 'all') q.factorType = factorTypeFilter.value
+  router.replace({ query: { ...router.currentRoute.value.query, ...q } })
+}, { deep: true })
 
 function goToWorkbench() {
   if (selectedFactors.value.size < 1) {

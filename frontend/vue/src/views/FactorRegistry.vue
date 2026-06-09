@@ -794,7 +794,7 @@ function fmtDuration(seconds: number) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="f in paginated" :key="f.factor" :class="scoreRowClass(f.quality_score)">
+          <tr v-for="f in paginated" :key="f.factor" :class="scoreRowClass(f.quality_score)" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" style="cursor: pointer">
             <td class="col-select"><input type="checkbox" :checked="selectedFactors.has(f.factor)" @click.stop="toggleFactorSelection(f.factor)" /></td>
             <td class="col-name">
               <span class="fav-star" :class="{ active: favorites.has(f.factor) }" @click.stop="toggleFavorite(f.factor)" :title="favorites.has(f.factor) ? 'Remove favorite' : 'Add favorite'">★</span>
