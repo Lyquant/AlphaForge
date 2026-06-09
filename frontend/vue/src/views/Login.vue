@@ -12,15 +12,22 @@ const error = ref('')
 const loading = ref(false)
 
 async function handleLogin() {
-  if (!username.value || !password.value) return
+  if (!username.value || !password.value) {
+    error.value = 'Please enter both username and password'
+    return
+  }
   error.value = ''
   loading.value = true
   try {
+    console.log('Attempting login for:', username.value)
     await login(username.value, password.value)
+    console.log('Login succeeded, redirecting')
     const redirect = (route.query.redirect as string) || '/'
     router.push(redirect)
   } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : 'Login failed'
+    const msg = e instanceof Error ? e.message : String(e)
+    console.error('Login failed:', msg)
+    error.value = msg || 'Login failed'
   } finally {
     loading.value = false
   }
@@ -46,7 +53,7 @@ async function handleLogin() {
 
         <p v-if="error" class="error-msg">{{ error }}</p>
 
-        <button type="submit" class="login-btn" :disabled="loading">
+        <button type="submit" class="login-btn" :disabled="loading" @click="handleLogin">
           {{ loading ? 'Signing in...' : 'Sign In' }}
         </button>
       </form>

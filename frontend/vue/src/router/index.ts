@@ -24,7 +24,6 @@ const routes = [
   { path: '/factor-risk', name: 'FactorRiskAnalysis', component: () => import('../views/FactorRiskAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-testing', name: 'FactorTesting', component: () => import('../views/FactorTesting.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-combination', name: 'FactorCombination', component: () => import('../views/FactorCombination.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-batch-eval', name: 'FactorBatchEval', redirect: '/factor-group-backtest' },
   { path: '/factor-pools', name: 'FactorPools', component: () => import('../views/FactorPools.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-group-backtest', name: 'FactorGroupAnalysis', component: () => import('../views/FactorGroupAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-editor', name: 'FactorEditor', component: () => import('../views/FactorEditor.vue'), meta: { topMenu: '/factor' } },

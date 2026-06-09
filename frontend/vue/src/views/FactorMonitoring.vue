@@ -4,6 +4,7 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { advancedAnalysisApi, factorsApi } from '@/services/factors'
+import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 
 const factors = ref<any[]>([])
 const loading = ref(false)
@@ -69,6 +70,7 @@ onMounted(async () => { await loadPools(); await loadMonitoring() })
 
 <template>
   <div>
+    <ResearchWorkflowNav />
     <div class="page-header">
       <div>
         <h2>Factor Monitoring</h2>

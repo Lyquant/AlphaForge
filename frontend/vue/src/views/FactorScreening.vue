@@ -372,7 +372,7 @@ function goToWorkbench() {
     showConfirm('Select Factors', 'Select at least 1 factor for deep analysis.', () => {}, { confirmText: 'OK' })
     return
   }
-  router.push({ path: '/research-workbench', query: { factors: [...selectedFactors.value].join(',') } })
+  router.push({ path: '/factor-comparison', query: { factors: [...selectedFactors.value].join(',') } })
 }
 
 function goToCorrelation() {

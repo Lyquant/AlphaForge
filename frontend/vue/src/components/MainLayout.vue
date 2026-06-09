@@ -126,10 +126,9 @@ const activeKey = computed(() => {
   if (route.path.startsWith('/training/')) return 'MLTrainingEnvs'
   if (route.path.startsWith('/model/')) return 'MLModels'
   if (route.path.startsWith('/live-trading/')) return 'LiveTrading'
-  if (route.path.startsWith('/paper-trading/')) return 'PaperAccountDetail'
+  if (route.path.startsWith('/paper-trading/')) return 'PaperTrading'  // detail page highlights parent
   if (route.path === '/paper-trading-manage') return 'PaperTradingManage'
   if (route.path === '/paper-trading') return 'PaperTrading'
-  if (route.path.startsWith('/paper-trading/')) return 'PaperTrading'
   if (route.path.startsWith('/task/')) return 'TaskDetail'
   if (route.path === '/workers') return 'Workers'
   if (route.path === '/tasks') return 'TasksQueue'
@@ -161,13 +160,11 @@ const activeKey = computed(() => {
   if (route.path === '/factor-comparison') return 'FactorComparison'
   if (route.path === '/factor-screening') return 'FactorScreening'
   if (route.path === '/factor-mining' || route.path.startsWith('/factor-mining/')) {
-    if (route.path.startsWith('/factor-mining/')) return 'FactorMiningDetail'
-    return 'FactorMining'
+    return 'FactorMining'  // detail page highlights parent Mining
   }
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path.startsWith('/factor/')) {
-    if (route.path.includes('/backtest')) return 'FactorBacktestDetail'
-    return 'FactorRegistry'  // /factor/:factor → show as Registry (analysis page is child)
+    return 'FactorRegistry'  // /factor/:factor and /factor/:factor/backtest → highlight parent Registry
   }
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
   if (route.path === '/fundamental-data') return 'FundamentalData'

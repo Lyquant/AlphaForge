@@ -310,9 +310,28 @@ const computeMsg = computed(() => {
 })
 
 const healthFilter = ref('')
+const familyFilter = ref('')
 const sortBy = ref<'factor' | 'ic' | 'ir'>('factor')
 const categoryFilter = ref('')
 const quickFilter = ref('')
+// ── Family grouping (same logic as FactorVersions) ──
+const familyMap = computed(() => {
+  const groups: Record<string, Factor[]> = {}
+  for (const f of factors.value) {
+    const base = f.factor.replace(/[_\-]?\d+[a-z]*$/i, '').replace(/[_\-]v\d+$/i, '')
+    if (!groups[base]) groups[base] = []
+    groups[base].push(f)
+  }
+  const map = new Map<string, { base: string; count: number }>()
+  for (const [base, versions] of Object.entries(groups)) {
+    for (const v of versions) map.set(v.factor, { base, count: versions.length })
+  }
+  return { map }
+})
+
+function getFamily(factor: string) {
+  return familyMap.value.map.get(factor)
+}
 
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -326,11 +345,30 @@ const categories = computed(() => {
   return [...new Set(factors.value.map(f => f.category))].sort()
 })
 
+const familiesList = computed(() => {
+  const groups: Record<string, number> = {}
+  for (const f of factors.value) {
+    const base = f.factor.replace(/[_\-]?\d+[a-z]*$/i, '').replace(/[_\-]v\d+$/i, '')
+    groups[base] = (groups[base] || 0) + 1
+  }
+  return Object.entries(groups)
+    .filter(([, count]) => count >= 2)
+    .map(([base]) => base)
+    .sort()
+})
+
 const sorted = computed(() => {
   let items = [...filtered.value]
 
   if (categoryFilter.value) {
     items = items.filter(f => f.category === categoryFilter.value)
+  }
+
+  if (familyFilter.value) {
+    items = items.filter(f => {
+      const fam = familyMap.value.map.get(f.factor)
+      return fam && fam.base === familyFilter.value
+    })
   }
 
   if (quickFilter.value === 'strong') {
@@ -503,12 +541,10 @@ function clearSelection() {
 }
 function openInWorkbench() {
   if (selectedFactors.value.size < 2) {
-    alert('Select at least 2 factors to open in Workbench')
+    alert('Select at least 2 factors to compare')
     return
   }
-  // Navigate to workbench with selected factors
-  router.push('/research-workbench')
-  // Note: factors will need to be selected on the workbench page
+  router.push({ path: '/factor-comparison', query: { factors: Array.from(selectedFactors.value).join(',') } })
 }
 function batchAnalyzeFromRegistry() {
   if (selectedFactors.value.size === 0) {
@@ -519,8 +555,8 @@ function batchAnalyzeFromRegistry() {
     const name = Array.from(selectedFactors.value)[0]
     router.push(`/factor/${encodeURIComponent(name)}`)
   } else {
-    // Open in workbench for multi-factor analysis
-    router.push('/research-workbench')
+    // Open in Factor Comparison for multi-factor analysis
+    router.push({ path: '/factor-comparison', query: { factors: Array.from(selectedFactors.value).join(',') } })
   }
 }
 
@@ -546,7 +582,7 @@ function fmtDuration(seconds: number) {
         <button class="btn btn-sm" :class="healthChecking ? 'btn-warning' : 'btn-ghost'" @click="checkAllHealth" :disabled="healthChecking" title="Batch health check for all factors">
           {{ healthChecking ? '⏳ Checking...' : '🏥 Check Health' }}
         </button>
-        <button class="btn btn-sm" @click="router.push('/research-workbench')" title="Research Workbench">🔬 Workbench</button>
+        <button class="btn btn-sm" @click="router.push('/fama-macbeth')" title="Fama-MacBeth Regression">🔬 Fama-MacBeth</button>
         <button class="btn btn-sm" @click="openNewFactorModal" title="Register New Factor">+ New Factor</button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Factor Screening">Screening</button>
         <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
@@ -569,6 +605,10 @@ function fmtDuration(seconds: number) {
       <select v-model="categoryFilter" class="filter-select" title="Filter by category">
         <option value="">All Categories</option>
         <option v-for="cat in categories" :key="cat" :value="cat">{{ cat }}</option>
+      </select>
+      <select v-model="familyFilter" class="filter-select" title="Filter by family">
+        <option value="">All Families</option>
+        <option v-for="fam in familiesList" :key="fam" :value="fam">{{ fam }}</option>
       </select>
       <select v-model="healthFilter" class="filter-select" title="Filter by health status">
         <option value="">All Health</option>
@@ -609,6 +649,7 @@ function fmtDuration(seconds: number) {
             <th class="col-num" title="Factor health: IC drift detection">Health</th>
             <th class="col-num">Symbols</th>
             <th class="col-num">Dates</th>
+            <th class="col-num" title="Family: base factor name for grouping variants">Family</th>
             <th class="col-num" title="Factor coverage: fraction of date×stock grid with values">Coverage</th>
             <th class="col-date">Updated</th>
             <th class="col-status">Status</th>
@@ -635,6 +676,12 @@ function fmtDuration(seconds: number) {
             </td>
             <td class="col-num">{{ f.symbol_count != null ? f.symbol_count : '—' }}</td>
             <td class="col-num">{{ f.date_count != null ? f.date_count : '—' }}</td>
+            <td class="col-num">
+              <template v-if="getFamily(f.factor) && getFamily(f.factor)!.count >= 2">
+                <span class="family-name-cell">{{ getFamily(f.factor)!.base }}</span>
+              </template>
+              <span v-else>—</span>
+            </td>
             <td class="col-num" :class="{ negative: f.coverage != null && f.coverage < 0.5 }" :title="f.coverage != null ? (f.coverage * 100).toFixed(1) + '% coverage' : 'No coverage data'">{{ f.coverage != null ? (f.coverage * 100).toFixed(0) + '%' : '—' }}</td>
             <td class="col-date" :class="{ stale: isStale(f.computed_at) }">{{ fmtComputed(f.computed_at) }}</td>
             <td class="col-status">
@@ -923,6 +970,10 @@ function fmtDuration(seconds: number) {
 .status-failed { background: #fee2e2; color: #991b1b; }
 .status-cancelled { background: #fef3c7; color: #92400e; }
 .status-running { background: #dbeafe; color: #1e40af; }
+
+/* Family column in table */
+.family-name-cell { color: var(--text2); font-family: var(--mono); font-size: 10px; }
+.source-tag { font-size: 9px; padding: 1px 5px; border-radius: 3px; background: var(--hover); color: var(--text2); }
 
 /* Log Modal */
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 200; }
