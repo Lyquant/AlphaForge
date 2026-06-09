@@ -64,6 +64,9 @@ function selectFactor(name: string) {
 // Keyboard shortcut: "/" to open switcher
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === '/' && !switcherOpen.value && !showFormula.value) {
+    // Don't trigger when focused on input/select/textarea
+    const tag = (e.target as HTMLElement)?.tagName
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
     e.preventDefault()
     openSwitcher()
   }
@@ -563,6 +566,14 @@ function disposeCharts() {
   stressChart?.dispose(); stressChart = null
 }
 
+function exportChart(chart: echarts.ECharts | null, name: string) {
+  if (!chart) return
+  const url = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#111' })
+  const a = document.createElement('a')
+  a.href = url; a.download = `${factorName.value}-${name}-${new Date().toISOString().slice(0, 10)}.png`
+  a.click()
+}
+
 function renderDecayChart() {
   const el = document.getElementById('decay-chart')
   if (!el || !result.value) return
@@ -661,7 +672,10 @@ function handleResize() {
 
     <template v-else-if="result">
       <!-- ═══ IC Analysis ═══ -->
-      <div class="section-title" style="margin-top: 16px">IC Analysis</div>
+      <div class="section-title section-title-with-action" style="margin-top: 16px">
+        <span>IC Analysis</span>
+        <button class="btn btn-xs btn-export" @click="exportChart(icChart, 'IC')" :disabled="!icChart" title="Export IC chart as PNG">📷 Export</button>
+      </div>
 
       <div class="summary-bar">
         <div class="summary-factor">
@@ -745,6 +759,11 @@ function handleResize() {
       </div>
 
       <!-- ═══ Economic Value ═══ -->
+      <div class="section-title section-title-with-action">
+        <span>Economic Value</span>
+        <button class="btn btn-xs btn-export" @click="exportChart(navChart, 'NAV')" :disabled="!navChart" title="Export NAV chart">📷 NAV</button>
+        <button class="btn btn-xs btn-export" @click="exportChart(lsChart, 'LS')" :disabled="!lsChart" title="Export LS chart">📷 LS</button>
+      </div>
       <div class="section-title">Economic Value</div>
 
       <div class="summary-bar summary-metric-bar" v-if="result.nav && result.nav.length">
@@ -799,7 +818,13 @@ function handleResize() {
       </div>
 
       <!-- ═══ Robustness ═══ -->
-      <div class="section-title">Robustness</div>
+      <div class="section-title section-title-with-action">
+        <span>Robustness</span>
+        <button class="btn btn-xs btn-export" @click="exportChart(decayTrendChart, 'Decay')" :disabled="!decayTrendChart" title="Export decay chart">📷 Decay</button>
+        <button class="btn btn-xs btn-export" @click="exportChart(rollingChart, 'RollingIC')" :disabled="!rollingChart" title="Export Rolling IC">📷 RollingIC</button>
+        <button class="btn btn-xs btn-export" @click="exportChart(regimeChart, 'Regime')" :disabled="!regimeChart" title="Export regime chart">📷 Regime</button>
+        <button class="btn btn-xs btn-export" @click="exportChart(stressChart, 'Stress')" :disabled="!stressChart" title="Export stress chart">📷 Stress</button>
+      </div>
 
       <!-- IC Decay Trend -->
       <div class="card card-chart" style="margin-bottom: 12px;">
@@ -1044,6 +1069,13 @@ function handleResize() {
   margin: 20px 0 10px; padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
 }
+.section-title-with-action {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap;
+}
+.btn-export { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
+.btn-export:hover { background: #555; }
+.btn-export:disabled { opacity: 0.3; cursor: not-allowed; }
 
 .summary-bar {
   display: flex; align-items: center; justify-content: space-between;

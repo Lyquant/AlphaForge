@@ -687,6 +687,16 @@ function fmtDuration(seconds: number) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 }
+
+function compareFamily(f: Factor) {
+  const fam = getFamily(f.factor)
+  if (!fam || fam.count < 2) return
+  const members = factors.value.filter(x => {
+    const f2 = getFamily(x.factor)
+    return f2 && f2.base === fam.base
+  }).map(x => x.factor)
+  router.push({ path: '/factor-comparison', query: { factors: members.join(',') } })
+}
 </script>
 
 <template>
@@ -833,6 +843,7 @@ function fmtDuration(seconds: number) {
             <td class="col-actions" @click.stop>
               <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="View IC Analysis">IC</button>
               <button class="btn btn-xs btn-backtest" @click="router.push(`/factor/${encodeURIComponent(f.factor)}/backtest`)" title="Backtest">BT</button>
+              <button v-if="getFamily(f.factor)?.count >= 2" class="btn btn-xs" @click="compareFamily(f)" title="Compare all family variants">Fam</button>
               <button class="btn btn-xs btn-danger" @click="deleteFactor(f)" title="Delete">Del</button>
             </td>
           </tr>
