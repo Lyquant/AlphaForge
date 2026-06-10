@@ -285,3 +285,23 @@ export const analysisJobsApi = {
   delete: (id: string) => api.delete(`/factor/analysis-jobs/${id}`),
   rerun: (id: string) => api.post(`/factor/analysis-jobs/${id}/rerun`),
 }
+
+// ── Industry-Neutral IC ──
+export const industryIcApi = {
+  get: (factorName: string, params?: { stock_pool?: string; start_date?: string; end_date?: string }) =>
+    api.get('/factor/industry-ic', { params: { factor_name: factorName, ...params } }),
+  breakdown: (factorName: string, params?: { stock_pool?: string; start_date?: string; end_date?: string }) =>
+    api.get('/factor/industry-ic-breakdown', { params: { factor_name: factorName, ...params } }),
+}
+
+// ── Factor Exposure (Barra-style) ──
+export const factorExposureApi = {
+  compute: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string }) =>
+    api.post('/factor/factor-exposure', data),
+}
+
+// ── Multiple Testing Correction ──
+export const multipleTestingApi = {
+  apply: (data: { p_values: number[]; method?: string; alpha?: number }) =>
+    api.post('/factor/multiple-testing', data),
+}

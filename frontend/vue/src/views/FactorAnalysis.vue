@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { factorsApi, notesApi } from '@/services/factors'
+import { factorsApi, notesApi, industryIcApi, factorExposureApi } from '@/services/factors'
 import * as echarts from 'echarts'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 
@@ -166,12 +166,32 @@ const stressData = ref<any>(null)
 const stressLoading = ref(false)
 const advancedLoaded = ref(false)
 
+// ── Industry-Neutral IC ──
+const industryIc = ref<any>(null)
+const industryIcLoading = ref(false)
+const industryBreakdown = ref<any>(null)
+const industryBreakdownLoading = ref(false)
+
+async function loadIndustryIc() {
+  if (!factorName.value || industryIcLoading.value) return
+  industryIcLoading.value = true
+  try {
+    const resp = await industryIcApi.get(factorName.value) as any
+    industryIc.value = resp
+    // Also load breakdown
+    const bd = await industryIcApi.breakdown(factorName.value) as any
+    industryBreakdown.value = bd
+  } catch { /* ignore */ }
+  finally { industryIcLoading.value = false }
+}
+
 // ── TOC Navigation ──
 const sections = ref([
   { id: 'sec-ic', label: 'IC Analysis' },
   { id: 'sec-economic', label: 'Economic Value' },
   { id: 'sec-robustness', label: 'Robustness' },
   { id: 'sec-decay', label: '  IC Decay' },
+  { id: 'sec-industry-ic', label: '  Industry-Neutral IC' },
   { id: 'sec-rolling', label: '  Rolling IC' },
   { id: 'sec-regime', label: '  Regime' },
   { id: 'sec-stress', label: '  Stress Test' },
@@ -427,6 +447,7 @@ watch(() => result.value, async (r) => {
     advancedLoaded.value = true
     await nextTick()
     loadRollingIC()
+    loadIndustryIc()
     loadRegime()
     loadStress()
   }
@@ -887,6 +908,61 @@ function handleResize() {
         <div id="decay-trend-chart" style="height: 200px;"></div>
         <div v-if="!decayTrend && !decayLoading" class="empty">No decay trend data available.</div>
         <div v-if="decayLoading" class="empty">Loading decay trend...</div>
+      </div>
+
+      <!-- Industry-Neutral IC -->
+      <div id="sec-industry-ic" class="card card-chart" style="margin-bottom: 12px;">
+        <div class="card-header-row">
+          <span class="card-title">Industry-Neutral IC</span>
+          <span v-if="industryIcLoading" class="btn btn-xs" disabled>Loading...</span>
+        </div>
+        <div v-if="industryIcLoading" class="empty">Computing industry-neutral IC...</div>
+        <template v-else-if="industryIc && industryIc.neutral_ic != null">
+          <div class="stat-grid" style="grid-template-columns: repeat(4, 1fr); margin-bottom: 16px;">
+            <div class="stat-box">
+              <div class="stat-label">Neutral IC</div>
+              <div class="stat-value" :class="industryIc.neutral_ic >= 0 ? 'pos' : 'neg'">{{ (industryIc.neutral_ic * 100).toFixed(2) }}%</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Neutral IC IR</div>
+              <div class="stat-value">{{ industryIc.neutral_ic_ir?.toFixed(2) || '—' }}</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Raw IC</div>
+              <div class="stat-value" :class="industryIc.raw_ic >= 0 ? 'pos' : 'neg'">{{ (industryIc.raw_ic * 100).toFixed(2) }}%</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">IC Decay (Industry)</div>
+              <div class="stat-value" :class="(industryIc.ic_decay_pct || 0) < 0.3 ? 'pos' : 'warn'">{{ ((industryIc.ic_decay_pct || 0) * 100).toFixed(1) }}%</div>
+            </div>
+          </div>
+          <!-- Industry Breakdown Table -->
+          <div v-if="industryBreakdown && industryBreakdown.industries && industryBreakdown.industries.length">
+            <table class="stat-table">
+              <thead>
+                <tr>
+                  <th>Industry</th>
+                  <th>N Stocks</th>
+                  <th>N Dates</th>
+                  <th>IC Mean</th>
+                  <th>IC IR</th>
+                  <th>Positive %</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="ind in industryBreakdown.industries.slice(0, 20)" :key="ind.industry">
+                  <td>{{ ind.industry }}</td>
+                  <td>{{ ind.n_stocks }}</td>
+                  <td>{{ ind.n_dates }}</td>
+                  <td :class="ind.ic_mean >= 0 ? 'pos' : 'neg'">{{ (ind.ic_mean * 100).toFixed(2) }}%</td>
+                  <td>{{ ind.ic_ir?.toFixed(2) || '—' }}</td>
+                  <td>{{ (ind.positive_ratio * 100).toFixed(0) }}%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <div v-else class="empty">No industry data available. Store industry info in fundamental_stock_info.</div>
       </div>
 
       <!-- Rolling IC -->

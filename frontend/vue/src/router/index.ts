@@ -39,6 +39,7 @@ const routes = [
   { path: '/rolling-ic', name: 'RollingICAnalysis', component: () => import('../views/RollingICAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-regime-analysis', name: 'RegimeAnalysis', component: () => import('../views/RegimeAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-compute-jobs', name: 'FactorComputeJobs', component: () => import('../views/FactorComputeJobs.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-exposure', name: 'FactorExposure', component: () => import('../views/FactorExposure.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-factory', name: 'StrategyFactory', component: () => import('../views/StrategyFactory.vue'), meta: { topMenu: '/ml' } },
 
   // Agent / ML
