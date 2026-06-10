@@ -371,6 +371,14 @@ onMounted(async () => {
   await loadPresets()
   loadFavorites()
   loadBtCache()
+
+  // Close analyze dropdown on outside click
+  document.addEventListener('click', (e) => {
+    const wrap = document.querySelector('.dropdown-wrap')
+    if (wrap && !wrap.contains(e.target as Node)) {
+      showAnalyzeMenu.value = false
+    }
+  })
 })
 
 // Sync filter changes to URL (replace, not push, to avoid history bloat)
@@ -531,11 +539,11 @@ const filteredAnalysisItems = computed(() => {
       </div>
       <div class="header-actions">
         <!-- Analyze Dropdown — unified multi-factor analysis entry point -->
-        <div class="dropdown-wrap" @click.outside="showAnalyzeMenu = false">
+        <div class="dropdown-wrap">
           <button class="btn btn-sm btn-primary" :disabled="selectedFactors.size === 0" @click="showAnalyzeMenu = !showAnalyzeMenu">
             📊 Analyze ({{ selectedFactors.size }}) ▾
           </button>
-          <div v-if="showAnalyzeMenu" class="analyze-dropdown">
+          <div v-if="showAnalyzeMenu" class="analyze-dropdown" @click.stop>
             <!-- Search -->
             <div class="dropdown-search">
               <input v-model="analysisSearch" class="dropdown-search-input" placeholder="Search analysis type..." />
