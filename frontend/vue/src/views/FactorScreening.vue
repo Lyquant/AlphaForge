@@ -401,22 +401,6 @@ function goToCorrelation() {
   router.push({ path: '/factor-correlation', query: { factors: [...selectedFactors.value].join(',') } })
 }
 
-function goToComparison() {
-  if (selectedFactors.value.size < 2) {
-    showConfirm('Select Factors', 'Select at least 2 factors for comparison.', () => {}, { confirmText: 'OK' })
-    return
-  }
-  router.push({ path: '/factor-comparison', query: { factors: [...selectedFactors.value].join(',') } })
-}
-
-function goToCombination() {
-  if (selectedFactors.value.size === 0) {
-    showConfirm('Select Factors', 'Select at least 1 factor for combination.', () => {}, { confirmText: 'OK' })
-    return
-  }
-  router.push({ path: '/factor-combination', query: { factors: [...selectedFactors.value].join(',') } })
-}
-
 // ── Save Selected Factors to Pool ──
 const showSavePool = ref(false)
 const poolFormName = ref('')
@@ -458,7 +442,7 @@ const stats = computed(() => ({
   favorites: favorites.value.size,
 }))
 
-// ── Analysis Dropdown ──
+// ── Analysis Dropdown — Unified multi-factor analysis entry point ──
 const showAnalyzeMenu = ref(false)
 
 function goToAnalysis(path: string, minFactors: number) {
@@ -471,7 +455,6 @@ function goToAnalysis(path: string, minFactors: number) {
 }
 
 function goToSingleFactorAnalysis(page: string) {
-  // For pages that work with a single factor (Risk, etc.)
   if (selectedFactors.value.size < 1) {
     alert('Select at least 1 factor')
     return
@@ -480,6 +463,61 @@ function goToSingleFactorAnalysis(page: string) {
   router.push({ path: page, query: { factor: first } })
   showAnalyzeMenu.value = false
 }
+
+// Analysis categories with icons, min factors, and description
+const analysisSections = [
+  {
+    label: 'Comparison',
+    items: [
+      { label: '📈 Factor Comparison', path: '/factor-comparison', min: 2, desc: 'IC/NAV overlay comparison' },
+      { label: '🔗 Correlation Matrix', path: '/factor-correlation', min: 2, desc: 'Detect redundant factors' },
+    ],
+  },
+  {
+    label: 'Regression',
+    items: [
+      { label: '🔬 Fama-MacBeth', path: '/fama-macbeth', min: 2, desc: 'Cross-sectional regression' },
+      { label: '📊 Factor Attribution', path: '/factor-attribution', min: 2, desc: 'Return decomposition' },
+    ],
+  },
+  {
+    label: 'Optimization',
+    items: [
+      { label: '⚖️ Weight Optimization', path: '/weight-optimization', min: 2, desc: 'Portfolio weight search' },
+      { label: '📋 Group Backtest', path: '/factor-group-backtest', min: 1, desc: 'Multi-factor backtest' },
+      { label: '🔗 Factor Combination', path: '/factor-combination', min: 1, desc: 'Build composite strategy' },
+    ],
+  },
+  {
+    label: 'Stability',
+    items: [
+      { label: '📉 Rolling IC', path: '/rolling-ic', min: 1, desc: 'IC stability over time' },
+      { label: '🌡️ Market Regime', path: '/factor-regime-analysis', min: 1, desc: 'Bull/bear sensitivity' },
+      { label: '🧪 Factor Testing', path: '/factor-testing', min: 1, desc: 'Batch IC evaluation' },
+    ],
+  },
+  {
+    label: 'Risk & Stats',
+    items: [
+      { label: '🛡️ Risk Analysis', path: '/factor-risk', min: 1, desc: 'Costs/WF/VaR/metrics' },
+      { label: '📊 Statistical Tests', path: '/factor-stats', min: 1, desc: 'P-value / multiple testing' },
+    ],
+  },
+]
+
+// Flatten for quick search
+const allAnalysisItems = computed(() =>
+  analysisSections.flatMap(s => s.items.map(i => ({ ...i, section: s.label })))
+)
+const analysisSearch = ref('')
+const filteredAnalysisItems = computed(() => {
+  if (!analysisSearch.value) return analysisSections
+  const q = analysisSearch.value.toLowerCase()
+  return analysisSections.map(s => ({
+    ...s,
+    items: s.items.filter(i => i.label.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q) || s.label.toLowerCase().includes(q)),
+  })).filter(s => s.items.length > 0)
+})
 </script>
 
 <template>
@@ -492,40 +530,35 @@ function goToSingleFactorAnalysis(page: string) {
         <span v-if="btHasRun" class="stats">· Backtest cached</span>
       </div>
       <div class="header-actions">
-        <!-- Analyze Dropdown — central entry point for all analysis types -->
+        <!-- Analyze Dropdown — unified multi-factor analysis entry point -->
         <div class="dropdown-wrap" @click.outside="showAnalyzeMenu = false">
           <button class="btn btn-sm btn-primary" :disabled="selectedFactors.size === 0" @click="showAnalyzeMenu = !showAnalyzeMenu">
             📊 Analyze ({{ selectedFactors.size }}) ▾
           </button>
           <div v-if="showAnalyzeMenu" class="analyze-dropdown">
-            <div class="dropdown-section">
-              <span class="dropdown-section-label">Comparison</span>
-              <button class="dropdown-item" @click="goToAnalysis('/factor-comparison', 2)">📈 Factor Comparison</button>
-              <button class="dropdown-item" @click="goToAnalysis('/factor-correlation', 2)">🔗 Correlation Matrix</button>
+            <!-- Search -->
+            <div class="dropdown-search">
+              <input v-model="analysisSearch" class="dropdown-search-input" placeholder="Search analysis type..." />
             </div>
-            <div class="dropdown-section">
-              <span class="dropdown-section-label">Regression</span>
-              <button class="dropdown-item" @click="goToAnalysis('/fama-macbeth', 2)">🔬 Fama-MacBeth Regression</button>
-              <button class="dropdown-item" @click="goToAnalysis('/factor-attribution', 2)">📊 Factor Attribution</button>
+
+            <div v-for="section in filteredAnalysisItems" :key="section.label" class="dropdown-section">
+              <span class="dropdown-section-label">{{ section.label }}</span>
+              <button v-for="item in section.items" :key="item.path"
+                      class="dropdown-item"
+                      @click="item.min === 1 ? goToSingleFactorAnalysis(item.path) : goToAnalysis(item.path, item.min)">
+                <span class="dropdown-item-label">{{ item.label }}</span>
+                <span class="dropdown-item-desc">{{ item.desc }}</span>
+              </button>
             </div>
-            <div class="dropdown-section">
-              <span class="dropdown-section-label">Optimization</span>
-              <button class="dropdown-item" @click="goToAnalysis('/weight-optimization', 2)">⚖️ Weight Optimization</button>
-              <button class="dropdown-item" @click="goToAnalysis('/factor-group-backtest', 1)">📋 Group Backtest</button>
-            </div>
-            <div class="dropdown-section">
-              <span class="dropdown-section-label">Validation</span>
-              <button class="dropdown-item" @click="goToSingleFactorAnalysis('/factor-risk')">🛡️ Risk Analysis</button>
-              <button class="dropdown-item" @click="goToSingleFactorAnalysis('/factor-testing')">🧪 Factor Testing</button>
+
+            <div v-if="filteredAnalysisItems.length === 0" class="dropdown-empty">
+              No matching analysis types.
             </div>
           </div>
         </div>
 
         <button class="btn btn-sm" @click="saveToPool" :disabled="selectedFactors.size === 0" title="Save selected factors as a factor pool">
           📦 Save to Pool ({{ selectedFactors.size }})
-        </button>
-        <button class="btn btn-sm" :disabled="selectedFactors.size === 0" @click="goToCombination">
-          🔗 Combine ({{ selectedFactors.size }})
         </button>
       </div>
     </div>
@@ -747,15 +780,26 @@ function goToSingleFactorAnalysis(page: string) {
 .analyze-dropdown {
   position: absolute; top: 100%; right: 0; z-index: 100;
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: 0 8px 32px rgba(0,0,0,0.4); padding: 8px 0; min-width: 220px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4); padding: 4px 0; min-width: 280px; max-height: 420px; overflow-y: auto;
 }
+.dropdown-search { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.dropdown-search-input {
+  width: 100%; padding: 5px 10px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg); color: var(--text); font-size: 12px; box-sizing: border-box;
+}
+.dropdown-search-input:focus { outline: none; border-color: var(--primary); }
+
 .dropdown-section { padding: 0 8px; }
-.dropdown-section-label { display: block; font-size: 9px; text-transform: uppercase; color: var(--text2); padding: 4px 8px 2px; letter-spacing: 0.05em; }
+.dropdown-section-label { display: block; font-size: 9px; text-transform: uppercase; color: var(--text2); padding: 6px 8px 2px; letter-spacing: 0.05em; }
 .dropdown-item {
-  display: block; width: 100%; text-align: left; padding: 6px 10px; border: none; background: none;
-  color: var(--text); font-size: 12px; cursor: pointer; border-radius: 4px;
+  display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; padding: 5px 10px; border: none; background: none;
+  color: var(--text); font-size: 12px; cursor: pointer; border-radius: 4px; gap: 1px;
 }
 .dropdown-item:hover { background: var(--hover); }
+.dropdown-item-label { font-weight: 500; }
+.dropdown-item-desc { font-size: 10px; color: var(--text2); }
+
+.dropdown-empty { text-align: center; padding: 16px; color: var(--text2); font-size: 12px; }
 
 .layout { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
 .filters-panel { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; max-height: calc(100vh - 100px); overflow-y: auto; }
