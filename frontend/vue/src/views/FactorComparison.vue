@@ -233,6 +233,7 @@ function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%
 function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
 
 function backToList() { currentView.value = 'list'; disposeCharts() }
+function startNewComparison() { currentView.value = 'create'; selectedFactors.value = [] }
 
 onMounted(async () => {
   await loadFactors()
@@ -257,7 +258,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         <span class="stats">Compare 2-10 factors side by side</span>
       </div>
       <div style="display: flex; gap: 8px;">
-        <button class="btn btn-sm btn-primary" @click="router.push('/factor-screening')" title="Factor Screening">← Screening to Select Factors</button>
+        <button v-if="currentView === 'list'" class="btn btn-primary btn-sm" @click="startNewComparison">+ New Comparison</button>
         <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back to List</button>
       </div>
     </div>
@@ -312,6 +313,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div v-if="error" class="error-banner">{{ error }}</div>
       <div v-if="loading" class="loading-state"><div class="spinner"></div><p>Loading factor analyses...</p></div>
 
+      <!-- Results -->
       <template v-if="Object.keys(analyses).length > 0 && !loading">
         <div class="card">
           <div class="card-header"><span class="card-title">Statistics Comparison</span></div>
@@ -335,9 +337,44 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         </div>
       </template>
 
-      <div v-if="!loading && Object.keys(analyses).length === 0" class="placeholder">
-        <p>No comparison running. Select factors from Screening to start.</p>
-        <button class="btn btn-primary btn-sm" style="margin-top: 12px;" @click="router.push('/factor-screening')">→ Go to Screening</button>
+      <!-- Create mode: factor selector -->
+      <div v-if="!loading && Object.keys(analyses).length === 0 && currentView === 'create'" class="create-mode">
+        <div class="layout">
+          <div class="left-panel">
+            <div class="card">
+              <div class="card-header"><span class="card-title">Select 2-10 Factors ({{ selectedFactors.length }})</span></div>
+              <input v-model="factorSearch" class="search-input" placeholder="Search factors..." />
+              <div class="factor-list">
+                <div v-for="f in filteredFactors" :key="f.factor_name"
+                     class="factor-item" :class="{ selected: selectedFactors.includes(f.factor_name) }"
+                     @click="toggleFactor(f.factor_name)">
+                  <span class="factor-name">{{ f.factor_name }}</span>
+                  <span class="factor-ic" :class="icClass(f.ic_mean)">{{ fmtPct(f.ic_mean) }}</span>
+                </div>
+                <div v-if="filteredFactors.length === 0" class="empty-list">No factors with IC data.</div>
+              </div>
+            </div>
+            <div v-if="selectedFactors.length > 0" class="selected-tags">
+              <span v-for="sf in selectedFactors" :key="sf" class="selected-tag">{{ sf }}</span>
+            </div>
+            <button class="btn btn-primary" :disabled="selectedFactors.length < 2" @click="runComparison">
+              {{ selectedFactors.length < 2 ? 'Select 2+ factors' : '▶ Run Comparison' }}
+            </button>
+          </div>
+
+          <div class="right-panel">
+            <div class="placeholder">
+              <p>Select 2-10 factors to compare side by side.</p>
+              <p class="hint" style="margin-top:8px">Comparison overlays IC time series, NAV curves, and a statistics table for each factor.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detail view: no results yet -->
+      <div v-if="!loading && Object.keys(analyses).length === 0 && currentView === 'detail'" class="placeholder">
+        <p>No comparison data for this job.</p>
+        <button class="btn btn-sm" @click="backToList">← Back to List</button>
       </div>
     </template>
   </div>

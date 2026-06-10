@@ -16,7 +16,7 @@ const router = useRouter()
 const { statusColor } = useStatusColor()
 const { fmtDuration } = useFormatting()
 
-// ── Job List ──
+// ── Job List (from analysisJobsApi) ──
 interface CombinationJob {
   id: string
   name: string
@@ -30,6 +30,7 @@ interface CombinationJob {
   duration_seconds: number
   created_at: string
   completed_at: string | null
+  error: string | null
 }
 
 const jobs = ref<CombinationJob[]>([])
@@ -40,24 +41,30 @@ const statusFilter = ref('')
 async function loadJobs() {
   jobsLoading.value = true
   try {
-    const resp = await factorCombinationsApi.list() as any
-    jobs.value = (resp.combinations || []).map((c: any) => ({
-      id: c.id, name: c.name, status: 'completed',
-      factors: c.factors || [],
-      method: c.method, top_n: c.top_n,
-      sharpe: c.metrics?.sharpe_ratio || 0,
-      annual_return: c.metrics?.annual_return || 0,
-      max_drawdown: c.metrics?.max_drawdown || 0,
-      duration_seconds: 0,
-      created_at: c.created_at?.slice(0, 19).replace('T', ' ') || '',
-      completed_at: c.created_at?.slice(0, 19).replace('T', ' ') || null,
-    }))
+    const resp = await analysisJobsApi.list('combination') as any
+    jobs.value = (resp.jobs || []).map((j: any) => {
+      const m = j.result?.metrics || {}
+      return {
+        id: j.id, name: j.name, status: j.status,
+        factors: j.params?.factors || [],
+        method: j.params?.method || 'equal_weight',
+        top_n: j.params?.top_n || 30,
+        sharpe: m.sharpe_ratio || 0,
+        annual_return: m.annual_return || 0,
+        max_drawdown: m.max_drawdown || 0,
+        duration_seconds: j.duration_seconds || 0,
+        created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
+        completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
+        error: j.error,
+      }
+    })
   } catch { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
 const filteredJobs = computed(() => {
   let result = [...jobs.value]
+  if (statusFilter.value) result = result.filter(j => j.status === statusFilter.value)
   if (searchQuery.value) {
     const q = searchQuery.value.toLowerCase()
     result = result.filter(j => j.name.toLowerCase().includes(q) || j.id.toLowerCase().includes(q) || j.factors.some((f: string) => f.toLowerCase().includes(q)))
@@ -81,7 +88,7 @@ function viewJob(id: string) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this combination?')) return
-  try { await factorCombinationsApi.delete(id); await loadJobs() } catch { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch { /* ignored */ }
 }
 
 async function rerunJob(job: CombinationJob) {
@@ -195,9 +202,44 @@ async function runPortfolio() {
       rebalance_freq: config.value.rebalance_freq,
     })
     result.value = resp.data || resp
+    const m = result.value.metrics || {}
+
+    // Save to analysisJobsApi for history
+    await analysisJobsApi.create({
+      type: 'combination',
+      name: `${selectedFactors.value.length}f · ${weightMethodLabel(config.value.method)} · Top${config.value.top_n}`,
+      params: {
+        factors: selectedFactors.value,
+        method: config.value.method,
+        top_n: config.value.top_n,
+        stock_pool: config.value.stock_pool,
+      },
+      result: {
+        metrics: {
+          total_return: m.total_return, annual_return: m.annual_return,
+          sharpe_ratio: m.sharpe_ratio, max_drawdown: m.max_drawdown,
+          win_rate: m.win_rate, total_trades: m.total_trades,
+        },
+      },
+    })
+    await loadJobs()
+
     await nextTick()
     setTimeout(renderCharts, 100)
-  } catch (e: any) { error.value = e?.response?.data?.detail || 'Portfolio build failed' }
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || 'Portfolio build failed'
+
+    // Save failed run to history too (P1-6)
+    try {
+      await analysisJobsApi.create({
+        type: 'combination',
+        name: `${selectedFactors.value.length}f · ${weightMethodLabel(config.value.method)} · Top${config.value.top_n} [FAILED]`,
+        params: { factors: selectedFactors.value, method: config.value.method, top_n: config.value.top_n, stock_pool: config.value.stock_pool },
+        result: { error: error.value },
+      })
+      await loadJobs()
+    } catch { /* ignore secondary error */ }
+  }
   finally { loading.value = false }
 }
 
@@ -228,15 +270,15 @@ async function saveCombination() {
 
 async function loadJobDetail(id: string) {
   try {
-    const resp = await factorCombinationsApi.get(id) as any
+    const resp = await analysisJobsApi.get(id) as any
     currentView.value = 'detail'
     currentStep.value = 3
-    selectedFactors.value = resp.factors || []
-    config.value.method = resp.method
-    config.value.top_n = resp.top_n
-    config.value.stock_pool = resp.stock_pool || ''
+    selectedFactors.value = resp.params?.factors || []
+    config.value.method = resp.params?.method || 'equal_weight'
+    config.value.top_n = resp.params?.top_n || 30
+    config.value.stock_pool = resp.params?.stock_pool || ''
     // Restore metrics as result
-    result.value = { metrics: resp.metrics || {}, factors_used: resp.factors, portfolio_value: [], recent_signals: [] }
+    result.value = { metrics: resp.result?.metrics || {}, factors_used: resp.params?.factors, portfolio_value: [], recent_signals: [] }
     await nextTick()
     setTimeout(renderCharts, 100)
   } catch { /* ignored */ }
@@ -398,7 +440,7 @@ async function createStrategy() {
       <div v-else-if="filteredJobs.length === 0" class="empty-state">No matching combinations.</div>
       <div v-else class="card table-card">
         <table class="af">
-          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th>Method</th><th>Top N</th><th style="text-align:right">Sharpe</th><th style="text-align:right">Ann. Return</th><th style="text-align:right">Max DD</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
+          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th>Method</th><th>Top N</th><th style="text-align:right">Sharpe</th><th style="text-align:right">Ann. Return</th><th style="text-align:right">Max DD</th><th style="width:80px">Status</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
           <tbody>
             <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j.id)" class="clickable-row">
               <td class="mono job-id">{{ j.id }}</td>
@@ -409,6 +451,7 @@ async function createStrategy() {
               <td class="mono perf-cell" :class="j.sharpe >= 1 ? 'positive' : ''">{{ j.sharpe.toFixed(2) }}</td>
               <td class="mono perf-cell" :class="j.annual_return > 0 ? 'positive' : 'negative'">{{ (j.annual_return * 100).toFixed(2) }}%</td>
               <td class="mono perf-cell negative">{{ (j.max_drawdown * 100).toFixed(2) }}%</td>
+              <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
               <td class="mono">{{ fmtDate(j.created_at) }}</td>
               <td class="actions-cell" @click.stop>
                 <button class="btn btn-xs" @click="viewJob(j.id)">View</button>

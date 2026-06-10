@@ -4,7 +4,7 @@
  * Shows the factor research pipeline stages and highlights the current stage.
  * Clickable to navigate between stages.
  */
-import { computed } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 const route = useRoute()
@@ -18,6 +18,22 @@ const stages = [
   { id: 'validation', label: 'Validation', icon: '🛡️', path: '/factor-risk' },
   { id: 'production', label: 'Production', icon: '🚀', path: '/factor-monitoring' },
 ]
+
+// Analysis sub-pages dropdown
+const analysisPages = [
+  { label: 'Comparison', path: '/factor-comparison' },
+  { label: 'Correlation', path: '/factor-correlation' },
+  { label: 'Fama-MacBeth', path: '/fama-macbeth' },
+  { label: 'Attribution', path: '/factor-attribution' },
+  { label: 'Weight Opt', path: '/weight-optimization' },
+  { label: 'Group BT', path: '/factor-group-backtest' },
+  { label: 'Testing', path: '/factor-testing' },
+  { label: 'Stat Tests', path: '/factor-stats' },
+  { label: 'Rolling IC', path: '/rolling-ic' },
+  { label: 'Regime', path: '/factor-regime-analysis' },
+]
+
+const showAnalysisDropdown = ref(false)
 
 // Map route path to current stage
 const currentStage = computed(() => {
@@ -37,6 +53,28 @@ function goTo(stageId: string) {
   const stage = stages.find(s => s.id === stageId)
   if (stage) router.push(stage.path)
 }
+
+function goToAnalysis(path: string) {
+  showAnalysisDropdown.value = false
+  router.push(path)
+}
+
+function toggleAnalysisDropdown() {
+  showAnalysisDropdown.value = !showAnalysisDropdown.value
+}
+
+// Close dropdown on outside click
+function handleClickOutside(e: MouseEvent) {
+  if (showAnalysisDropdown.value) {
+    const target = e.target as HTMLElement
+    if (!target.closest('.workflow-step')) {
+      showAnalysisDropdown.value = false
+    }
+  }
+}
+
+onMounted(() => document.addEventListener('click', handleClickOutside))
+onUnmounted(() => document.removeEventListener('click', handleClickOutside))
 </script>
 
 <template>
@@ -48,12 +86,24 @@ function goTo(stageId: string) {
       :class="{
         active: currentStage === stage.id,
         completed: stages.findIndex(s => s.id === currentStage) > idx,
+        'has-dropdown': stage.id === 'analysis',
       }"
-      @click="goTo(stage.id)"
+      @click="stage.id === 'analysis' ? toggleAnalysisDropdown() : goTo(stage.id)"
     >
       <span class="step-icon">{{ stage.icon }}</span>
       <span class="step-label">{{ stage.label }}</span>
+      <span v-if="stage.id === 'analysis'" class="dropdown-arrow">▾</span>
       <span v-if="stages.findIndex(s => s.id === currentStage) > idx" class="step-check">✓</span>
+
+      <!-- Analysis dropdown -->
+      <div v-if="stage.id === 'analysis' && showAnalysisDropdown" class="analysis-dropdown" @click.stop>
+        <div v-for="page in analysisPages" :key="page.path"
+             class="dropdown-item"
+             :class="{ active: route.path.includes(page.path.slice(1)) }"
+             @click="goToAnalysis(page.path)">
+          {{ page.label }}
+        </div>
+      </div>
     </div>
     <div class="workflow-connector" v-for="(stage, idx) in stages.slice(0, -1)" :key="`conn-${idx}`"
          :class="{ completed: stages.findIndex(s => s.id === currentStage) > idx }" />
@@ -97,6 +147,44 @@ function goTo(stageId: string) {
 }
 .workflow-step.completed {
   color: #059669;
+}
+.workflow-step.has-dropdown {
+  position: relative;
+}
+
+.dropdown-arrow {
+  font-size: 8px;
+  margin-left: 2px;
+  opacity: 0.6;
+}
+
+/* Analysis Dropdown */
+.analysis-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 100;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+  padding: 4px 0;
+  min-width: 140px;
+}
+.dropdown-item {
+  padding: 5px 12px;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--text2);
+}
+.dropdown-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.dropdown-item.active {
+  color: var(--primary);
+  font-weight: 600;
+  background: rgba(64, 158, 255, 0.08);
 }
 
 .step-icon {

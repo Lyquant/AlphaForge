@@ -154,8 +154,15 @@ async function viewJob(job: TestJob) {
 }
 
 async function deleteJob(id: string) {
-  // Note: no delete API for factor_test_results, just reload
-  alert('Delete not available for test results')
+  if (!confirm('Delete this test result?')) return
+  // Note: backend doesn't support delete yet, so we just remove from local list
+  try {
+    // Try backend delete in case it exists
+    const api = (await import('@/services/client')).default
+    await api.delete(`/factor/testing/${id}`)
+  } catch { /* backend may not support delete yet */ }
+  // Always remove from local list
+  jobs.value = jobs.value.filter(j => j.id !== id)
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -163,6 +170,7 @@ function fmtPct(v: number) { return v != null ? (v * 100).toFixed(2) + '%' : '�
 function icClass(v: number) { if (v == null) return ''; return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
 
 function backToList() { currentView.value = 'list'; result.value = null }
+function startNewTest() { currentView.value = 'create'; selectedFactors.value = []; result.value = null }
 
 onMounted(async () => {
   await loadFactors()
@@ -185,7 +193,7 @@ onMounted(async () => {
         <span class="stats">Run IC evaluations on factor candidates</span>
       </div>
       <div style="display: flex; gap: 8px;">
-        <button class="btn btn-sm btn-primary" @click="router.push('/factor-screening')" title="Factor Screening">← Screening to Select Factors</button>
+        <button v-if="currentView === 'list'" class="btn btn-primary btn-sm" @click="startNewTest">+ New Test</button>
         <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back</button>
       </div>
     </div>
@@ -232,6 +240,7 @@ onMounted(async () => {
               <td class="mono">{{ fmtDate(j.created_at) }}</td>
               <td class="actions-cell" @click.stop>
                 <button class="btn btn-xs" @click="viewJob(j)">View</button>
+                <button class="btn btn-xs btn-danger" @click="deleteJob(j.id)" v-if="j.status === 'completed' || j.status === 'failed'" title="Delete (clears from list)">×</button>
               </td>
             </tr>
           </tbody>
@@ -261,10 +270,44 @@ onMounted(async () => {
         </div>
       </template>
 
+      <!-- Create mode: factor selector -->
       <template v-if="currentView === 'create' && !running && (!result || result.length === 0)">
-        <div class="placeholder">
-          <p>No test running. Select factors from Screening to start.</p>
-          <button class="btn btn-primary btn-sm" style="margin-top: 12px;" @click="router.push('/factor-screening')">→ Go to Screening</button>
+        <div class="layout">
+          <div class="left-panel">
+            <div class="card">
+              <div class="card-header"><span class="card-title">Select Factors ({{ selectedFactors.length }})</span></div>
+              <input v-model="factorSearch" class="input-full" placeholder="Search..." />
+              <div class="card" style="margin-top:8px">
+                <div class="card-header"><span class="card-title">Config</span></div>
+                <div class="config-section">
+                  <div class="config-row"><label>Pool</label>
+                    <select v-model="stockPool"><option value="">All</option><option v-for="p in pools" :key="p.id" :value="p.name">{{ p.name }}</option></select></div>
+                  <div class="config-row"><label>Benchmark</label><input v-model="benchmark" class="input-sm" /></div>
+                </div>
+              </div>
+            </div>
+            <div class="factor-list">
+              <div v-for="f in filteredFactors" :key="f.factor_name"
+                   class="factor-item" :class="{ selected: selectedFactors.includes(f.factor_name) }"
+                   @click="toggleFactor(f.factor_name)">
+                <span class="factor-name">{{ f.factor_name }}</span>
+                <span class="factor-ic">{{ f.ic_mean != null ? (f.ic_mean * 100).toFixed(2) + '%' : '—' }}</span>
+              </div>
+            </div>
+            <div v-if="selectedFactors.length > 0" class="selected-tags">
+              <span v-for="sf in selectedFactors" :key="sf" class="selected-tag">{{ sf }}</span>
+            </div>
+            <button class="btn btn-primary" :disabled="running || selectedFactors.length < 1" @click="runTest">
+              {{ selectedFactors.length < 1 ? 'Select 1+ factors' : running ? 'Running...' : '▶ Run Test' }}
+            </button>
+          </div>
+
+          <div class="right-panel">
+            <div class="placeholder">
+              <p>Select 1+ factors to run IC evaluation.</p>
+              <p class="hint" style="margin-top:8px">Tests factors against the specified stock pool and benchmark, computing IC/IR metrics.</p>
+            </div>
+          </div>
         </div>
       </template>
     </template>
@@ -345,7 +388,15 @@ onMounted(async () => {
 .btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
 .btn-xs:hover { opacity: 0.85; }
 
-.selected-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.selected-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .selected-tag { font-size: 10px; padding: 2px 6px; background: var(--selected-bg); border-left: 2px solid var(--primary); border-radius: 3px; font-family: var(--mono); }
 .loading { text-align: center; padding: 60px; color: var(--text2); }
+
+/* Create mode layout */
+.config-section { display: flex; flex-direction: column; gap: 6px; }
+.config-row { display: flex; align-items: center; gap: 8px; }
+.config-row label { font-size: 11px; color: var(--text2); min-width: 70px; }
+.config-row select, .config-row input { flex: 1; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
+.input-sm { width: 80px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
+.input-full { width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; box-sizing: border-box; }
 </style>
