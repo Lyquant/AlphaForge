@@ -45,6 +45,9 @@ class AnalysisJobCreate(BaseModel):
     type: str
     name: str = ""
     params: dict = {}
+    result: dict = {}
+    duration_seconds: float = 0
+    error: str = ""
 
 
 @router.post("/correlation-matrix")
@@ -193,8 +196,8 @@ def create_analysis_job(req: AnalysisJobCreate):
 
     job_id = f"aj-{uuid.uuid4().hex[:8].upper()}"
     execute(
-        "INSERT INTO factor_analysis_jobs (id, type, name, params, status) VALUES (%s, %s, %s, %s, 'completed')",
-        (job_id, req.type, req.name, json.dumps(req.params)),
+        "INSERT INTO factor_analysis_jobs (id, type, name, params, result, status, duration_seconds) VALUES (%s, %s, %s, %s, %s, 'completed', %s)",
+        (job_id, req.type, req.name, json.dumps(req.params), json.dumps(req.result), req.duration_seconds),
     )
     return {"id": job_id, "status": "created"}
 
@@ -236,14 +239,14 @@ def rerun_analysis_job(job_id: str):
     from backend.core.db import execute_one, execute
     import uuid, json
 
-    row = execute_one("SELECT type, name, params FROM factor_analysis_jobs WHERE id = %s", (job_id,))
+    row = execute_one("SELECT type, name, params, result, duration_seconds FROM factor_analysis_jobs WHERE id = %s", (job_id,))
     if not row:
         raise HTTPException(status_code=404, detail="Job not found")
 
     new_id = f"aj-{uuid.uuid4().hex[:8].upper()}"
     execute(
-        "INSERT INTO factor_analysis_jobs (id, type, name, params, status) VALUES (%s, %s, %s, %s, 'completed')",
-        (new_id, row["type"], f"{row['name']}-rerun", row["params"]),
+        "INSERT INTO factor_analysis_jobs (id, type, name, params, result, status, duration_seconds) VALUES (%s, %s, %s, %s, %s, 'completed', %s)",
+        (new_id, row["type"], f"{row['name']}-rerun", row["params"], row["result"], row["duration_seconds"]),
     )
     return {"id": new_id, "status": "created"}
 
