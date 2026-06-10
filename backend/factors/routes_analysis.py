@@ -11,8 +11,9 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
 
+from backend.factors.models import BatchAnalysisRequest
+from backend.factors.group_returns import compute_group_returns
 from backend.factors.services import (
     _resolve_factor_formula, _infer_category, _describe_factor,
     _safe_float, _sanitize, _compute_factor_quality_score,
@@ -273,7 +274,7 @@ def _compute_peer_correlation(factor_name: str, stock_pool: str, symbols: list[s
 
     # Get top 20 factors by |IC|
     top_factors = query(
-        "SELECT factor_name, ABS(ic_mean) as abs_ic FROM factor_metrics ORDER BY abs_ic DESC LIMIT 20"
+        "SELECT factor_name, ABS(ic_mean) as abs_ic FROM factor_ic_metrics ORDER BY abs_ic DESC LIMIT 20"
     )
     if not top_factors:
         return []
@@ -977,7 +978,6 @@ def compute_factor_analysis(factor_name: str, stock_pool: str = ""):
         _jobs[state_key] = {"status": "running", "factor": factor_name, "stock_pool": stock_pool}
         try:
             # Call the analysis endpoint logic directly (triggers compute + cache)
-            import httpx
             from backend.core.db import query
             import json
 
@@ -1083,7 +1083,7 @@ def compute_factor_analysis(factor_name: str, stock_pool: str = ""):
                 period_stats.append({"period": period, "ic": round(p_mean, 4), "ir": round(p_ir, 2), "rankIC": round(p_mean, 4)})
 
             # Group returns
-            grp_result = _compute_group_returns(pivot, fwd, factor_name)
+            grp_result = compute_group_returns(pivot, fwd, factor_name)
 
             result = {
                 "factor_name": factor_name,
@@ -1122,12 +1122,6 @@ def compute_analysis_progress(factor_name: str, stock_pool: str = ""):
     state_key = f"{factor_name}:{stock_pool}"
     state = _jobs.get(state_key, {})
     return state
-
-
-class BatchAnalysisRequest(BaseModel):
-    """Batch pre-compute analysis for multiple factors."""
-    factors: list[str] = Field(min_length=1, max_length=100)
-    stock_pool: str = Field(default="")
 
 
 _batch_analysis_state: dict = {"status": "idle", "total": 0, "completed": 0, "current": "", "errors": []}
@@ -1175,246 +1169,6 @@ def batch_analyze_factors(req: BatchAnalysisRequest):
 def batch_analysis_progress():
     """Get progress of batch analysis computation."""
     return _batch_analysis_state
-
-
-def _compute_group_returns(pivot, fwd, factor_name, start_date="", end_date=""):
-    """Compute factor group returns (daily grouping, NAV, LS cumulative, stats).
-    Reusable by both analyze_factor and factor_backtest."""
-
-    # Normalize pivot index dates to Timestamp so they match fwd's index type
-    if len(pivot) > 0:
-        first_date = pivot.index.get_level_values(0)[0]
-        if not isinstance(first_date, pd.Timestamp):
-            pivot = pivot.copy()
-            pivot.index = pd.MultiIndex.from_arrays(
-                [pd.to_datetime(pivot.index.get_level_values(0)), pivot.index.get_level_values(1)],
-                names=pivot.index.names,
-            )
-
-    if len(fwd) > 0:
-        first_fwd_date = fwd.index.get_level_values(0)[0]
-        if not isinstance(first_fwd_date, pd.Timestamp):
-            fwd = fwd.copy()
-            fwd.index = pd.MultiIndex.from_arrays(
-                [pd.to_datetime(fwd.index.get_level_values(0)), fwd.index.get_level_values(1)],
-                names=fwd.index.names,
-            )
-
-    n_groups = 5
-    fac_col = pivot[[factor_name]].squeeze() if len(pivot) > 0 else pd.Series(dtype=float)
-
-    # Apply date range filter if provided
-    all_dates = pivot.index.get_level_values(0).unique().tolist()
-    if start_date:
-        try:
-            sd = pd.Timestamp(start_date)
-            all_dates = [d for d in all_dates if d >= sd]
-        except Exception:
-            pass
-    if end_date:
-        try:
-            ed = pd.Timestamp(end_date)
-            all_dates = [d for d in all_dates if d <= ed]
-        except Exception:
-            pass
-
-    group_daily = []
-    ls_returns = []
-
-    # Filter dates to those present in both pivot and fwd
-    fwd_dates = set(fwd.index.get_level_values(0))
-    all_dates = [d for d in all_dates if d in fwd_dates]
-
-    # Adaptive n_groups based on available stocks
-    max_avail = max(
-        len(fac_col.loc[date].dropna().index.intersection(fwd.loc[date].dropna().index))
-        for date in all_dates[:50]
-    ) if all_dates else 0
-
-    if max_avail >= 15:
-        pass  # keep n_groups=5
-    elif max_avail >= 6:
-        n_groups = 3
-    elif max_avail >= 4:
-        n_groups = 2
-
-    min_stocks = n_groups + 2
-
-    for date in all_dates:
-        fac = fac_col.loc[date].dropna()
-        if date not in fwd.index.get_level_values(0):
-            continue
-        ret = fwd.loc[date].dropna()
-        common = fac.index.intersection(ret.index)
-        if len(common) < min_stocks:
-            continue
-        if fac.loc[common].std() < 1e-10:
-            continue
-        try:
-            q = pd.qcut(
-                fac.loc[common].rank(method="first"),
-                n_groups, labels=False, duplicates="drop"
-            )
-            if q.nunique() < 2:
-                continue
-            grp_ret = ret.loc[common].groupby(q).mean()
-            day_groups = {f"Q{i+1}": round(float(grp_ret.get(i, 0)), 6)
-                          for i in range(len(grp_ret))}
-            day_groups["_date"] = str(date)
-            if len(grp_ret) >= 2:
-                day_groups["_ls"] = round(float(grp_ret.iloc[-1] - grp_ret.iloc[0]), 6)
-            group_daily.append(day_groups)
-            if len(grp_ret) >= 2:
-                ls_returns.append(float(grp_ret.iloc[-1] - grp_ret.iloc[0]))
-        except (ValueError, KeyError):
-            pass
-
-    # Fallback: reduce groups if still not enough dates
-    if len(group_daily) < 5 and n_groups > 2:
-        n_groups = max(2, n_groups - 2)
-        min_stocks = n_groups + 2
-        group_daily = []
-        ls_returns = []
-
-        for date in all_dates:
-            fac = fac_col.loc[date].dropna()
-            if date not in fwd.index.get_level_values(0):
-                continue
-            ret = fwd.loc[date].dropna()
-            common = fac.index.intersection(ret.index)
-            if len(common) < min_stocks:
-                continue
-            if fac.loc[common].std() < 1e-10:
-                continue
-            try:
-                q = pd.qcut(
-                    fac.loc[common].rank(method="first"),
-                    n_groups, labels=False, duplicates="drop"
-                )
-                if q.nunique() < 2:
-                    continue
-                grp_ret = ret.loc[common].groupby(q).mean()
-                day_groups = {f"Q{i+1}": round(float(grp_ret.get(i, 0)), 6)
-                              for i in range(len(grp_ret))}
-                day_groups["_date"] = str(date)
-                if len(grp_ret) >= 2:
-                    day_groups["_ls"] = round(float(grp_ret.iloc[-1] - grp_ret.iloc[0]), 6)
-                group_daily.append(day_groups)
-                if len(grp_ret) >= 2:
-                    ls_returns.append(float(grp_ret.iloc[-1] - grp_ret.iloc[0]))
-            except (ValueError, KeyError):
-                pass
-
-    # Build NAV curves
-    nav = []
-    ls_cumulative = []
-    if group_daily:
-        nav_accum = {f"Q{i+1}": 1.0 for i in range(n_groups)}
-        nav_accum["LS"] = 1.0
-        for g in group_daily:
-            row = {"date": g["_date"]}
-            for qi in range(n_groups):
-                qn = f"Q{qi+1}"
-                ret_val = g.get(qn, 0)
-                nav_accum[qn] *= (1 + ret_val)
-                row[qn] = round(nav_accum[qn], 4)
-            ls_val = g.get("_ls", 0)
-            if not np.isnan(ls_val):
-                nav_accum["LS"] *= (1 + ls_val)
-            row["LS"] = round(nav_accum["LS"], 4)
-            nav.append(row)
-            if not np.isnan(ls_val):
-                ls_cumulative.append({
-                    "date": g["_date"],
-                    "ls_return": round(ls_val, 6),
-                    "cumulative": round(nav_accum["LS"] - 1, 4),
-                })
-
-    # Group summary
-    group_summary = []
-    if group_daily:
-        for q_idx in range(n_groups):
-            q_name = f"Q{q_idx+1}"
-            vals = [g.get(q_name, 0) for g in group_daily]
-            mean_ret = float(np.mean(vals))
-            group_summary.append({
-                "group": q_name,
-                "mean_return": round(mean_ret, 6),
-                "annualized": round(mean_ret * 252, 4),
-                "sharpe": round(mean_ret / (float(np.std(vals)) + 1e-8), 2),
-            })
-        ls_vals = [v for v in ls_returns if not np.isnan(v)]
-        if ls_vals:
-            ls_mean = float(np.mean(ls_vals))
-            ls_std = float(np.std(ls_vals))
-            group_summary.append({
-                "group": "Long-Short",
-                "mean_return": round(ls_mean, 6),
-                "annualized": round(ls_mean * 252, 4),
-                "sharpe": round(ls_mean / (ls_std + 1e-8), 2),
-            })
-
-    # Stats
-    ls_vals = [v for v in ls_returns if not np.isnan(v)]
-    stats = {
-        "total_dates": len(group_daily),
-        "n_groups": n_groups,
-        "mean_ls_return": round(float(np.mean(ls_vals)), 6) if ls_vals else 0,
-        "ls_annualized": round(float(np.mean(ls_vals) * 252), 4) if ls_vals else 0,
-        "ls_sharpe": 0,
-        "max_drawdown": 0,
-    }
-    if ls_vals:
-        ls_std = float(np.std(ls_vals))
-        stats["ls_sharpe"] = round(float(np.mean(ls_vals)) / (ls_std + 1e-8), 2)
-        cum = np.cumprod(1 + np.array(ls_vals)) - 1
-        if len(cum) > 0:
-            running_max = np.maximum.accumulate(cum)
-            drawdowns = cum - running_max
-            stats["max_drawdown"] = round(float(drawdowns.min()), 4)
-
-    # Signal stability — rank turnover
-    rank_corrs = []
-    top10_turns = []
-    if group_daily and len(pivot) > 2:
-        try:
-            rank_ts = pivot[[factor_name]].groupby(level=0).rank(method="first").squeeze()
-            if isinstance(rank_ts, pd.Series) and rank_ts.nunique() > 1:
-                dates_ranked = pivot.index.get_level_values(0).unique()
-                date_set = set(pd.Timestamp(g["_date"]) for g in group_daily)
-                prev_ranks = None
-                for date in dates_ranked:
-                    cur_ranks = rank_ts.loc[date].dropna()
-                    if prev_ranks is not None and pd.Timestamp(date) in date_set:
-                        common_idx = cur_ranks.index.intersection(prev_ranks.index)
-                        if len(common_idx) >= 3:
-                            rc = cur_ranks.loc[common_idx].rank().corr(prev_ranks.loc[common_idx].rank(), method="spearman")
-                            if not np.isnan(rc):
-                                rank_corrs.append(float(rc))
-                            prev_top = set(prev_ranks.loc[common_idx].nsmallest(10).index)
-                            cur_top = set(cur_ranks.loc[common_idx].nsmallest(10).index)
-                            if prev_top and cur_top:
-                                turnover = len(cur_top - prev_top) / len(prev_top)
-                                top10_turns.append(turnover)
-                    prev_ranks = cur_ranks
-        except Exception:
-            pass
-
-    signal_stability = {
-        "avg_rank_corr": round(float(np.mean(rank_corrs)), 4) if rank_corrs else 0,
-        "avg_turnover": round(float(np.mean(top10_turns)), 4) if top10_turns else 0,
-        "top10_turnover": round(float(np.mean(top10_turns)), 4) if top10_turns else 0,
-    }
-
-    return {
-        "factor_name": factor_name,
-        "n_groups": n_groups,
-        "nav": nav,
-        "ls_cumulative": ls_cumulative,
-        "group_summary": group_summary,
-        "stats": stats,
-        "signal_stability": signal_stability,
-    }
 
 
 # ── Backtest cache helpers ──
@@ -1553,7 +1307,7 @@ def factor_backtest(factor_name: str, stock_pool: str = "", start_date: str = ""
     bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
     fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
 
-    result = _compute_group_returns(pivot, fwd, factor_name, start_date, end_date)
+    result = compute_group_returns(pivot, fwd, factor_name, start_date, end_date)
 
     # Cache result when no date filter applied
     if not start_date and not end_date:
@@ -1658,7 +1412,7 @@ def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = "
             if not fv_rows:
                 continue
             pivot = pd.DataFrame(fv_rows).pivot_table(index=["date", "instrument"], columns="factor_name", values="factor_value")
-            bt = _compute_group_returns(pivot, fwd, fname, start_date, end_date)
+            bt = compute_group_returns(pivot, fwd, fname, start_date, end_date)
             stats = bt["stats"]
             hit_rate = sum(1 for r in bt.get("ls_cumulative", []) if r.get("ls_return", 0) > 0) / max(stats["total_dates"], 1)
             sharpe = stats["ls_sharpe"]

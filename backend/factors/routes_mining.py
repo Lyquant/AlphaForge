@@ -11,27 +11,13 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+
+from backend.factors.models import MiningJobCreate, TestJobCreate
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _jobs: dict[str, dict] = {}
-
-class MiningJobCreate(BaseModel):
-    name: str
-    stock_pool: str = ""
-    min_abs_ic: float = 0.015
-    min_ir: float = 0.1
-    min_symbols: int = 50
-    train_ratio: float = 0.6
-
-class TestJobCreate(BaseModel):
-    factors: list[str]
-    stock_pool: str = ""
-    start_date: str = ""
-    end_date: str = ""
-    benchmark: str = "000300"
 
 # ── Mining Jobs ─────────────────────────────────────────────────────
 

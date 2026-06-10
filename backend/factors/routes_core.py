@@ -139,8 +139,9 @@ def get_factor_detail(factor_name: str):
         (factor_name,),
     )
 
-    all_id_rows = query("SELECT factor_name, factor_id FROM factor_registry")
-    name_to_id = {r["factor_name"]: r["factor_id"] for r in all_id_rows if r.get("factor_id")}
+    fid_row = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
+    fid_value = (fid_row[0]["factor_id"] if fid_row else None) or f"FAC-{factor_name}"
+    name_to_id = {factor_name: fid_value}  # Only need current factor's ID
 
     libraries = []
     total_ic_sum = 0.0
@@ -180,18 +181,15 @@ def get_factor_detail(factor_name: str):
         }
 
     rank = None
+    # Use DISTINCT ON for efficient deduplication at SQL level
     all_factors_ic = query(
-        "SELECT factor_name, ABS(ic_mean) as abs_ic FROM factor_ic_metrics ORDER BY abs_ic DESC"
+        "SELECT DISTINCT ON (factor_name) factor_name, ABS(ic_mean) as abs_ic "
+        "FROM factor_ic_metrics ORDER BY factor_name, ABS(ic_mean) DESC"
     )
     if all_factors_ic:
-        seen = set()
-        ranked = []
-        for row in all_factors_ic:
-            if row["factor_name"] not in seen:
-                seen.add(row["factor_name"])
-                ranked.append(row["factor_name"])
-        for idx, fname in enumerate(ranked):
-            if fname == factor_name:
+        ranked = sorted(all_factors_ic, key=lambda r: float(r["abs_ic"]), reverse=True)
+        for idx, row in enumerate(ranked):
+            if row["factor_name"] == factor_name:
                 rank = idx + 1
                 break
 

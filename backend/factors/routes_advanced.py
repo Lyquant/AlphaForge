@@ -952,4 +952,286 @@ def optimize_portfolio_weights(
     }
 
 
+# ── Industry-Neutral IC ──────────────────────────────────────────────────
+
+@router.get("/industry-ic")
+def industry_neutral_ic(
+    factor_name: str,
+    stock_pool: str = "",
+    start_date: str = "",
+    end_date: str = "",
+):
+    """Compute industry-neutral IC — removes industry allocation effect.
+
+    Returns the IC of factor values after demeaning within each industry,
+    allowing evaluation of stock-picking skill vs industry beta.
+    """
+    from backend.core.db import query
+    from backend.factors.industry_ic import (
+        compute_industry_neutral_ic, get_industry_map,
+    )
+    import json
+
+    # Load factor values
+    where = "WHERE factor_name = %s"
+    params: list = [factor_name]
+    if start_date:
+        where += " AND date >= %s"; params.append(start_date)
+    if end_date:
+        where += " AND date <= %s"; params.append(end_date)
+
+    f_rows = query(
+        f"SELECT instrument, date, factor_value FROM factor_values {where} ORDER BY date",
+        tuple(params),
+    )
+    if not f_rows:
+        raise HTTPException(status_code=404, detail="Factor data not found")
+
+    f_df = pd.DataFrame(f_rows)
+    f_df["date"] = pd.to_datetime(f_df["date"])
+    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
+    f_pivot.index = pd.to_datetime(f_pivot.index)
+
+    # Load forward returns
+    symbols = sorted(f_df["instrument"].unique().tolist())
+    bar_where = "WHERE 1=1"
+    bar_params: list = []
+    if symbols:
+        bar_where = f"WHERE symbol IN ({','.join(['%s'] * len(symbols))})"
+        bar_params = list(symbols)
+    if start_date:
+        bar_where += " AND date >= %s"; bar_params.append(start_date)
+    if end_date:
+        bar_where += " AND date <= %s"; bar_params.append(end_date)
+
+    bar_rows = query(
+        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
+        tuple(bar_params),
+    )
+    if not bar_rows:
+        raise HTTPException(status_code=400, detail="No bar data")
+
+    bar_df = pd.DataFrame(bar_rows)
+    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
+    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
+    bar_df = bar_df.dropna(subset=["forward_return"])
+    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
+    ret_pivot.index = pd.to_datetime(ret_pivot.index)
+
+    # Get industry map
+    industry_map = get_industry_map(symbols)
+    if not industry_map:
+        return {
+            "factor_name": factor_name,
+            "neutral_ic": 0,
+            "raw_ic": 0,
+            "warning": "No industry data available. Store industry info in fundamental_stock_info.",
+            "industry_attribution": [],
+        }
+
+    result = compute_industry_neutral_ic(f_pivot, ret_pivot, industry_map)
+    return {**result, "factor_name": factor_name}
+
+
+@router.get("/industry-ic-breakdown")
+def industry_ic_breakdown(
+    factor_name: str,
+    stock_pool: str = "",
+    start_date: str = "",
+    end_date: str = "",
+):
+    """IC breakdown by industry — shows which industries contribute most."""
+    from backend.core.db import query
+    from backend.factors.industry_ic import (
+        compute_industry_ic_breakdown, get_industry_map,
+    )
+    import json
+
+    # Same data loading as above
+    where = "WHERE factor_name = %s"
+    params: list = [factor_name]
+    if start_date:
+        where += " AND date >= %s"; params.append(start_date)
+    if end_date:
+        where += " AND date <= %s"; params.append(end_date)
+
+    f_rows = query(
+        f"SELECT instrument, date, factor_value FROM factor_values {where}",
+        tuple(params),
+    )
+    if not f_rows:
+        raise HTTPException(status_code=404, detail="Factor data not found")
+
+    f_df = pd.DataFrame(f_rows)
+    f_df["date"] = pd.to_datetime(f_df["date"])
+    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
+    f_pivot.index = pd.to_datetime(f_pivot.index)
+
+    symbols = sorted(f_df["instrument"].unique().tolist())
+    sym_ph = ",".join(["%s"] * len(symbols)) if symbols else ""
+    bar_where = f"WHERE symbol IN ({sym_ph})" if symbols else "WHERE 1=1"
+    bar_params = list(symbols) if symbols else []
+    if start_date:
+        bar_where += " AND date >= %s"; bar_params.append(start_date)
+    if end_date:
+        bar_where += " AND date <= %s"; bar_params.append(end_date)
+
+    bar_rows = query(
+        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
+        tuple(bar_params),
+    )
+    if not bar_rows:
+        raise HTTPException(status_code=400, detail="No bar data")
+
+    bar_df = pd.DataFrame(bar_rows)
+    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
+    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
+    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
+    ret_pivot.index = pd.to_datetime(ret_pivot.index)
+
+    industry_map = get_industry_map(symbols)
+    result = compute_industry_ic_breakdown(f_pivot, ret_pivot, industry_map)
+    return {**result, "factor_name": factor_name}
+
+
+# ── Factor Exposure (Barra-style) ────────────────────────────────────────
+
+@router.post("/factor-exposure")
+def compute_factor_exposure(
+    factors: list[str],
+    stock_pool: str = "",
+    start_date: str = "",
+    end_date: str = "",
+):
+    """Compute Barra-style factor exposures.
+
+    Runs cross-sectional regressions of returns against style factors
+    to estimate each factor's average exposure and statistical significance.
+    """
+    from backend.core.db import query
+    from backend.factors.factor_exposure import compute_barra_exposures
+    import json
+
+    # Resolve stock pool
+    symbols = None
+    if stock_pool:
+        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
+        if pool_rows:
+            syms = pool_rows[0].get("symbols")
+            if isinstance(syms, str):
+                try:
+                    syms = json.loads(syms)
+                except Exception:
+                    syms = []
+            if isinstance(syms, list) and syms:
+                symbols = syms[:500]
+
+    # Load bar data for returns
+    bar_where = "WHERE 1=1"
+    bar_params: list = []
+    if symbols:
+        bar_where += " AND symbol = ANY(%s)"; bar_params.append(symbols)
+    if start_date:
+        bar_where += " AND date >= %s"; bar_params.append(start_date)
+    if end_date:
+        bar_where += " AND date <= %s"; bar_params.append(end_date)
+
+    bar_rows = query(
+        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY symbol, date",
+        tuple(bar_params),
+    )
+    if not bar_rows:
+        raise HTTPException(status_code=400, detail="No bar data")
+
+    bar_df = pd.DataFrame(bar_rows)
+    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
+    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
+    bar_df = bar_df.dropna(subset=["forward_return"])
+    returns_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
+    returns_pivot.index = pd.to_datetime(returns_pivot.index)
+
+    # Load factor values
+    factor_pivots = {}
+    all_symbols = sorted(returns_pivot.columns.tolist())
+    for fname in factors:
+        sym_ph = ",".join(["%s"] * len(all_symbols)) if all_symbols else ""
+        f_where = "WHERE factor_name = %s"
+        f_params: list = [fname]
+        if all_symbols:
+            f_where += f" AND instrument IN ({sym_ph})"
+            f_params.extend(all_symbols)
+        if start_date:
+            f_where += " AND date >= %s"; f_params.append(start_date)
+        if end_date:
+            f_where += " AND date <= %s"; f_params.append(end_date)
+
+        f_rows = query(
+            f"SELECT instrument, date, factor_value FROM factor_values {f_where}",
+            tuple(f_params),
+        )
+        if not f_rows:
+            continue
+
+        f_df = pd.DataFrame(f_rows)
+        f_df["date"] = pd.to_datetime(f_df["date"])
+        f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
+        f_pivot.index = pd.to_datetime(f_pivot.index)
+        f_pivot = f_pivot.reindex(index=returns_pivot.index, columns=returns_pivot.columns)
+
+        if len(f_pivot) >= 10:
+            factor_pivots[fname] = f_pivot
+
+    result = compute_barra_exposures(returns_pivot, factor_pivots)
+    return result
+
+
+# ── Multiple Testing Correction ──────────────────────────────────────────
+
+@router.post("/multiple-testing")
+def apply_multiple_testing_correction(
+    p_values: list[float],
+    method: str = "bh",  # bh | bonferroni | holm
+    alpha: float = 0.05,
+):
+    """Apply multiple testing correction to a list of p-values.
+
+    When testing hundreds of factor candidates, naive p-value thresholds
+    produce too many false discoveries. This endpoint applies:
+
+    - `bh`: Benjamini-Hochberg FDR correction (default)
+    - `bonferroni`: Bonferroni FWER correction (conservative)
+    - `holm`: Holm-Bonferroni step-down (more powerful than Bonferroni)
+
+    Returns adjusted p-values (q-values) and significance flags.
+    """
+    from backend.factors.multiple_testing import (
+        benjamini_hochberg, bonferroni, holm_bonferroni, compute_q_values,
+    )
+
+    if not p_values:
+        return {"corrected": [], "q_values": [], "n_significant": 0, "total": 0}
+
+    if method == "bh":
+        significant = benjamini_hochberg(p_values, alpha=alpha)
+        q_values = compute_q_values(p_values)
+    elif method == "bonferroni":
+        significant = bonferroni(p_values, alpha=alpha)
+        q_values = [min(p * len(p_values), 1.0) for p in p_values]
+    elif method == "holm":
+        significant = holm_bonferroni(p_values, alpha=alpha)
+        q_values = compute_q_values(p_values)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown method: {method}")
+
+    return {
+        "method": method,
+        "alpha": alpha,
+        "total": len(p_values),
+        "n_significant": sum(1 for s in significant if s),
+        "significant": significant,
+        "q_values": [round(q, 6) for q in q_values],
+        "raw_p_values": [round(p, 6) for p in p_values],
+    }
+
+
 # ── Factor Knowledge Graph ──────────────────────────────────────────────

@@ -205,13 +205,18 @@ from backend.factors import (
     routes_advanced,
 )
 
-for sub in [routes_advanced,     # MUST be first: specific routes before {factor_name} catch-all
-            routes_custom,       # analysis-jobs before {factor_name}
-            routes_management,   # notes-presets, favorites, pools, strategies before {factor_name}
-            routes_fundamental,  # MUST be before core: stock-pools, factors-with-ic, data-diagnostics
-            routes_core, routes_compute,
-            routes_compute, routes_analysis, routes_mining,
-            routes_portfolio, routes_risk, routes_custom]:
+for sub in [
+    routes_advanced,     # MUST be first: specific routes before {factor_name} catch-all
+    routes_custom,       # analysis-jobs before {factor_name}
+    routes_management,   # notes-presets, favorites, pools, strategies before {factor_name}
+    routes_fundamental,  # MUST be before core: stock-pools, factors-with-ic, data-diagnostics
+    routes_core,
+    routes_compute,
+    routes_analysis,
+    routes_mining,
+    routes_portfolio,
+    routes_risk,
+]:
     router.include_router(sub.router)
 
 # The `router` object is what gets included in dashboard/app.py

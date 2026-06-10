@@ -56,11 +56,55 @@ class FamaMacBethResult:
     # Significance flags (|t| > 1.96 at 5%)
     significant: dict[str, bool]
     significant_intercept: bool
+    # Newey-West HAC standard errors and t-stats (lag=3 default)
+    nw_se_coefficients: dict[str, float] = field(default_factory=dict)
+    nw_t_statistics: dict[str, float] = field(default_factory=dict)
+    nw_p_values: dict[str, float] = field(default_factory=dict)
+    nw_significant: dict[str, bool] = field(default_factory=dict)
     # R-squared series
     mean_r_squared: float
     r_squared_series: list[dict]  # [{date, r_squared}]
     # Per-period results (for charting)
     period_results: list[dict]  # [{date, intercept, coefficients, r_squared, n_stocks}]
+
+
+def _newey_west_se(coef_series: np.ndarray, lags: int = 3) -> float:
+    """Newey-West HAC standard error for a time series of coefficients.
+
+    Computes the heteroskedasticity-and-autocorrelation-consistent (HAC)
+    standard error for the mean of a coefficient time series.
+
+    SE_NW = sqrt( (1/T) * [γ₀ + 2 * Σ_{j=1}^{lags} (1 - j/(lags+1)) * γⱼ] )
+
+    where γⱼ is the j-th autocovariance of the coefficient series.
+
+    Args:
+        coef_series: Time series of coefficient estimates (from cross-sectional regressions).
+        lags: Number of autocorrelation lags (default 3).
+
+    Returns:
+        Newey-West standard error of the mean.
+    """
+    T = len(coef_series)
+    if T < 5:
+        return float(np.std(coef_series, ddof=1) / np.sqrt(T))
+
+    mean = np.mean(coef_series)
+    centered = coef_series - mean
+
+    # γ₀: variance
+    gamma_0 = float(np.mean(centered ** 2))
+
+    # Σ weighted autocovariances
+    hac = gamma_0
+    for j in range(1, lags + 1):
+        if j >= T:
+            break
+        gamma_j = float(np.mean(centered[j:] * centered[:-j]))
+        weight = 1.0 - j / (lags + 1)  # Bartlett kernel
+        hac += 2.0 * weight * gamma_j
+
+    return float(np.sqrt(hac / T))
 
 
 def fama_macbeth_regression(
@@ -228,6 +272,31 @@ def fama_macbeth_regression(
         p_values[fname] = p
         significant[fname] = abs(t) > 1.96
 
+    # ── Newey-West HAC standard errors (lag=3) ──
+    nw_se_coefficients = {}
+    nw_t_statistics = {}
+    nw_p_values = {}
+    nw_significant = {}
+
+    for fname in factor_names:
+        vals = coef_series[fname]
+        if len(vals) < 5:
+            nw_se_coefficients[fname] = 0.0
+            nw_t_statistics[fname] = 0.0
+            nw_p_values[fname] = 1.0
+            nw_significant[fname] = False
+            continue
+
+        mean = mean_coefficients[fname]
+        nw_se = _newey_west_se(np.array(vals), lags=3)
+        nw_t = mean / (nw_se + 1e-10)
+        nw_p = float(2 * (1 - scipy_stats.t.cdf(abs(nw_t), df=T - 1)))
+
+        nw_se_coefficients[fname] = nw_se
+        nw_t_statistics[fname] = nw_t
+        nw_p_values[fname] = nw_p
+        nw_significant[fname] = abs(nw_t) > 1.96
+
     return FamaMacBethResult(
         factor_names=factor_names,
         n_periods=T,
@@ -241,6 +310,10 @@ def fama_macbeth_regression(
         p_value_intercept=p_value_intercept,
         significant=significant,
         significant_intercept=abs(t_stat_intercept) > 1.96,
+        nw_se_coefficients=nw_se_coefficients,
+        nw_t_statistics=nw_t_statistics,
+        nw_p_values=nw_p_values,
+        nw_significant=nw_significant,
         mean_r_squared=float(np.mean(r_squared_series)) if r_squared_series else 0.0,
         r_squared_series=[
             {'date': period_results[i]['date'], 'r_squared': period_results[i]['r_squared']}
@@ -373,6 +446,11 @@ def run_fama_macbeth_for_factors(
         "p_value_intercept": round(result.p_value_intercept, 6),
         "significant": result.significant,
         "significant_intercept": result.significant_intercept,
+        # Newey-West HAC (robust to heteroskedasticity + autocorrelation)
+        "nw_se_coefficients": {k: round(v, 6) for k, v in result.nw_se_coefficients.items()},
+        "nw_t_statistics": {k: round(v, 3) for k, v in result.nw_t_statistics.items()},
+        "nw_p_values": {k: round(v, 6) for k, v in result.nw_p_values.items()},
+        "nw_significant": result.nw_significant,
         "mean_r_squared": round(result.mean_r_squared, 6),
         "r_squared_series": result.r_squared_series[-200:],  # Limit for charting
         "period_results": result.period_results[-200:],

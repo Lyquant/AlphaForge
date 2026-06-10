@@ -11,42 +11,14 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+
+from backend.factors.models import (
+    MiningJobCreate, TestJobCreate,
+    PortfolioRequest, StrategyBacktestRequest,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-_jobs: dict[str, dict] = {}
-
-class MiningJobCreate(BaseModel):
-    name: str
-    stock_pool: str = ""
-    min_abs_ic: float = 0.015
-    min_ir: float = 0.1
-    min_symbols: int = 50
-    train_ratio: float = 0.6
-
-class TestJobCreate(BaseModel):
-    factors: list[str]
-    stock_pool: str = ""
-    start_date: str = ""
-    end_date: str = ""
-    benchmark: str = "000300"
-
-class PortfolioRequest(BaseModel):
-    """Build a factor portfolio strategy."""
-    factors: list[str] = Field(min_length=1, description="Factor names to combine")
-    stock_pool: str = Field(default="", description="Stock pool ID or name (required)")
-    method: str = Field(default="equal_weight", description="equal_weight, ic_weight, ir_weight")
-    top_n: int = Field(default=30, ge=1, le=200, description="Number of stocks to hold")
-    initial_capital: float = Field(default=1_000_000.0)
-    start_date: str = Field(default="")
-    end_date: str = Field(default="")
-    orthogonalize: bool = Field(default=False, description="Apply Gram-Schmidt orthogonalization")
-    industry_neutral: bool = Field(default=False, description="Industry-neutralize factor values")
-    winsorize: bool = Field(default=False, description="Winsorize extreme values")
-    winsorize_pct: int = Field(default=5, description="Winsorize percentile (1-10)")
-    rebalance_freq: str = Field(default="daily", description="Rebalance frequency: daily, weekly, monthly")
 
 
 @router.post("/portfolio")
@@ -415,19 +387,6 @@ def build_factor_portfolio(req: PortfolioRequest):
 
 
 # ── Strategy Backtest ────────────────────────────────────────────────
-
-class StrategyBacktestRequest(BaseModel):
-    factors: list[str] = Field(min_length=1)
-    stock_pool: str = ""
-    method: str = "equal_weight"
-    top_n: int = 30
-    initial_capital: float = 1_000_000.0
-    start_date: str = ""
-    end_date: str = ""
-    rebalance_freq: str = "monthly"
-    commission_rate: float = 0.0003
-    stamp_duty_rate: float = 0.0005
-    slippage_bps: float = 3.0
 
 
 @router.post("/strategy/backtest")

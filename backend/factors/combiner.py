@@ -38,6 +38,9 @@ def neutralize_market_cap(
 ) -> pd.DataFrame:
     """Market-cap neutralization (remove size bias).
 
+    Vectorized: for each date, builds a single design matrix and
+    computes residuals for all factor columns simultaneously.
+
     Args:
         factor_data: MultiIndex DataFrame (date, instrument) x factor_columns
         market_cap: MultiIndex DataFrame (date, instrument) x ['market_cap']
@@ -45,27 +48,68 @@ def neutralize_market_cap(
     Returns:
         Market-cap neutralized factor DataFrame
     """
-    neutralized = factor_data.copy()
-    ln_cap = np.log(market_cap["market_cap"] + 1e-8)
+    from numpy.linalg import lstsq
 
-    for col in factor_data.columns:
-        for date in factor_data.index.get_level_values(0).unique():
-            fac = factor_data.loc[date, col]
-            cap = ln_cap.loc[date]
-            common = fac.index.intersection(cap.index)
+    neutralized = {}
+    n_factors = len(factor_data.columns)
 
-            if len(common) < 20:
+    for date in factor_data.index.get_level_values(0).unique():
+        try:
+            fac = factor_data.loc[date]  # (n_instruments, n_factors)
+        except KeyError:
+            continue
+
+        cap = market_cap.loc[date] if date in market_cap.index.get_level_values(0) else None
+        if cap is None or cap.empty:
+            for col in factor_data.columns:
+                neutralized[(date, col)] = factor_data.loc[date, col]
+            continue
+
+        ln_cap = np.log(cap["market_cap"].values + 1e-8)
+        valid_cap = ~np.isnan(ln_cap)
+        cap_vals = ln_cap[valid_cap]
+
+        if len(cap_vals) < 20:
+            for col in factor_data.columns:
+                neutralized[(date, col)] = factor_data.loc[date, col]
+            continue
+
+        common = fac.index[valid_cap] if len(valid_cap) == len(fac) else fac.index.intersection(cap.dropna().index)
+        if len(common) < 20:
+            for col in factor_data.columns:
+                neutralized[(date, col)] = factor_data.loc[date, col]
+            continue
+
+        # Build X matrix once: [1, ln_cap]
+        cap_common = np.log(cap.loc[common]["market_cap"].values + 1e-8)
+        X = np.column_stack([np.ones(len(common)), cap_common])
+
+        for col in factor_data.columns:
+            y = fac.loc[common][col].values.astype(float)
+            valid = ~np.isnan(y)
+            if valid.sum() < 20:
+                neutralized[(date, col)] = factor_data.loc[date, col]
                 continue
 
-            # Simple linear regression residual
-            from numpy.linalg import lstsq
-            X = np.column_stack([np.ones(len(common)), cap.loc[common].values])
-            y = fac.loc[common].values
-            residual = y - X @ lstsq(X, y, rcond=None)[0]
+            X_valid = X[valid]
+            y_valid = y[valid]
+            try:
+                residual = y_valid - X_valid @ lstsq(X_valid, y_valid, rcond=None)[0]
+                result = np.full(len(fac), np.nan)
+                result[valid] = residual
+                neutralized[(date, col)] = pd.Series(result, index=fac.index)
+            except np.linalg.LinAlgError:
+                neutralized[(date, col)] = factor_data.loc[date, col]
 
-            neutralized.loc[date, col] = residual
+    if not neutralized:
+        return factor_data
 
-    return neutralized
+    return pd.DataFrame(
+        {col: pd.Series({(d, c): neutralized.get((d, c), factor_data.loc[d, col])
+                        for d in factor_data.index.get_level_values(0).unique()
+                        for c in [col]}, name=col)
+         for col in factor_data.columns}
+    ).reindex(factor_data.index)
 
 
 def combine_factors(

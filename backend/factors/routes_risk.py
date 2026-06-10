@@ -11,27 +11,15 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+
+from backend.factors.models import (
+    MiningJobCreate, TestJobCreate,
+    PortfolioWalkForwardRequest, BatchWalkForwardRequest,
+    PortfolioRiskRequest,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-_jobs: dict[str, dict] = {}
-
-class MiningJobCreate(BaseModel):
-    name: str
-    stock_pool: str = ""
-    min_abs_ic: float = 0.015
-    min_ir: float = 0.1
-    min_symbols: int = 50
-    train_ratio: float = 0.6
-
-class TestJobCreate(BaseModel):
-    factors: list[str]
-    stock_pool: str = ""
-    start_date: str = ""
-    end_date: str = ""
-    benchmark: str = "000300"
 
 @router.post("/risk/transaction-costs")
 def analyze_transaction_costs(
@@ -212,16 +200,6 @@ def run_risk_analysis(
 
 # ── Portfolio Risk Analysis (accepts portfolio values directly) ───────
 
-class PortfolioRiskRequest(BaseModel):
-    portfolio_value: list[dict] = Field(description="List of {date, value}")
-    commission_rate: float = 0.0003
-    stamp_duty_rate: float = 0.0005
-    slippage_bps: float = 3.0
-    market_impact_coeff: float = 0.1
-    max_drawdown_pct: float = 0.15
-    max_single_weight: float = 0.10
-    var_confidence: float = 0.95
-
 
 @router.post("/risk/portfolio")
 def analyze_portfolio_risk(req: PortfolioRiskRequest):
@@ -295,18 +273,6 @@ def analyze_portfolio_risk(req: PortfolioRiskRequest):
 
 
 # ── Portfolio Walk-Forward ─────────────────────────────────────────────
-
-class PortfolioWalkForwardRequest(BaseModel):
-    factors: list[str] = Field(min_length=1)
-    stock_pool: str = ""
-    method: str = "equal_weight"
-    top_n: int = 30
-    scheme: str = "expanding"
-    train_months: int = 12
-    test_months: int = 3
-    embargo_days: int = 5
-    start_date: str = ""
-    end_date: str = ""
 
 
 @router.post("/portfolio/walk-forward")
@@ -410,15 +376,6 @@ def portfolio_walk_forward(req: PortfolioWalkForwardRequest):
 
 
 # ── Batch Walk-Forward ─────────────────────────────────────────────────
-
-class BatchWalkForwardRequest(BaseModel):
-    factors: list[str] = Field(min_length=1, max_length=100)
-    stock_pool: str = ""
-    scheme: str = "expanding"
-    train_months: int = 12
-    test_months: int = 3
-    embargo_days: int = 5
-
 
 _batch_wf_state: dict = {"status": "idle", "total": 0, "completed": 0, "current": "", "results": []}
 
