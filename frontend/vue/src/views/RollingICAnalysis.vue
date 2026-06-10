@@ -172,8 +172,11 @@ async function loadJobDetail(id: string) {
     stockPool.value = resp.params?.stock_pool || ''
     window.value = resp.params?.window || 60
     step.value = resp.params?.step || 20
+    // Use saved result instead of re-running
+    result.value = resp.result || null
     loading.value = false
-    await runRollingIC()
+    await nextTick()
+    setTimeout(renderChart, 100)
   } catch { /* ignored */ }
 }
 

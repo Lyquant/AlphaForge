@@ -167,9 +167,10 @@ async function loadJobDetail(id: string) {
     const resp = await analysisJobsApi.get(id) as any
     selectedFactors.value = resp.params?.factors || []
     stockPool.value = resp.params?.stock_pool || ''
+    result.value = resp.result || null
     loading.value = false
-    // Re-run to get fresh result (stored result may be stale)
-    await runRegression()
+    await nextTick()
+    setTimeout(renderChart, 100)
   } catch { /* ignored */ }
 }
 

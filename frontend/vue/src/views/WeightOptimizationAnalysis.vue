@@ -179,8 +179,10 @@ async function loadJobDetail(id: string) {
     selectedFactors.value = resp.params?.factors || []
     stockPool.value = resp.params?.stock_pool || ''
     optMethod.value = resp.params?.method || 'mvo'
+    result.value = resp.result || null
     loading.value = false
-    await runOptimization()
+    await nextTick()
+    setTimeout(renderChart, 100)
   } catch { /* ignored */ }
 }
 

@@ -164,8 +164,11 @@ async function loadJobDetail(id: string) {
   try {
     const resp = await analysisJobsApi.get(id) as any
     selectedFactors.value = resp.params?.factors || []
+    // Use saved result
+    analyses.value = resp.result?.ic_stats || {}
     loading.value = false
-    await runComparison()
+    await nextTick()
+    setTimeout(renderCharts, 100)
   } catch { /* ignored */ }
 }
 

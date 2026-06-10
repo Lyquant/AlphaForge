@@ -180,8 +180,10 @@ async function loadJobDetail(id: string) {
     selectedFactor.value = resp.params?.factor_name || ''
     stockPool.value = resp.params?.stock_pool || ''
     benchmark.value = resp.params?.benchmark || '000300'
+    result.value = resp.result || null
     loading.value = false
-    await runRegimeAnalysis()
+    await nextTick()
+    setTimeout(renderChart, 100)
   } catch { /* ignored */ }
 }
 
