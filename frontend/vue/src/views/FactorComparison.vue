@@ -85,7 +85,7 @@ async function rerunJob(job: ComparisonJob) {
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
 
 // ── Create / Detail ──
-const currentView = ref<'list' | 'create' | 'detail'>('list')
+const currentView = ref<'list' | 'detail'>('list')
 const availableFactors = ref<any[]>([])
 const selectedFactors = ref<string[]>([])
 const factorSearch = ref('')

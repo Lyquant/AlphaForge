@@ -87,7 +87,7 @@ async function rerunJob(job: FamaJob) {
 }
 
 // ── Create / Detail ──
-const currentView = ref<'list' | 'create' | 'detail'>('list')
+const currentView = ref<'list' | 'detail'>('list')
 const availableFactors = ref<any[]>([])
 const selectedFactors = ref<string[]>([])
 const factorSearch = ref('')

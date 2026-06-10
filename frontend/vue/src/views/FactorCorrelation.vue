@@ -92,7 +92,7 @@ async function rerunJob(job: CorrelationJob) {
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
 
 // ── Create / Detail ──
-const currentView = ref<'list' | 'create' | 'detail'>('list')
+const currentView = ref<'list' | 'detail'>('list')
 const currentJob = ref<CorrelationJob | null>(null)
 
 // Factor selection (for create mode)

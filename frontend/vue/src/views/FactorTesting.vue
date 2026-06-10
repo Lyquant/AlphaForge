@@ -61,7 +61,7 @@ const stats = computed(() => ({
   running: jobs.value.filter(j => j.status === 'running').length,
 }))
 
-const currentView = ref<'list' | 'create' | 'detail'>('list')
+const currentView = ref<'list' | 'detail'>('list')
 const availableFactors = ref<any[]>([])
 const selectedFactors = ref<string[]>([])
 const factorSearch = ref('')
