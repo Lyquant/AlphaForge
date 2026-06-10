@@ -22,6 +22,9 @@ interface FamaJob {
   status: string
   factor_count: number
   factors: string[]
+  n_periods: number
+  sig_factors: number
+  r_squared: number
   duration_seconds: number
   created_at: string
   completed_at: string | null
@@ -37,15 +40,23 @@ async function loadJobs() {
   jobsLoading.value = true
   try {
     const resp = await analysisJobsApi.list('fama_macbeth') as any
-    jobs.value = (resp.jobs || []).map((j: any) => ({
-      id: j.id, name: j.name, status: j.status,
-      factor_count: j.params?.factors?.length || 0,
-      factors: j.params?.factors || [],
-      duration_seconds: j.duration_seconds || 0,
-      created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
-      completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
-      error: j.error,
-    }))
+    jobs.value = (resp.jobs || []).map((j: any) => {
+      const r = j.result || {}
+      const sigs = r.significant || {}
+      const sigCount = Object.values(sigs).filter(Boolean).length
+      return {
+        id: j.id, name: j.name, status: j.status,
+        factor_count: j.params?.factors?.length || 0,
+        factors: j.params?.factors || [],
+        n_periods: r.n_periods || 0,
+        sig_factors: sigCount,
+        r_squared: r.r_squared ?? 0,
+        duration_seconds: j.duration_seconds || 0,
+        created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
+        completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
+        error: j.error,
+      }
+    })
   } catch { /* ignored */ }
   finally { jobsLoading.value = false }
 }
@@ -249,12 +260,15 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div v-else-if="filteredJobs.length === 0" class="empty-state">No matching analyses.</div>
       <div v-else class="card table-card">
         <table class="af">
-          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th>Status</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
+          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th style="text-align:right">Periods</th><th style="text-align:right">Sig Factors</th><th>R²</th><th>Status</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
           <tbody>
             <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j.id)" class="clickable-row">
               <td class="mono job-id">{{ j.id }}</td>
               <td class="job-name">{{ j.name }}</td>
               <td><span class="badge pool-badge">{{ j.factor_count }}</span></td>
+              <td class="mono perf-cell">{{ j.n_periods || '—' }}</td>
+              <td class="mono perf-cell" :class="j.sig_factors > 0 ? 'positive' : ''">{{ j.sig_factors }}/{{ j.factor_count }}</td>
+              <td class="mono perf-cell">{{ j.r_squared ? j.r_squared.toFixed(4) : '—' }}</td>
               <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
               <td class="mono">{{ fmtDuration(j.duration_seconds) }}</td>
               <td class="mono">{{ fmtDate(j.created_at) }}</td>
@@ -371,6 +385,8 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .status-badge { font-size: 10px; padding: 2px 8px; border-radius: 3px; color: white; text-transform: capitalize; }
 .status-completed { background: var(--green); }
 .status-failed { background: var(--red); }
+
+.perf-cell { text-align: right; font-size: 10px; }
 
 .positive { color: #059669; }
 .negative { color: #dc2626; }

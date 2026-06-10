@@ -30,20 +30,16 @@ const tagFilter = ref('')
 const currentView = ref<'list' | 'create' | 'detail'>('list')
 const selectedNote = ref<Note | null>(null)
 
-// Create form
+// Create form — simplified: title + notes + tags, metrics auto-filled from context
 const newNote = ref({
   title: '',
   factors: [] as string[],
   notes: '',
   tags: '',
-  method: '',
-  top_n: 30,
-  stock_pool: '',
-  sharpe: null as number | null,
-  annual_return: null as number | null,
-  max_drawdown: null as number | null,
-  win_rate: null as number | null,
 })
+
+// Context: when navigated from an analysis page, auto-fill metrics
+const noteContext = ref<any>(null)
 
 const availableFactors = ref<any[]>([])
 const factorSearch = ref('')
@@ -109,15 +105,16 @@ async function createNote() {
       factors: newNote.value.factors,
       notes: newNote.value.notes,
       tags: newNote.value.tags.split(',').map(s => s.trim()).filter(Boolean),
-      method: newNote.value.method,
-      top_n: newNote.value.top_n || undefined,
-      stock_pool: newNote.value.stock_pool || undefined,
-      sharpe: newNote.value.sharpe ?? undefined,
-      annual_return: newNote.value.annual_return ?? undefined,
-      max_drawdown: newNote.value.max_drawdown ?? undefined,
-      win_rate: newNote.value.win_rate ?? undefined,
+      method: noteContext.value?.method ?? undefined,
+      top_n: noteContext.value?.top_n ?? undefined,
+      stock_pool: noteContext.value?.stock_pool ?? undefined,
+      sharpe: noteContext.value?.sharpe ?? undefined,
+      annual_return: noteContext.value?.annual_return ?? undefined,
+      max_drawdown: noteContext.value?.max_drawdown ?? undefined,
+      win_rate: noteContext.value?.win_rate ?? undefined,
     })
-    newNote.value = { title: '', factors: [], notes: '', tags: '', method: '', top_n: 30, stock_pool: '', sharpe: null, annual_return: null, max_drawdown: null, win_rate: null }
+    newNote.value = { title: '', factors: [], notes: '', tags: '' }
+    noteContext.value = null
     currentView.value = 'list'
     await loadNotes()
   } catch (e: any) { alert(e?.response?.data?.detail || 'Failed to create note') }
@@ -137,7 +134,28 @@ function backToList() { currentView.value = 'list'; selectedNote.value = null }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
 
-onMounted(async () => { await loadFactors(); await loadPools(); await loadNotes() })
+onMounted(async () => {
+  await loadFactors()
+  await loadPools()
+  await loadNotes()
+  // Parse context from URL query params for auto-fill
+  const q = route.query
+  if (q.factor) {
+    noteContext.value = { factors: [q.factor] }
+    if (q.sharpe) noteContext.value.sharpe = Number(q.sharpe)
+    if (q.ic_mean) noteContext.value.ic_mean = Number(q.ic_mean)
+    if (q.ic_ir) noteContext.value.ic_ir = Number(q.ic_ir)
+    if (q.stock_pool) noteContext.value.stock_pool = q.stock_pool
+    newNote.value.factors = [q.factor as string]
+    newNote.value.title = `Note on ${q.factor}`
+  }
+  if (q.factors) {
+    const fs = (q.factors as string).split(',').map(s => s.trim())
+    noteContext.value = { factors: fs }
+    newNote.value.factors = fs
+    newNote.value.title = `Note on ${fs.join(', ')}`
+  }
+})
 </script>
 
 <template>
@@ -194,15 +212,23 @@ onMounted(async () => { await loadFactors(); await loadPools(); await loadNotes(
             <div class="card-header"><span class="card-title">Title</span></div>
             <input v-model="newNote.title" class="input-full" placeholder="Note title..." />
           </div>
-          <div class="card">
-            <div class="card-header"><span class="card-title">Stock Pool</span></div>
-            <select v-model="newNote.stockPool" class="input-full">
-              <option value="">All Stocks</option>
-              <option v-for="p in pools" :key="p.name" :value="p.name">{{ p.name }}</option>
-            </select>
+          <div v-if="newNote.factors.length" class="card">
+            <div class="card-header"><span class="card-title">Related Factors ({{ newNote.factors.length }})</span></div>
+            <div class="factor-tags-inline">
+              <span v-for="f in newNote.factors" :key="f" class="factor-tag">{{ f }}</span>
+            </div>
+          </div>
+          <div v-if="noteContext" class="card context-card">
+            <div class="card-header"><span class="card-title">Auto-filled Metrics</span></div>
+            <div class="context-metrics">
+              <span v-if="noteContext.sharpe != null">Sharpe: <strong>{{ noteContext.sharpe.toFixed(2) }}</strong></span>
+              <span v-if="noteContext.ic_mean != null">IC: <strong>{{ (noteContext.ic_mean * 100).toFixed(2) }}%</strong></span>
+              <span v-if="noteContext.ic_ir != null">IR: <strong>{{ noteContext.ic_ir.toFixed(2) }}</strong></span>
+              <span v-if="noteContext.stock_pool">Pool: <strong>{{ noteContext.stock_pool }}</strong></span>
+            </div>
           </div>
           <div class="card">
-            <div class="card-header"><span class="card-title">Related Factors ({{ newNote.factors.length }})</span></div>
+            <div class="card-header"><span class="card-title">Add More Factors (optional)</span></div>
             <input v-model="factorSearch" class="input-full" placeholder="Search factors..." />
             <div class="factor-list">
               <div v-for="f in filteredFactors" :key="f.factor_name"
@@ -218,24 +244,13 @@ onMounted(async () => { await loadFactors(); await loadPools(); await loadNotes(
         <div class="right-panel">
           <div class="card">
             <div class="card-header"><span class="card-title">Notes</span></div>
-            <textarea v-model="newNote.notes" class="textarea-full" rows="8" placeholder="Write your findings..."></textarea>
+            <textarea v-model="newNote.notes" class="textarea-full" rows="12" placeholder="Write your findings..."></textarea>
           </div>
           <div class="card">
             <div class="card-header"><span class="card-title">Tags (comma separated)</span></div>
             <input v-model="newNote.tags" class="input-full" placeholder="e.g. momentum, low-ic" />
           </div>
-          <div class="card">
-            <div class="card-header"><span class="card-title">Metrics (optional)</span></div>
-            <div class="metrics-grid">
-              <label>Method <input v-model="newNote.method" class="input-sm" placeholder="e.g. equal_weight" /></label>
-              <label>Top N <input v-model.number="newNote.top_n" type="number" class="input-sm" /></label>
-              <label>Sharpe <input v-model.number="newNote.sharpe" type="number" step="0.01" class="input-sm" /></label>
-              <label>Annual Return <input v-model.number="newNote.annual_return" type="number" step="0.001" class="input-sm" /></label>
-              <label>Max DD <input v-model.number="newNote.max_drawdown" type="number" step="0.001" class="input-sm" /></label>
-              <label>Win Rate <input v-model.number="newNote.win_rate" type="number" step="0.01" class="input-sm" /></label>
-            </div>
-          </div>
-          <button class="btn btn-primary" :disabled="!newNote.title.trim()" @click="createNote">Save Note</button>
+          <button class="btn btn-primary" :disabled="!newNote.title.trim() || !newNote.notes.trim()" @click="createNote">Save Note</button>
         </div>
       </div>
     </template>
@@ -321,7 +336,14 @@ onMounted(async () => { await loadFactors(); await loadPools(); await loadNotes(
 .factor-name { font-weight: 500; }
 .factor-ic { font-size: 11px; color: var(--text2); }
 
-.note.detail { padding: 20px; }
+.note-detail { padding: 20px; }
+
+.factor-tags-inline { display: flex; flex-wrap: wrap; gap: 4px; }
+.factor-tag { font-size: 10px; padding: 2px 6px; background: var(--selected-bg); color: var(--primary); border-radius: 3px; font-family: var(--mono); }
+
+.context-card { border-color: rgba(59,130,246,0.3); }
+.context-metrics { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--text2); }
+.context-metrics strong { color: var(--text); font-family: var(--mono); }
 .detail-header h3 { margin: 0 0 8px; }
 .detail-meta { display: flex; gap: 12px; font-size: 11px; color: var(--text2); }
 .detail-tags { display: flex; gap: 4px; margin-bottom: 12px; }

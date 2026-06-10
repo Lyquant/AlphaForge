@@ -21,6 +21,8 @@ interface ComparisonJob {
   status: string
   factor_count: number
   factors: string[]
+  top_sharpe: number
+  mean_ic: number
   duration_seconds: number
   created_at: string
   completed_at: string | null
@@ -36,15 +38,23 @@ async function loadJobs() {
   jobsLoading.value = true
   try {
     const resp = await analysisJobsApi.list('comparison') as any
-    jobs.value = (resp.jobs || []).map((j: any) => ({
-      id: j.id, name: j.name, status: j.status,
-      factor_count: j.params?.factors?.length || 0,
-      factors: j.params?.factors || [],
-      duration_seconds: j.duration_seconds || 0,
-      created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
-      completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
-      error: j.error,
-    }))
+    jobs.value = (resp.jobs || []).map((j: any) => {
+      const stats = j.result?.stats || {}
+      const icStats = j.result?.ic_stats || {}
+      const sharpeVals = Object.values(stats).map((s: any) => s.ls_sharpe ?? 0).filter((v: number) => v !== 0)
+      const icVals = Object.values(icStats).map((s: any) => s.ic_mean ?? 0)
+      return {
+        id: j.id, name: j.name, status: j.status,
+        factor_count: j.params?.factors?.length || 0,
+        factors: j.params?.factors || [],
+        top_sharpe: sharpeVals.length ? Math.max(...sharpeVals) : 0,
+        mean_ic: icVals.length ? icVals.reduce((a: number, b: number) => a + Math.abs(b), 0) / icVals.length : 0,
+        duration_seconds: j.duration_seconds || 0,
+        created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
+        completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
+        error: j.error,
+      }
+    })
   } catch { /* ignored */ }
   finally { jobsLoading.value = false }
 }
@@ -275,12 +285,14 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div v-else-if="filteredJobs.length === 0" class="empty-state">No matching comparisons.</div>
       <div v-else class="card table-card">
         <table class="af">
-          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th>Status</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
+          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th style="text-align:right">Top Sharpe</th><th style="text-align:right">Mean |IC|</th><th>Status</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
           <tbody>
             <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j.id)" class="clickable-row">
               <td class="mono job-id">{{ j.id }}</td>
               <td class="job-name">{{ j.name }}</td>
               <td><span class="badge pool-badge">{{ j.factor_count }}</span></td>
+              <td class="mono perf-cell" :class="j.top_sharpe >= 1 ? 'positive' : ''">{{ j.top_sharpe.toFixed(2) }}</td>
+              <td class="mono perf-cell" :class="j.mean_ic >= 0.03 ? 'positive' : ''">{{ (j.mean_ic * 100).toFixed(2) }}%</td>
               <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
               <td class="mono">{{ fmtDuration(j.duration_seconds) }}</td>
               <td class="mono">{{ fmtDate(j.created_at) }}</td>
@@ -395,6 +407,8 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .status-completed { background: var(--green); }
 .status-failed { background: var(--red); }
 .status-pending { background: var(--amber); }
+
+.perf-cell { text-align: right; font-size: 10px; }
 
 .positive { color: #059669; }
 .negative { color: #dc2626; }

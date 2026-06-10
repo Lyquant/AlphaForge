@@ -165,6 +165,39 @@ const stressData = ref<any>(null)
 const stressLoading = ref(false)
 const advancedLoaded = ref(false)
 
+// ── TOC Navigation ──
+const sections = ref([
+  { id: 'sec-ic', label: 'IC Analysis' },
+  { id: 'sec-economic', label: 'Economic Value' },
+  { id: 'sec-robustness', label: 'Robustness' },
+  { id: 'sec-decay', label: '  IC Decay' },
+  { id: 'sec-rolling', label: '  Rolling IC' },
+  { id: 'sec-regime', label: '  Regime' },
+  { id: 'sec-stress', label: '  Stress Test' },
+  { id: 'sec-peer', label: 'Peer Correlation' },
+  { id: 'sec-diagnostics', label: 'Factor Diagnostics' },
+  { id: 'sec-comparison', label: 'Top Factors' },
+  { id: 'sec-notes', label: 'Notes' },
+])
+const activeSection = ref('sec-ic')
+
+function scrollToSection(id: string) {
+  const el = document.getElementById(id)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+// Track active section on scroll
+function updateActiveSection() {
+  for (const s of [...sections.value].reverse()) {
+    const el = document.getElementById(s.id)
+    if (el && el.getBoundingClientRect().top <= 120) {
+      activeSection.value = s.id
+      return
+    }
+  }
+  activeSection.value = sections.value[0]?.id || ''
+}
+
 async function loadRollingIC() {
   if (!factorName.value || rollingIC.value || rollingLoading.value) return
   rollingLoading.value = true
@@ -386,7 +419,7 @@ async function runAnalysis() {
 
 watch(() => [route.params.factor, route.query.lib], () => { runAnalysis() })
 
-onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize) })
+onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize); window.addEventListener('scroll', updateActiveSection) })
 // Auto-load advanced analysis after main result renders
 watch(() => result.value, async (r) => {
   if (r && !advancedLoaded.value) {
@@ -397,7 +430,7 @@ watch(() => result.value, async (r) => {
     loadStress()
   }
 }, { once: true })
-onUnmounted(() => { disposeCharts(); decayTrendChart?.dispose(); decayTrendChart = null; window.removeEventListener('keydown', handleKeydown); window.removeEventListener('resize', handleResize) })
+onUnmounted(() => { disposeCharts(); decayTrendChart?.dispose(); decayTrendChart = null; window.removeEventListener('keydown', handleKeydown); window.removeEventListener('resize', handleResize); window.removeEventListener('scroll', updateActiveSection) })
 
 function goBack() {
   router.push('/factor-registry')
@@ -651,6 +684,16 @@ function handleResize() {
       </div>
     </div>
 
+    <!-- TOC Sidebar -->
+    <div class="toc-sidebar" :class="{ visible: result }">
+      <div class="toc-title">Sections</div>
+      <div v-for="s in sections" :key="s.id"
+           class="toc-item" :class="{ active: activeSection === s.id }"
+           @click="scrollToSection(s.id)">
+        {{ s.label }}
+      </div>
+    </div>
+
     <!-- Factor Switcher Modal -->
     <div v-if="switcherOpen" class="switcher-overlay" @click.self="switcherOpen = false">
       <div class="switcher-modal">
@@ -672,7 +715,7 @@ function handleResize() {
 
     <template v-else-if="result">
       <!-- ═══ IC Analysis ═══ -->
-      <div class="section-title section-title-with-action" style="margin-top: 16px">
+      <div id="sec-ic" class="section-title section-title-with-action" style="margin-top: 16px">
         <span>IC Analysis</span>
         <button class="btn btn-xs btn-export" @click="exportChart(icChart, 'IC')" :disabled="!icChart" title="Export IC chart as PNG">📷 Export</button>
       </div>
@@ -759,7 +802,7 @@ function handleResize() {
       </div>
 
       <!-- ═══ Economic Value ═══ -->
-      <div class="section-title section-title-with-action">
+      <div id="sec-economic" class="section-title section-title-with-action">
         <span>Economic Value</span>
         <button class="btn btn-xs btn-export" @click="exportChart(navChart, 'NAV')" :disabled="!navChart" title="Export NAV chart">📷 NAV</button>
         <button class="btn btn-xs btn-export" @click="exportChart(lsChart, 'LS')" :disabled="!lsChart" title="Export LS chart">📷 LS</button>
@@ -818,7 +861,7 @@ function handleResize() {
       </div>
 
       <!-- ═══ Robustness ═══ -->
-      <div class="section-title section-title-with-action">
+      <div id="sec-robustness" class="section-title section-title-with-action">
         <span>Robustness</span>
         <button class="btn btn-xs btn-export" @click="exportChart(decayTrendChart, 'Decay')" :disabled="!decayTrendChart" title="Export decay chart">📷 Decay</button>
         <button class="btn btn-xs btn-export" @click="exportChart(rollingChart, 'RollingIC')" :disabled="!rollingChart" title="Export Rolling IC">📷 RollingIC</button>
@@ -827,7 +870,7 @@ function handleResize() {
       </div>
 
       <!-- IC Decay Trend -->
-      <div class="card card-chart" style="margin-bottom: 12px;">
+      <div id="sec-decay" class="card card-chart" style="margin-bottom: 12px;">
         <div class="card-header-row">
           <span class="card-title">IC Decay Trend (Rolling 12M)</span>
           <span v-if="decayTrend" class="trend-badge" :class="'trend-' + decayTrend">{{ decayTrend }}</span>
@@ -838,7 +881,7 @@ function handleResize() {
       </div>
 
       <!-- Rolling IC -->
-      <div class="card card-chart" style="margin-bottom: 12px;">
+      <div id="sec-rolling" class="card card-chart" style="margin-bottom: 12px;">
         <div class="card-header-row">
           <span class="card-title">Rolling IC (60-day window)</span>
           <button class="btn btn-xs" :disabled="rollingLoading || rollingIC" @click="loadRollingIC()">
@@ -851,7 +894,7 @@ function handleResize() {
       </div>
 
       <!-- Market Regime -->
-      <div class="card card-chart" style="margin-bottom: 12px;">
+      <div id="sec-regime" class="card card-chart" style="margin-bottom: 12px;">
         <div class="card-header-row">
           <span class="card-title">IC by Market Regime</span>
           <button class="btn btn-xs" :disabled="regimeLoading || regimeData" @click="loadRegime()">
@@ -864,7 +907,7 @@ function handleResize() {
       </div>
 
       <!-- Stress Test -->
-      <div class="card card-chart" style="margin-bottom: 12px;">
+      <div id="sec-stress" class="card card-chart" style="margin-bottom: 12px;">
         <div class="card-header-row">
           <span class="card-title">Stress Test</span>
           <button class="btn btn-xs" :disabled="stressLoading || stressData" @click="loadStress()">
@@ -876,7 +919,7 @@ function handleResize() {
         <div v-if="stressLoading" class="empty">Running stress test...</div>
       </div>
 
-      <div class="card card-table" v-if="result.peer_correlation && result.peer_correlation.length">
+      <div id="sec-peer" class="card card-table" v-if="result.peer_correlation && result.peer_correlation.length">
         <div class="card-title">Factor Correlation</div>
         <div class="heatmap">
           <div v-for="p in result.peer_correlation" :key="p.factor" class="heatmap-row">
@@ -893,7 +936,7 @@ function handleResize() {
 
       <!-- ═══ Factor Type Specific Diagnostics ═══ -->
       <template v-if="result.factor_type === 'cross_sectional'">
-        <div class="section-title">Cross-Sectional Diagnostics</div>
+        <div id="sec-diagnostics" class="section-title">Cross-Sectional Diagnostics</div>
 
         <!-- Category badge -->
         <div class="card" style="margin-bottom: 12px;">
@@ -920,7 +963,7 @@ function handleResize() {
       </template>
 
       <template v-if="result.factor_type === 'time_series'">
-        <div class="section-title">Time-Series Diagnostics</div>
+        <div id="sec-diagnostics" class="section-title">Time-Series Diagnostics</div>
 
         <!-- Category badge -->
         <div class="card" style="margin-bottom: 12px;">
@@ -947,7 +990,7 @@ function handleResize() {
       </template>
 
       <!-- ═══ Top Factor Comparison ═══ -->
-      <div class="section-title">Top Factors Comparison</div>
+      <div id="sec-comparison" class="section-title">Top Factors Comparison</div>
       <div v-if="topFactors.length" class="card card-table">
         <div class="card-header-row">
           <span class="card-title">Similar factors ranked by |IC|</span>
@@ -982,7 +1025,7 @@ function handleResize() {
       <div v-else class="card"><div class="empty">Loading top factors...</div></div>
 
       <!-- ═══ Research Notes ═══ -->
-      <div class="section-title" style="cursor: pointer" @click="showNotes = !showNotes">
+      <div id="sec-notes" class="section-title" style="cursor: pointer" @click="showNotes = !showNotes">
         📝 Research Notes <span style="font-weight: normal; text-transform: none; font-size: 11px;">({{ notes.length }}) {{ showNotes ? '▲' : '▼' }}</span>
       </div>
       <template v-if="showNotes">
@@ -1027,6 +1070,24 @@ function handleResize() {
 .btn-analyze { background: rgba(59,130,246,0.15); color: #3b82f6; border: 1px solid #3b82f6; }
 .btn-analyze:hover { background: #3b82f6; color: white; }
 .btn-analyze:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* TOC Sidebar */
+.toc-sidebar {
+  position: fixed; right: 16px; top: 140px; z-index: 50;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; width: 140px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  opacity: 0; transform: translateX(20px); transition: all 0.2s;
+  pointer-events: none; max-height: calc(100vh - 160px); overflow-y: auto;
+}
+.toc-sidebar.visible { opacity: 1; transform: translateX(0); pointer-events: all; }
+.toc-title { font-size: 9px; text-transform: uppercase; color: var(--text2); font-weight: 700; letter-spacing: 0.05em; margin-bottom: 6px; }
+.toc-item {
+  font-size: 10px; padding: 3px 6px; border-radius: 3px; cursor: pointer;
+  color: var(--text2); transition: all 0.1s; line-height: 1.4;
+}
+.toc-item:hover { background: var(--hover); color: var(--text); }
+.toc-item.active { color: var(--primary); background: rgba(64,158,255,0.08); font-weight: 600; }
 
 /* Date Range */
 .date-range { display: flex; align-items: center; gap: 4px; }

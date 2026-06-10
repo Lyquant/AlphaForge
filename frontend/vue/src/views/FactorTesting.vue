@@ -19,6 +19,8 @@ interface TestJob {
   status: string
   progress: number
   metrics: any[]
+  mean_ic: number
+  top_ir: number
   error: string
   created_at: string
   completed_at: string | null
@@ -33,11 +35,18 @@ async function loadJobs() {
   loading.value = true
   try {
     const resp = await factorTestingApi.list(statusFilter.value || undefined) as any
-    jobs.value = (resp.results || []).map((j: any) => ({
-      ...j,
-      created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
-      completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
-    }))
+    jobs.value = (resp.results || []).map((j: any) => {
+      const metrics = j.metrics || []
+      const icVals = metrics.map((m: any) => m.ic_mean ?? 0)
+      const irVals = metrics.map((m: any) => Math.abs(m.ic_ir ?? 0))
+      return {
+        ...j,
+        mean_ic: icVals.length ? icVals.reduce((a: number, b: number) => a + Math.abs(b), 0) / icVals.length : 0,
+        top_ir: irVals.length ? Math.max(...irVals) : 0,
+        created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
+        completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
+      }
+    })
   } catch { /* ignored */ }
   finally { loading.value = false }
 }
@@ -205,12 +214,14 @@ onMounted(async () => {
       </div>
       <div v-else class="card table-card">
         <table class="af">
-          <thead><tr><th style="width:100px">ID</th><th>Factors</th><th>Pool</th><th>Status</th><th style="width:100px">Progress</th><th style="width:140px">Created</th><th style="width:80px">Actions</th></tr></thead>
+          <thead><tr><th style="width:100px">ID</th><th>Factors</th><th>Pool</th><th style="text-align:right">Mean |IC|</th><th style="text-align:right">Top IR</th><th>Status</th><th style="width:100px">Progress</th><th style="width:140px">Created</th><th style="width:80px">Actions</th></tr></thead>
           <tbody>
             <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j)" class="clickable-row">
               <td class="mono job-id">{{ j.id }}</td>
               <td class="mono" style="font-size:10px">{{ j.factors.join(', ') }}</td>
               <td>{{ j.stock_pool || 'All' }}</td>
+              <td class="mono perf-cell" :class="j.mean_ic >= 0.03 ? 'positive' : ''">{{ (j.mean_ic * 100).toFixed(2) }}%</td>
+              <td class="mono perf-cell" :class="j.top_ir >= 0.5 ? 'positive' : ''">{{ j.top_ir.toFixed(2) }}</td>
               <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
               <td>
                 <div class="progress-bar">
@@ -317,6 +328,8 @@ onMounted(async () => {
 
 .positive { color: #059669; }
 .negative { color: #dc2626; }
+
+.perf-cell { text-align: right; font-size: 10px; }
 
 .error-banner { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; font-size: 12px; }
 .placeholder, .empty-state { text-align: center; color: var(--text2); font-size: 13px; padding: 60px; }

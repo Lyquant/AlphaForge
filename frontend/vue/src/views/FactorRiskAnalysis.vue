@@ -434,9 +434,14 @@ onMounted(async () => {
   const preFactor = route.query.factor as string
   if (preFactor) {
     factorName.value = preFactor
-    // Auto-run analysis when navigated from another page
+    // Auto-load all tabs when navigated from another page
     await nextTick()
-    loadTab(activeTab.value)
+    // Trigger all tabs to load concurrently (loadTab marks them in loadedTabs internally)
+    loadTab('costs')
+    loadTab('walkforward')
+    loadTab('risk')
+    loadTab('multipletesting')
+    loadTab('benchmark')
   }
 
   // Portfolio mode: loaded from Combination or Editor

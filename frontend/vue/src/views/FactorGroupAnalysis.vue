@@ -22,6 +22,8 @@ interface GroupBacktestJob {
   stock_pool: string
   factor_count: number
   top_sharpe: number
+  top_annual: number
+  mean_score: number
   duration_seconds: number
   created_at: string
   completed_at: string | null
@@ -37,16 +39,24 @@ async function loadJobs() {
   jobsLoading.value = true
   try {
     const resp = await analysisJobsApi.list('group_backtest') as any
-    jobs.value = (resp.jobs || []).map((j: any) => ({
-      id: j.id, name: j.name, status: j.status,
-      stock_pool: j.params?.stock_pool || 'all',
-      factor_count: j.result?.results?.length || 0,
-      top_sharpe: j.result?.results?.[0]?.ls_sharpe || 0,
-      duration_seconds: j.duration_seconds || 0,
-      created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
-      completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
-      error: j.error,
-    }))
+    jobs.value = (resp.jobs || []).map((j: any) => {
+      const results = j.result?.results || []
+      const sharpeVals = results.map((r: any) => r.ls_sharpe ?? 0)
+      const annualVals = results.map((r: any) => r.ls_annualized ?? 0)
+      const scoreVals = results.map((r: any) => r.score ?? 0)
+      return {
+        id: j.id, name: j.name, status: j.status,
+        stock_pool: j.params?.stock_pool || 'all',
+        factor_count: results.length,
+        top_sharpe: sharpeVals.length ? Math.max(...sharpeVals) : 0,
+        top_annual: annualVals.length ? Math.max(...annualVals) : 0,
+        mean_score: scoreVals.length ? scoreVals.reduce((a: number, b: number) => a + b, 0) / scoreVals.length : 0,
+        duration_seconds: j.duration_seconds || 0,
+        created_at: j.created_at?.slice(0, 19).replace('T', ' ') || '',
+        completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
+        error: j.error,
+      }
+    })
   } catch { /* ignored */ }
   finally { jobsLoading.value = false }
 }
@@ -241,14 +251,16 @@ onMounted(async () => {
       <div v-else-if="filteredJobs.length === 0" class="empty-state">No matching analyses.</div>
       <div v-else class="card table-card">
         <table class="af">
-          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Stock Pool</th><th>Factors</th><th>Top Sharpe</th><th>Status</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
+          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Stock Pool</th><th>Factors</th><th style="text-align:right">Top Sharpe</th><th style="text-align:right">Top Ann</th><th style="text-align:right">Avg Score</th><th>Status</th><th style="width:80px">Duration</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
           <tbody>
             <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j.id)" class="clickable-row">
               <td class="mono job-id">{{ j.id }}</td>
               <td class="job-name">{{ j.name }}</td>
               <td><span class="badge pool-badge">{{ j.stock_pool }}</span></td>
               <td><span class="badge pool-badge">{{ j.factor_count }}</span></td>
-              <td class="mono" :class="j.top_sharpe >= 1 ? 'positive' : ''">{{ j.top_sharpe.toFixed(2) }}</td>
+              <td class="mono perf-cell" :class="j.top_sharpe >= 1 ? 'positive' : ''">{{ j.top_sharpe.toFixed(2) }}</td>
+              <td class="mono perf-cell" :class="j.top_annual > 0 ? 'positive' : 'negative'">{{ (j.top_annual * 100).toFixed(2) }}%</td>
+              <td class="mono perf-cell" :class="j.mean_score >= 70 ? 'positive' : j.mean_score >= 40 ? '' : 'negative'">{{ j.mean_score.toFixed(0) }}</td>
               <td><span class="status-badge" :class="'status-' + j.status">{{ j.status }}</span></td>
               <td class="mono">{{ fmtDuration(j.duration_seconds) }}</td>
               <td class="mono">{{ fmtDate(j.created_at) }}</td>
@@ -404,6 +416,8 @@ onMounted(async () => {
 .status-badge { font-size: 10px; padding: 2px 8px; border-radius: 3px; color: white; text-transform: capitalize; }
 .status-completed { background: var(--green); }
 .status-failed { background: var(--red); }
+
+.perf-cell { text-align: right; font-size: 10px; }
 
 .btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; color: white; }
 .btn:hover { opacity: 0.85; }
