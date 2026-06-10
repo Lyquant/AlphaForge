@@ -208,6 +208,7 @@ onMounted(async () => {
   const preFactor = route.query.factor as string
   if (preFactor) {
     selectedFactor.value = preFactor
+    currentView.value = 'create'
     runRollingIC()
   }
   window.addEventListener('resize', handleResize)

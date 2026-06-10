@@ -4,8 +4,11 @@
  * List→Detail pattern: history list → click to view results.
  */
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { riskApi, factorsApi, analysisJobsApi } from '@/services/factors'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+
+const route = useRoute()
 
 // ── Job List ──
 interface TestJob {
@@ -214,6 +217,23 @@ onMounted(async () => {
   await loadFactors()
   await loadMtFactors()
   await loadJobs()
+  // Auto-run from query params
+  const preFactor = route.query.factor as string
+  if (preFactor) {
+    sigFactor.value = preFactor
+    currentView.value = 'create'
+    currentTab.value = 'significance'
+    runSignificanceTest()
+    return
+  }
+  const preFactors = route.query.factors as string
+  if (preFactors) {
+    mtSelected.value = preFactors.split(',').map(s => s.trim()).filter(Boolean)
+    currentView.value = 'create'
+    currentTab.value = 'multiple'
+    runMultipleTesting()
+    return
+  }
 })
 </script>
 
