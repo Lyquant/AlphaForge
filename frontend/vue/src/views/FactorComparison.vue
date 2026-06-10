@@ -241,6 +241,7 @@ onMounted(async () => {
   const preFactors = route.query.factors as string
   if (preFactors) {
     selectedFactors.value = preFactors.split(',').map(s => s.trim()).filter(Boolean)
+    currentView.value = 'create'
     // Auto-run comparison when factors are passed from Screening
     runComparison()
   }

@@ -208,6 +208,13 @@ onMounted(async () => {
   await loadPools()
   await loadJobs()
   if (route.query.factor_pool) selectedFactorPool.value = route.query.factor_pool as string
+
+  // Auto-run when factors are passed from Screening
+  const preFactors = route.query.factors as string
+  if (preFactors) {
+    currentView.value = 'create'
+    runBatch()
+  }
 })
 </script>
 
