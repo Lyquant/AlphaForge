@@ -137,7 +137,28 @@ function viewNote(note: Note) {
   currentView.value = 'detail'
 }
 
-function backToList() { currentView.value = 'list'; selectedNote.value = null }
+const editingNote = ref<Note | null>(null)
+const editForm = ref({ title: '', notes: '', tags: '' })
+
+function startEditNote(note: Note) {
+  editingNote.value = note
+  editForm.value = { title: note.title, notes: note.notes, tags: (note.tags || []).join(', ') }
+  currentView.value = 'edit'
+}
+
+async function saveEditedNote() {
+  if (!editingNote.value || !editForm.value.title.trim()) return
+  try {
+    await notesApi.update(editingNote.value.id, {
+      title: editForm.value.title,
+      notes: editForm.value.notes,
+      tags: editForm.value.tags.split(',').map(s => s.trim()).filter(Boolean),
+    })
+    editingNote.value = null
+    currentView.value = 'list'
+    await loadNotes()
+  } catch (e: any) { alert(e?.response?.data?.detail || 'Failed to update note') }
+}
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
 
@@ -297,6 +318,34 @@ onMounted(async () => {
           <span v-if="selectedNote.max_drawdown != null">MaxDD: {{ (selectedNote.max_drawdown * 100).toFixed(2) }}%</span>
           <span v-if="selectedNote.win_rate != null">WR: {{ (selectedNote.win_rate * 100).toFixed(1) }}%</span>
         </div>
+        <div class="detail-actions">
+          <button class="btn btn-sm" @click="startEditNote(selectedNote)">✏️ Edit</button>
+          <button class="btn btn-sm btn-danger" @click="deleteNote(selectedNote.id)">🗑 Delete</button>
+        </div>
+      </div>
+    </template>
+
+    <!-- ═══ Edit View ═══ -->
+    <template v-if="currentView === 'edit' && editingNote">
+      <div class="create-layout">
+        <div class="right-panel">
+          <div class="card">
+            <div class="card-header"><span class="card-title">Title</span></div>
+            <input v-model="editForm.title" class="input-full" placeholder="Note title..." />
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Notes</span></div>
+            <textarea v-model="editForm.notes" class="textarea-full" rows="12" placeholder="Write your findings..."></textarea>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Tags (comma separated)</span></div>
+            <input v-model="editForm.tags" class="input-full" placeholder="e.g. momentum, low-ic" />
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-primary" :disabled="!editForm.title.trim() || !editForm.notes.trim()" @click="saveEditedNote">Save Changes</button>
+            <button class="btn" @click="backToList">Cancel</button>
+          </div>
+        </div>
       </div>
     </template>
   </div>
@@ -373,6 +422,7 @@ onMounted(async () => {
 .detail-notes strong { color: var(--text2); font-size: 12px; }
 .notes-content { white-space: pre-wrap; font-size: 13px; line-height: 1.6; margin-top: 4px; }
 .detail-metrics { display: flex; gap: 16px; font-size: 12px; font-family: var(--mono); margin-top: 12px; }
+.detail-actions { display: flex; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 
 .btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; color: white; }
 .btn:hover { opacity: 0.85; }

@@ -102,6 +102,7 @@ const notes = ref<any[]>([])
 const newNoteText = ref('')
 const newNoteTags = ref('')
 const noteSubmitting = ref(false)
+const showSettings = ref(false)
 
 async function loadNotes() {
   try {
@@ -655,25 +656,9 @@ function handleResize() {
         </button>
       </div>
       <div class="header-actions">
-        <div class="date-range">
-          <select v-model="forwardPeriod" class="period-select" title="Forward Return Period">
-            <option value="1">1-day fwd</option>
-            <option value="5">5-day fwd</option>
-            <option value="10">10-day fwd</option>
-            <option value="20">20-day fwd</option>
-          </select>
-          <input v-model="startDate" type="date" class="date-input" title="Start Date" />
-          <span class="date-sep">→</span>
-          <input v-model="endDate" type="date" class="date-input" title="End Date" />
-          <button class="btn btn-xs" @click="runAnalysis" title="Apply date range">Apply</button>
-        </div>
-        <!-- Neutralization Toggle -->
-        <div class="neutralization-toggle">
-          <span class="neut-label">Neutralization:</span>
-          <button class="neut-btn" :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'; runAnalysis()">Raw</button>
-          <button class="neut-btn" :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'; runAnalysis()">Mkt-Cap Neutral</button>
-          <button class="neut-btn" :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'; runAnalysis()">Industry Neutral</button>
-        </div>
+        <button class="btn btn-xs btn-settings" @click="showSettings = !showSettings" :class="{ active: showSettings }">
+          {{ showSettings ? '▲ Settings' : '⚙️ Settings' }}
+        </button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Screening">Screening</button>
         <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
         <button class="btn btn-sm" @click="runBacktest">Backtest</button>
@@ -681,6 +666,30 @@ function handleResize() {
         <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Portfolio</button>
         <button class="btn btn-sm" @click="exportReport" :disabled="!result" title="Export analysis report">📄 Export</button>
         <button class="btn btn-sm" @click="showNotes = !showNotes" title="Research Notes">📝 Notes</button>
+      </div>
+    </div>
+
+    <!-- Settings Panel (collapsible) -->
+    <div v-if="showSettings" class="settings-panel">
+      <div class="settings-row">
+        <label>Forward Period</label>
+        <select v-model="forwardPeriod" title="Forward Return Period">
+          <option value="1">1-day fwd</option>
+          <option value="5">5-day fwd</option>
+          <option value="10">10-day fwd</option>
+          <option value="20">20-day fwd</option>
+        </select>
+        <label>Start</label>
+        <input v-model="startDate" type="date" />
+        <label>End</label>
+        <input v-model="endDate" type="date" />
+        <button class="btn btn-xs" @click="runAnalysis" title="Apply">▶ Apply</button>
+      </div>
+      <div class="settings-row">
+        <label>Neutralization</label>
+        <button class="neut-btn" :class="{ active: neutralization === 'none' }" @click="neutralization = 'none'; runAnalysis()">Raw</button>
+        <button class="neut-btn" :class="{ active: neutralization === 'market_cap' }" @click="neutralization = 'market_cap'; runAnalysis()">Mkt-Cap</button>
+        <button class="neut-btn" :class="{ active: neutralization === 'industry' }" @click="neutralization = 'industry'; runAnalysis()">Industry</button>
       </div>
     </div>
 
@@ -1089,25 +1098,22 @@ function handleResize() {
 .toc-item:hover { background: var(--hover); color: var(--text); }
 .toc-item.active { color: var(--primary); background: rgba(64,158,255,0.08); font-weight: 600; }
 
-/* Date Range */
-.date-range { display: flex; align-items: center; gap: 4px; }
-.date-input { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
-.period-select { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
-.date-sep { font-size: 10px; color: var(--text2); }
-
-/* Neutralization Toggle */
-.neutralization-toggle { display: flex; align-items: center; gap: 4px; }
-.neut-label { font-size: 11px; color: var(--text2); margin-right: 2px; }
-.neut-btn {
-  padding: 3px 10px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg);
-  color: var(--text2);
-  font-size: 11px;
-  cursor: pointer;
-  transition: all 0.15s;
+/* Settings Panel (collapsible) */
+.settings-panel {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 14px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  margin-bottom: 16px;
 }
+.settings-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.settings-row label { font-size: 11px; color: var(--text2); min-width: auto; }
+.settings-row select, .settings-row input { padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 11px; }
+.settings-row input[type="date"] { padding: 3px 6px; }
+
+.btn-settings { background: transparent; border: 1px solid var(--border); color: var(--text2); }
+.btn-settings:hover { border-color: var(--primary); color: var(--primary); }
+.btn-settings.active { background: var(--primary); color: white; border-color: var(--primary); }
+
+.neut-btn { padding: 3px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text2); font-size: 11px; cursor: pointer; transition: all 0.15s; }
 .neut-btn:hover { border-color: #3b82f6; color: var(--text); }
 .neut-btn.active { background: #3b82f6; border-color: #3b82f6; color: white; }
 

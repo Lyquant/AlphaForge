@@ -25,6 +25,50 @@ const topN = ref(30)
 const initialCapital = ref(1000000)
 const rebalanceFreq = ref<'daily'|'weekly'|'monthly'>('monthly')
 
+// ── Config Presets ──
+const showSavePreset = ref(false)
+const showPresetList = ref(false)
+const presetName = ref('')
+const presetError = ref('')
+const presets = ref<Array<{ name: string; pool: string; topN: number; capital: number; freq: string }>>([])
+
+function loadPresets() {
+  try {
+    const raw = localStorage.getItem('af-bt-presets')
+    presets.value = raw ? JSON.parse(raw) : []
+  } catch { presets.value = [] }
+}
+
+function savePresets() {
+  localStorage.setItem('af-bt-presets', JSON.stringify(presets.value))
+}
+
+function saveCurrentAsPreset() {
+  if (!presetName.value.trim()) { presetError.value = 'Name is required'; return }
+  presets.value.push({
+    name: presetName.value.trim(),
+    pool: stockPool.value,
+    topN: topN.value,
+    capital: initialCapital.value,
+    freq: rebalanceFreq.value,
+  })
+  savePresets()
+  showSavePreset.value = false
+  presetName.value = ''
+}
+
+function applyPreset(p: typeof presets.value[0]) {
+  stockPool.value = p.pool
+  topN.value = p.topN
+  initialCapital.value = p.capital
+  rebalanceFreq.value = p.freq as any
+}
+
+function deletePreset(idx: number) {
+  presets.value.splice(idx, 1)
+  savePresets()
+}
+
 // Results
 const btResult = ref<any>(null)
 const analysisResult = ref<any>(null)
@@ -236,15 +280,23 @@ function fmtDate(d: string) { return d ? d.slice(5, 10) : '—' }
 
 onMounted(async () => {
   await loadPools()
+  loadPresets()
+
+  // Restore params from URL query
+  if (route.query.pool) stockPool.value = route.query.pool as string
+  if (route.query.topN) topN.value = Number(route.query.topN)
+  if (route.query.capital) initialCapital.value = Number(route.query.capital)
+  if (route.query.freq) rebalanceFreq.value = route.query.freq as any
+
   if (factorName.value) {
     // Pre-fill from analysis result if available
     try {
       const aResp = await factorsApi.analysis(factorName.value)
       analysisResult.value = aResp as any
-      if (aResp && (aResp as any).stats?.total_dates) {
-        // Suggest top_n based on available data
-      }
     } catch { /* ignore */ }
+
+    // Auto-run backtest when navigated from Registry/Analysis BT button
+    await runBacktest()
   }
   window.addEventListener('resize', handleResize)
 })
@@ -289,6 +341,29 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         <button class="btn btn-primary btn-sm" :disabled="loading" @click="runBacktest">
           {{ loading ? 'Running...' : '▶ Run Backtest' }}
         </button>
+        <button class="btn btn-xs" @click="showSavePreset = true; presetName = ''" title="Save current config as preset">💾 Save</button>
+        <div v-if="presets.length" class="preset-dropdown" @click.outside="showPresetList = false">
+          <button class="btn btn-xs" @click="showPresetList = !showPresetList">📋 Presets</button>
+          <div v-if="showPresetList" class="preset-list">
+            <div v-for="(p, i) in presets" :key="i" class="preset-item" @click="applyPreset(p); showPresetList = false">
+              <span>{{ p.name }} <span class="preset-hint">· {{ p.freq }} · Top {{ p.topN }} · {{ p.capital.toLocaleString() }}</span></span>
+              <button class="preset-del" @click.stop="deletePreset(i)">×</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Save Preset Modal -->
+    <div v-if="showSavePreset" class="modal-overlay" @click.self="showSavePreset = false">
+      <div class="preset-modal">
+        <h3>Save Backtest Config</h3>
+        <div class="form-group"><label>Name</label><input v-model="presetName" placeholder="e.g., Monthly Top 30" /></div>
+        <div v-if="presetError" class="error-msg">{{ presetError }}</div>
+        <div class="modal-actions">
+          <button class="btn btn-sm" @click="showSavePreset = false">Cancel</button>
+          <button class="btn btn-primary btn-sm" @click="saveCurrentAsPreset">Save</button>
+        </div>
       </div>
     </div>
 
@@ -446,6 +521,25 @@ const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 .config-row label { font-size: 11px; color: var(--text2); min-width: 50px; }
 .config-row select, .config-row input { padding: 4px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 11px; }
 .config-row input[type="number"] { width: 80px; }
+
+/* Presets */
+.preset-dropdown { position: relative; display: inline-block; }
+.preset-list { position: absolute; top: 100%; right: 0; z-index: 100; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 8px 32px rgba(0,0,0,0.4); padding: 4px 0; min-width: 220px; }
+.preset-item { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; font-size: 11px; cursor: pointer; }
+.preset-item:hover { background: var(--hover); }
+.preset-hint { color: var(--text2); font-size: 10px; }
+.preset-del { background: none; border: none; color: var(--text2); cursor: pointer; font-size: 14px; padding: 0 4px; }
+.preset-del:hover { color: var(--red); }
+
+/* Modal */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 200; }
+.preset-modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; width: 360px; max-width: 90vw; }
+.preset-modal h3 { margin: 0 0 16px; font-size: 15px; }
+.form-group { margin-bottom: 14px; }
+.form-group label { display: block; font-size: 12px; color: var(--text2); margin-bottom: 6px; }
+.form-group input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 13px; box-sizing: border-box; }
+.form-group input:focus { outline: none; border-color: var(--primary); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
 .card-title { font-size: 11px; text-transform: uppercase; color: var(--text2); font-weight: 600; margin-bottom: 10px; }

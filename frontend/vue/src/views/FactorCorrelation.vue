@@ -90,6 +90,8 @@ async function rerunJob(job: CorrelationJob) {
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
+function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
+function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
 
 // ── Create / Detail ──
 const currentView = ref<'list' | 'detail'>('list')
@@ -460,11 +462,55 @@ import api from '@/services/client'
       </template>
 
       <!-- No results yet (create mode) -->
-      <div v-else class="placeholder">
-        <p v-if="selectedFactors.length < 2">
-          Select factors from Screening to compute correlation matrix.
-        </p>
-        <p v-else class="hint">High correlation (>0.7) means factors are saying the same thing — consider removing redundant ones.</p>
+      <div v-else class="create-mode">
+        <div class="layout">
+          <div class="left-panel">
+            <div class="card">
+              <div class="card-header"><span class="card-title">Select Factors ({{ selectedFactors.length }})</span></div>
+              <input v-model="factorSearch" class="search-input" placeholder="Search factors..." />
+              <div class="factor-list">
+                <div v-for="f in filteredFactors" :key="f.factor_name"
+                     class="factor-item" :class="{ selected: selectedFactors.includes(f.factor_name) }"
+                     @click="toggleFactor(f.factor_name)">
+                  <span class="factor-name">{{ f.factor_name }}</span>
+                  <span class="factor-ic" :class="icClass(f.ic_mean)">{{ fmtPct(f.ic_mean) }}</span>
+                </div>
+                <div v-if="filteredFactors.length === 0" class="empty-list">No factors with IC data.</div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">Config</span></div>
+              <div class="config-section">
+                <div class="config-row">
+                  <label>Stock Pool</label>
+                  <select v-model="stockPool">
+                    <option value="">All</option>
+                    <option v-for="p in pools" :key="p.id" :value="p.name">{{ p.name }}</option>
+                  </select>
+                </div>
+                <div class="config-row">
+                  <label>From</label>
+                  <input v-model="startDate" type="date" />
+                  <label>To</label>
+                  <input v-model="endDate" type="date" />
+                </div>
+              </div>
+            </div>
+            <div v-if="selectedFactors.length > 0" class="selected-tags">
+              <span v-for="sf in selectedFactors" :key="sf" class="selected-tag">{{ sf }}</span>
+            </div>
+            <button class="btn btn-primary" :disabled="selectedFactors.length < 2" @click="computeCorrelation">
+              {{ selectedFactors.length < 2 ? 'Select 2+ factors' : '▶ Compute Correlation' }}
+            </button>
+          </div>
+
+          <div class="right-panel">
+            <div class="placeholder">
+              <p>Select 2+ factors from the left panel to compute the correlation matrix.</p>
+              <p class="hint" style="margin-top:8px">High correlation (>0.7) means factors are saying the same thing — consider removing redundant ones.</p>
+            </div>
+          </div>
+        </div>
       </div>
     </template>
   </div>
