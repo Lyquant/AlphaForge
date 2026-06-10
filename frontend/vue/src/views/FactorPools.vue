@@ -24,8 +24,26 @@ const editingId = ref<string | null>(null)
 const formName = ref('')
 const formDesc = ref('')
 const formFactors = ref<string[]>([])
+const formFactorSearch = ref('')
 const allFactorNames = ref<string[]>([])
 const loading = ref(false)
+const searchQuery = ref('')
+
+const filteredPools = computed(() => {
+  if (!searchQuery.value) return pools.value
+  const q = searchQuery.value.toLowerCase()
+  return pools.value.filter(p =>
+    p.name.toLowerCase().includes(q) ||
+    p.description?.toLowerCase().includes(q) ||
+    (p.factor_names || []).some(f => f.toLowerCase().includes(q))
+  )
+})
+
+const filteredPickerFactors = computed(() => {
+  if (!formFactorSearch.value) return allFactorNames.value
+  const q = formFactorSearch.value.toLowerCase()
+  return allFactorNames.value.filter(f => f.toLowerCase().includes(q))
+})
 
 onMounted(async () => { await loadPools(); await loadAllFactors() })
 
@@ -51,6 +69,7 @@ function openCreate() {
   formName.value = ''
   formDesc.value = ''
   formFactors.value = []
+  formFactorSearch.value = ''
 }
 
 function openEdit(pool: FactorPool) {
@@ -59,6 +78,7 @@ function openEdit(pool: FactorPool) {
   formName.value = pool.name
   formDesc.value = pool.description
   formFactors.value = pool.factor_names || []
+  formFactorSearch.value = ''
 }
 
 function toggleFactor(name: string) {
@@ -161,20 +181,25 @@ const stats = computed(() => ({
       <button class="btn btn-primary btn-sm" style="margin-top: 12px;" @click="openCreate">Create First Pool</button>
     </div>
 
-    <div class="card table-card" v-else>
-      <table class="af pool-table">
-        <thead>
-          <tr>
-            <th style="width:80px">ID</th>
-            <th>Name</th>
-            <th>Description</th>
-            <th>Factors</th>
-            <th>Created</th>
-            <th style="width:180px">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="p in pools" :key="p.id">
+    <div v-else>
+      <div class="toolbar">
+        <input v-model="searchQuery" type="text" class="search-input" placeholder="Search pools or factors..." />
+        <span class="pool-count">{{ filteredPools.length }} pool{{ filteredPools.length !== 1 ? 's' : '' }}</span>
+      </div>
+      <div class="card table-card">
+        <table class="af pool-table">
+          <thead>
+            <tr>
+              <th style="width:80px">ID</th>
+              <th>Name</th>
+              <th>Description</th>
+              <th>Factors</th>
+              <th>Created</th>
+              <th style="width:180px">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="p in filteredPools" :key="p.id">
             <td class="id-cell mono">{{ p.id }}</td>
             <td class="name-cell">{{ p.name }}</td>
             <td class="desc-cell">{{ p.description || '—' }}</td>
@@ -194,8 +219,9 @@ const stats = computed(() => ({
               <button class="btn btn-xs btn-danger" @click="deletePool(p)">Del</button>
             </td>
           </tr>
-        </tbody>
-      </table>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- Create/Edit modal -->
@@ -214,8 +240,9 @@ const stats = computed(() => ({
           <label>Factors (empty = all factors)</label>
           <div class="factor-picker">
             <span class="factor-picker-hint">Selected: {{ formFactors.length || 'All' }}</span>
+            <input v-model="formFactorSearch" class="picker-search" placeholder="Search factors..." />
             <div class="factor-chips">
-              <span v-for="fn in allFactorNames" :key="fn"
+              <span v-for="fn in filteredPickerFactors" :key="fn"
                     class="chip" :class="{ active: formFactors.includes(fn) }"
                     @click="toggleFactor(fn)">{{ fn }}</span>
             </div>
@@ -235,6 +262,10 @@ const stats = computed(() => ({
 .page-header h2 { margin: 0; font-size: 18px; }
 .stats { font-size: 11px; color: var(--text2); margin-left: 12px; }
 .desc { font-size: 12px; color: var(--text2); margin-bottom: 16px; max-width: 600px; }
+
+.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.search-input { flex: 1; padding: 6px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); }
+.pool-count { font-size: 11px; color: var(--text2); }
 
 .table-card { overflow-x: auto; }
 .pool-table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -265,6 +296,8 @@ const stats = computed(() => ({
 /* Factor picker */
 .factor-picker { margin-top: 4px; }
 .factor-picker-hint { font-size: 11px; color: var(--text2); display: block; margin-bottom: 6px; }
+.picker-search { width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--card); color: var(--text); font-size: 11px; margin-bottom: 6px; box-sizing: border-box; }
+.picker-search:focus { outline: none; border-color: var(--primary); }
 .factor-chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 180px; overflow-y: auto; padding: 6px; background: var(--bg); border-radius: 6px; }
 .chip { font-size: 10px; padding: 2px 8px; border-radius: 12px; background: var(--card); cursor: pointer; border: 1px solid var(--border); font-family: var(--mono); }
 .chip:hover { border-color: var(--primary); }

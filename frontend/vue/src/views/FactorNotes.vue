@@ -71,6 +71,13 @@ const allTags = computed(() => {
   return [...s].sort()
 })
 
+const stats = computed(() => ({
+  total: notes.value.length,
+  tagged: notes.value.filter(n => n.tags?.length).length,
+  withFactors: notes.value.filter(n => n.factors?.length).length,
+  uniqueFactors: new Set(notes.value.flatMap(n => n.factors || [])).size,
+}))
+
 async function loadNotes() {
   loading.value = true
   try {
@@ -170,6 +177,14 @@ onMounted(async () => {
         <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back</button>
         <button v-if="currentView === 'list'" class="btn btn-primary btn-sm" @click="currentView = 'create'">+ New Note</button>
       </div>
+    </div>
+
+    <!-- Stats -->
+    <div class="stats-row" v-if="currentView === 'list'">
+      <div class="stat-card"><span class="stat-value">{{ stats.total }}</span><span class="stat-label">Notes</span></div>
+      <div class="stat-card"><span class="stat-value">{{ stats.tagged }}</span><span class="stat-label">Tagged</span></div>
+      <div class="stat-card"><span class="stat-value">{{ stats.withFactors }}</span><span class="stat-label">Linked</span></div>
+      <div class="stat-card"><span class="stat-value">{{ stats.uniqueFactors }}</span><span class="stat-label">Factors</span></div>
     </div>
 
     <!-- ═══ List View ═══ -->
@@ -291,6 +306,11 @@ onMounted(async () => {
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .page-header h2 { margin: 0; font-size: 18px; }
 .stats { font-size: 11px; color: var(--text2); margin-left: 12px; }
+
+.stats-row { display: flex; gap: 8px; margin-bottom: 16px; }
+.stat-card { flex: 1; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; text-align: center; }
+.stat-value { font-size: 22px; font-weight: 700; display: block; }
+.stat-label { font-size: 11px; color: var(--text2); }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }

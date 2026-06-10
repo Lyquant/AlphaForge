@@ -65,9 +65,14 @@ const filteredJobs = computed(() => {
   return result
 })
 
-const stats = computed(() => ({
-  total: jobs.value.length,
-}))
+const stats = computed(() => {
+  const all = jobs.value
+  return {
+    total: all.length,
+    completed: all.filter(j => j.status === 'completed').length,
+    failed: all.filter(j => j.status === 'failed').length,
+  }
+})
 
 function viewJob(id: string) {
   currentView.value = 'detail'
@@ -374,11 +379,18 @@ async function createStrategy() {
     <!-- ═══ List View ═══ -->
     <template v-if="currentView === 'list'">
       <div class="stats-row">
-        <div class="stat-card"><span class="stat-value">{{ stats.total }}</span><span class="stat-label">Saved</span></div>
+        <div class="stat-card"><span class="stat-value">{{ stats.total }}</span><span class="stat-label">Total</span></div>
+        <div class="stat-card"><span class="stat-value" style="color: var(--green)">{{ stats.completed }}</span><span class="stat-label">Completed</span></div>
+        <div class="stat-card"><span class="stat-value" style="color: var(--red)">{{ stats.failed }}</span><span class="stat-label">Failed</span></div>
       </div>
 
       <div class="toolbar">
         <input v-model="searchQuery" type="text" class="search-input" placeholder="Search combinations..." />
+        <div class="filter-row">
+          <span class="filter-label">Status:</span>
+          <button class="filter-btn" :class="{ active: statusFilter === '' }" @click="statusFilter = ''">All</button>
+          <button v-for="s in ['completed','failed']" :key="s" class="filter-btn" :class="{ active: statusFilter === s }" @click="statusFilter = statusFilter === s ? '' : s">{{ s }}</button>
+        </div>
       </div>
 
       <div v-if="jobsLoading && jobs.length === 0" class="loading">Loading...</div>
