@@ -971,6 +971,7 @@ CREATE INDEX IF NOT EXISTS idx_factor_values_name_inst ON factor_values (factor_
 CREATE INDEX IF NOT EXISTS idx_factor_registry_status ON factor_registry (status);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_type ON factor_registry (factor_type);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_name ON factor_registry (factor_name);
+CREATE INDEX IF NOT EXISTS idx_ic_metrics_abs_ic ON factor_ic_metrics ((ABS(ic_mean)));
 CREATE INDEX IF NOT EXISTS idx_analysis_cache_pool ON factor_analysis_cache (stock_pool);
 CREATE INDEX IF NOT EXISTS idx_economic_cache_pool ON factor_economic_cache (stock_pool);
 CREATE INDEX IF NOT EXISTS idx_backtest_cache_pool_score ON factor_backtest_cache (stock_pool, score DESC);

@@ -2,7 +2,6 @@
 
 import json
 import logging
-import math
 import threading
 import uuid
 from datetime import datetime
@@ -457,7 +456,7 @@ def compare_factors(stock_pool: str = ""):
     cache_rows = query(cache_sql, (stock_pool,))
     if cache_rows:
         all_metrics = []
-        id_rows = query("SELECT factor_name FROM factor_metrics")
+        id_rows = query("SELECT factor_name FROM factor_ic_metrics")
         id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
         for r in cache_rows:
             ic = json.loads(r["ic_stats"]) if isinstance(r["ic_stats"], str) else r["ic_stats"] or {}
@@ -519,7 +518,7 @@ def compare_factors(stock_pool: str = ""):
 
     evaluator = FactorEvaluator()
     all_metrics = []
-    id_rows = query("SELECT factor_name FROM factor_metrics")
+    id_rows = query("SELECT factor_name FROM factor_ic_metrics")
     id_map = {r["factor_name"]: r["factor_id"] for r in id_rows if r.get("factor_id")}
 
     for fn in factor_rows[:20]:
@@ -590,23 +589,5 @@ def get_test_result(job_id: str):
         "created_at": str(row["created_at"]) if row.get("created_at") else "",
         "completed_at": str(row["completed_at"]) if row.get("completed_at") else None,
     }
-
-
-# ── Factor Portfolio / Strategy Builder ──────────────────────────────
-
-class PortfolioRequest(BaseModel):
-    """Build a factor portfolio strategy."""
-    factors: list[str] = Field(min_length=1, description="Factor names to combine")
-    stock_pool: str = Field(default="", description="Stock pool ID or name (required)")
-    method: str = Field(default="equal_weight", description="equal_weight, ic_weight, ir_weight")
-    top_n: int = Field(default=30, ge=1, le=200, description="Number of stocks to hold")
-    initial_capital: float = Field(default=1_000_000.0)
-    start_date: str = Field(default="")
-    end_date: str = Field(default="")
-    orthogonalize: bool = Field(default=False, description="Apply Gram-Schmidt orthogonalization")
-    industry_neutral: bool = Field(default=False, description="Industry-neutralize factor values")
-    winsorize: bool = Field(default=False, description="Winsorize extreme values")
-    winsorize_pct: int = Field(default=5, description="Winsorize percentile (1-10)")
-    rebalance_freq: str = Field(default="daily", description="Rebalance frequency: daily, weekly, monthly")
 
 

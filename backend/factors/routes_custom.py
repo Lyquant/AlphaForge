@@ -2,9 +2,6 @@
 
 import json
 import logging
-import math
-import threading
-import uuid
 from datetime import datetime
 from typing import Optional
 
@@ -108,17 +105,6 @@ def compute_factor_correlation(req: CorrelationRequest):
         "factor_names": factor_names,
         "n_observations": m,
     }
-
-
-# ── Custom Factor Expression ──────────────────────────────────────────
-
-class CustomFactorRequest(BaseModel):
-    expression: str = Field(min_length=1, max_length=500, description="Factor formula")
-    symbols: list[str] = Field(min_length=1, max_length=5000, description="Stock codes")
-    start_date: str = Field(default="", description="Start date (YYYY-MM-DD)")
-    end_date: str = Field(default="", description="End date (YYYY-MM-DD)")
-    factor_name: str = Field(default="", description="Result factor name")
-    save: bool = Field(default=False, description="Save result to factor_values")
 
 
 # ── Analysis Jobs ───────────────────────────────────────────────────

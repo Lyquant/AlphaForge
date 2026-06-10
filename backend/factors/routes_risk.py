@@ -2,9 +2,7 @@
 
 import json
 import logging
-import math
 import threading
-import uuid
 from datetime import datetime
 from typing import Optional
 

@@ -3,7 +3,6 @@
 import json
 import logging
 import threading
-import uuid
 from datetime import datetime
 
 import numpy as np

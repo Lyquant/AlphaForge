@@ -2,7 +2,6 @@
 
 import json
 import logging
-import math
 import threading
 import uuid
 from datetime import datetime
@@ -543,258 +542,22 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
 
     # ── Sector/Industry breakdown — skipped (no industry data) ──
 
-    # ── Group returns (quintile analysis) ──
-    n_groups = 10
-    fac_col = pivot[[factor_name]].squeeze()
-    group_daily = []
-    ls_returns = []
-    total_qs_dates = 0
-    mono_count = 0
+    # ── Group returns, NAV, signal stability ──
+    grp_result = compute_group_returns(pivot, fwd, factor_name)
+    n_groups = grp_result["n_groups"]
+    quintile_nav = grp_result["nav"]
+    ls_cumulative = grp_result["ls_cumulative"]
+    group_quintile = grp_result["group_summary"]
+    ls_returns_grp = [d.get("_ls", 0) for d in grp_result.get("stats", {})]  # from cumulative
+    signal_stability = grp_result["signal_stability"]
 
-    # Normalize pivot index dates to Timestamp so they match fwd's index type
-    if len(pivot) > 0:
-        first_date = pivot.index.get_level_values(0)[0]
-        if not isinstance(first_date, pd.Timestamp):
-            pivot = pivot.copy()
-            pivot.index = pd.MultiIndex.from_arrays(
-                [pd.to_datetime(pivot.index.get_level_values(0)), pivot.index.get_level_values(1)],
-                names=pivot.index.names,
-            )
-            fac_col = pivot[[factor_name]].squeeze()
-
-    if len(fwd) > 0:
-        first_fwd_date = fwd.index.get_level_values(0)[0]
-        if not isinstance(first_fwd_date, pd.Timestamp):
-            fwd = fwd.copy()
-            fwd.index = pd.MultiIndex.from_arrays(
-                [pd.to_datetime(fwd.index.get_level_values(0)), fwd.index.get_level_values(1)],
-                names=fwd.index.names,
-            )
-
-    # Adaptive: find max stocks available across dates, set threshold accordingly
-    # Only consider dates present in both fac_col and fwd indices
-    fwd_dates = set(fwd.index.get_level_values(0))
-    common_dates = [d for d in pivot.index.get_level_values(0).unique()[:50] if d in fwd_dates]
-    max_avail = max(
-        len(fac_col.loc[date].dropna().index.intersection(fwd.loc[date].dropna().index))
-        for date in common_dates
-    ) if common_dates else 0
-
-    # Dynamic grouping: more stocks → finer granularity
-    if max_avail >= 100:
-        pass  # keep n_groups=10 (decile)
-    elif max_avail >= 20:
-        n_groups = 5  # quintile
-    elif max_avail >= 6:
-        n_groups = 3  # tercile
-    elif max_avail >= 4:
-        n_groups = 2  # binary split
-
-    min_stocks = n_groups + 2  # at least n_groups+2 for basic qcut feasibility
-    dates_list = pivot.index.get_level_values(0).unique().tolist()
-
-    for date in dates_list:
-        fac = fac_col.loc[date].dropna()
-        if date not in fwd.index.get_level_values(0):
-            continue
-        ret = fwd.loc[date].dropna()
-        common = fac.index.intersection(ret.index)
-        if len(common) < min_stocks:
-            continue
-        if fac.loc[common].std() < 1e-10:
-            continue
-        try:
-            q = pd.qcut(
-                fac.loc[common].rank(method="first"),
-                n_groups, labels=False, duplicates="drop"
-            )
-            if q.nunique() < 2:
-                continue
-            grp_ret = ret.loc[common].groupby(q).mean()
-            day_groups = {f"Q{i+1}": round(float(grp_ret.get(i, 0)), 6)
-                          for i in range(len(grp_ret))}
-            day_groups["_date"] = str(date)
-            if len(grp_ret) >= 2:
-                day_groups["_ls"] = round(float(grp_ret.iloc[-1] - grp_ret.iloc[0]), 6)
-            group_daily.append(day_groups)
-            diffs = grp_ret.diff().dropna()
-            if len(diffs) > 0 and (diffs > 0).all():
-                mono_count += 1
-            if len(grp_ret) >= 2:
-                ls_returns.append(float(grp_ret.iloc[-1] - grp_ret.iloc[0]))
-            total_qs_dates += 1
-        except (ValueError, KeyError):
-            pass
-
-    # Fallback: reduce groups if still not enough dates
-    if len(group_daily) < 5 and n_groups > 2:
-        prev_n = n_groups
-        n_groups = max(2, n_groups - 2)
-        min_stocks = n_groups + 2
-
-        group_daily = []
-        ls_returns = []
-        total_qs_dates = 0
-        mono_count = 0
-
-        for date in dates_list:
-            fac = fac_col.loc[date].dropna()
-            if date not in fwd.index.get_level_values(0):
-                continue
-            ret = fwd.loc[date].dropna()
-            common = fac.index.intersection(ret.index)
-            if len(common) < min_stocks:
-                continue
-            if fac.loc[common].std() < 1e-10:
-                continue
-            try:
-                q = pd.qcut(
-                    fac.loc[common].rank(method="first"),
-                    n_groups, labels=False, duplicates="drop"
-                )
-                if q.nunique() < 2:
-                    continue
-                grp_ret = ret.loc[common].groupby(q).mean()
-                day_groups = {f"Q{i+1}": round(float(grp_ret.get(i, 0)), 6)
-                              for i in range(len(grp_ret))}
-                day_groups["_date"] = str(date)
-                if len(grp_ret) >= 2:
-                    day_groups["_ls"] = round(float(grp_ret.iloc[-1] - grp_ret.iloc[0]), 6)
-                group_daily.append(day_groups)
-                diffs = grp_ret.diff().dropna()
-                if len(diffs) > 0 and (diffs > 0).all():
-                    mono_count += 1
-                if len(grp_ret) >= 2:
-                    ls_returns.append(float(grp_ret.iloc[-1] - grp_ret.iloc[0]))
-                total_qs_dates += 1
-            except (ValueError, KeyError):
-                pass
-
-    # ── Quintile NAV curves ──
-    quintile_nav = []
-    ls_cumulative = []
-    if group_daily:
-        nav_accum = {f"Q{i+1}": 1.0 for i in range(n_groups)}
-        nav_accum["LS"] = 1.0
-        for g in group_daily:
-            row = {"date": g["_date"]}
-            for qi in range(n_groups):
-                qn = f"Q{qi+1}"
-                ret_val = g.get(qn, 0)
-                nav_accum[qn] *= (1 + ret_val)
-                row[qn] = round(nav_accum[qn], 4)
-            ls_val = g.get("_ls", 0)
-            if not np.isnan(ls_val):
-                nav_accum["LS"] *= (1 + ls_val)
-            row["LS"] = round(nav_accum["LS"], 4)
-            quintile_nav.append(row)
-            if not np.isnan(ls_val):
-                ls_cumulative.append({
-                    "date": g["_date"],
-                    "ls_return": ls_val,
-                    "cumulative": round(nav_accum["LS"] - 1, 4),
-                })
-
-    group_quintile = []
-    if group_daily:
-        for q_idx in range(n_groups):
-            q_name = f"Q{q_idx+1}"
-            vals = [g.get(q_name, 0) for g in group_daily]
-            if vals and any(v != 0 for v in vals):
-                mean_ret = float(np.mean(vals))
-                std_ret = float(np.std(vals))
-                group_quintile.append({
-                    "group": q_name,
-                    "mean_return": round(mean_ret, 6),
-                    "annualized": round(mean_ret * 252, 4),
-                    "sharpe": round(mean_ret / (std_ret + 1e-8), 2),
-                })
-        if ls_returns:
-            ls_vals = [v for v in ls_returns if not np.isnan(v)]
-            if ls_vals:
-                ls_mean = float(np.mean(ls_vals))
-                ls_std = float(np.std(ls_vals))
-                group_quintile.append({
-                    "group": "Long-Short",
-                    "mean_return": round(ls_mean, 6),
-                    "annualized": round(ls_mean * 252, 4),
-                    "sharpe": round(ls_mean / (ls_std + 1e-8), 2),
-                })
-
-    # ── Factor correlation (with peer factors) — limit to actual_instruments ──
+    # ── Peer factor correlation ──
     peer_corr = []
     try:
         if actual_instruments:
-            all_factor_rows = query(
-                "SELECT factor_name FROM factor_registry WHERE factor_name != %s LIMIT 20",
-                (factor_name,),
-            )
-            peer_names = [r["factor_name"] for r in (all_factor_rows or [])] if all_factor_rows else []
-            if peer_names:
-                all_names = peer_names + [factor_name]
-                corr_ph = ",".join(["%s"] * len(all_names))
-                inst_ph = ",".join(["%s"] * len(actual_instruments))
-                peer_rows = query(
-                    f"SELECT instrument, date, factor_name, factor_value FROM factor_values "
-                    f"WHERE factor_name IN ({corr_ph}) AND instrument IN ({inst_ph}) ORDER BY date, instrument",
-                    tuple(all_names) + tuple(actual_instruments),
-                )
-            if peer_rows:
-                peer_df = pd.DataFrame(peer_rows)
-                peer_pivot = peer_df.pivot_table(
-                    index=["date", "instrument"], columns="factor_name", values="factor_value"
-                )
-                peer_corr_matrix = peer_pivot.corr(method="spearman")
-                if factor_name in peer_corr_matrix.columns:
-                    for fname in peer_corr_matrix.columns:
-                        if fname == factor_name:
-                            continue
-                        cval = peer_corr_matrix[fname].get(factor_name)
-                        if cval is not None and not np.isnan(cval):
-                            peer_corr.append({
-                                "factor": fname,
-                                "correlation": round(float(cval), 4),
-                            })
-                    peer_corr.sort(key=lambda x: abs(x["correlation"]), reverse=True)
-                    peer_corr = peer_corr[:10]
+            peer_corr = _compute_peer_correlation(factor_name, effective_pool, actual_instruments)
     except Exception:
         logger.exception("peer correlation failed")
-
-    # ── Signal stability (rank turnover) ──
-    signal_stability = {"avg_rank_corr": 0, "avg_turnover": 0, "top10_turnover": 0}
-    turnover_series = []
-    try:
-        if len(pivot) > 2:
-            rank_ts = pivot[[factor_name]].groupby(level=0).rank(method="first").squeeze()
-            if isinstance(rank_ts, pd.Series) and rank_ts.nunique() > 1:
-                dates_ranked = pivot.index.get_level_values(0).unique()
-                prev_ranks = None
-                rank_corrs = []
-                top10_turns = []
-                prev_date = None
-                for date in dates_ranked:
-                    cur_ranks = rank_ts.loc[date].dropna()
-                    if prev_ranks is not None:
-                        common_idx = cur_ranks.index.intersection(prev_ranks.index)
-                        if len(common_idx) >= 3:
-                            rc = cur_ranks.loc[common_idx].rank().corr(prev_ranks.loc[common_idx].rank(), method="spearman")
-                            if not np.isnan(rc):
-                                rank_corrs.append(float(rc))
-                            prev_top = set(prev_ranks.loc[common_idx].nsmallest(10).index)
-                            cur_top = set(cur_ranks.loc[common_idx].nsmallest(10).index)
-                            if prev_top and cur_top:
-                                turnover = len(cur_top - prev_top) / len(prev_top)
-                                top10_turns.append(turnover)
-                                turnover_series.append({"date": str(prev_date), "turnover": round(turnover, 4)})
-                    prev_ranks = cur_ranks
-                    prev_date = date
-                if rank_corrs:
-                    signal_stability["avg_rank_corr"] = round(float(np.mean(rank_corrs)), 4)
-                if top10_turns:
-                    signal_stability["avg_turnover"] = round(float(np.mean(top10_turns)), 4)
-                    signal_stability["top10_turnover"] = round(float(np.mean(top10_turns)), 4)
-    except Exception:
-        logger.exception("signal stability failed")
 
     # Get factor_id and factor_type
     fid_rows = query("SELECT factor_id, factor_type FROM factor_registry WHERE factor_name = %s", (factor_name,))
@@ -836,23 +599,11 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
         "ls_cumulative": ls_cumulative,
         "group_summary": group_quintile,
         "stats": {
+            **grp_result.get("stats", {}),
             "total_dates": len(ic_series),
-            "n_groups": n_groups,
-            "mean_ls_return": float(np.mean([v for v in ls_returns if not np.isnan(v)])) if ls_returns else 0,
-            "ls_annualized": float(np.mean([v for v in ls_returns if not np.isnan(v)]) * 252) if ls_returns else 0,
-            "ls_sharpe": 0,
-            "max_drawdown": 0,
         },
         "signal_stability": signal_stability,
     }
-
-    # Compute LS sharpe and max drawdown from ls_returns
-    ls_vals = [v for v in ls_returns if not np.isnan(v)] if ls_returns else []
-    if ls_vals:
-        result["stats"]["ls_sharpe"] = round(float(np.mean(ls_vals)) / (float(np.std(ls_vals)) + 1e-8), 2)
-        cum = np.cumprod(1 + np.array(ls_vals)) - 1
-        if len(cum) > 0:
-            result["stats"]["max_drawdown"] = round(float((cum - np.maximum.accumulate(cum)).min()), 4)
 
     # Write computed result to separate cache tables
     try:
