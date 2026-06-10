@@ -105,12 +105,24 @@ AlphaForge/
 │   │   ├── quality_routes.py    # 数据质量 API
 │   │   ├── sources/             # 数据源适配 (AkShare, BaoStock, QMT)
 │   │   └── stock_pool_routes.py # 股票池管理
-│   ├── factors/                 # 因子挖掘
-│   │   ├── routes.py            # 因子 API
+│   ├── factors/                 # 因子模块
+│   │   ├── routes.py            # 因子 API 入口 (组合所有 sub-routers)
+│   │   ├── routes_core.py       # 因子 CRUD (list, register, status, delete)
+│   │   ├── routes_management.py # Notes, presets, favorites, pools, strategies
+│   │   ├── routes_fundamental.py # Stock pools, factors-with-IC, data diagnostics
+│   │   ├── routes_compute.py    # Factor compute (dispatch, cancel, progress)
+│   │   ├── routes_analysis.py   # Single factor analysis, batch analysis, backtest
+│   │   ├── routes_advanced.py   # Fama-MacBeth, rolling-ic, regime-analysis, stress-test
+│   │   ├── routes_mining.py     # Factor mining, factor testing
+│   │   ├── routes_portfolio.py  # Portfolio construction, correlation matrix
+│   │   ├── routes_risk.py       # Transaction costs, walk-forward, risk analysis
+│   │   ├── routes_custom.py     # Custom factors, analysis-jobs persistence
 │   │   ├── evaluator.py         # IC/IR/单调性评估
 │   │   ├── combiner.py          # 因子合成
 │   │   ├── pipeline.py          # 因子流水线
 │   │   ├── research.py          # 因子研究
+│   │   ├── miner.py             # 因子挖掘引擎
+│   │   ├── orchestrator.py      # 因子计算编排
 │   │   └── library/             # 因子库
 │   ├── backtest/                # 回测引擎 + 实验管理
 │   │   └── experiment/          # 实验追踪
@@ -155,6 +167,12 @@ AlphaForge/
 │
 ├── frontend/                    # 前端
 │   └── vue/                     # Vue 3 + TypeScript + Vite
+│       └── src/
+│           ├── views/           # 26 页面 (20 factor + 6 ML/other)
+│           ├── components/      # ResearchWorkflowNav 等
+│           ├── services/        # factors.ts (API 服务层)
+│           ├── composables/     # useListData, usePolling 等
+│           └── router/          # 路由配置
 │
 ├── docs/                        # 设计文档 + UI 规范
 ├── pyproject.toml               # 服务端 (backend)
@@ -203,6 +221,35 @@ Task (training dispatch):
   Worker ──GET /api/training/nodes/{id}/poll──► backend/system/training_nodes.py ──dequeue──► worker executes
   Worker ──POST /api/training/nodes/{id}/result──► backend ──update task status──► Dashboard
 ```
+
+## Factor Module UI Patterns
+
+### Research Workflow Pipeline
+6 stages: **Compute** → **Screening** → **Analysis** → **Portfolio** → **Validation** → **Production**
+Navigation: `ResearchWorkflowNav.vue` component on all factor pages.
+
+### Screening as Unified Multi-Factor Entry
+Factor Screening (`FactorScreening.vue`) is the central entry point for all analysis:
+- Filter factors by IC metrics, category, type, favorites
+- Select multiple factors → **Analyze dropdown** → choose any of 13 analysis types
+- Auto-navigates with `?factors=` query param; target pages auto-run analysis
+
+### 13 Analysis Types (all under `/factor` menu)
+| Section | Pages | Query Param |
+|---------|-------|-------------|
+| Comparison | FactorComparison, FactorCorrelation | `?factors=a,b` |
+| Regression | FamaMacBethAnalysis, FactorAttributionAnalysis | `?factors=a,b` |
+| Optimization | WeightOptimizationAnalysis, FactorGroupAnalysis, FactorCombination | `?factors=a,b` |
+| Stability | RollingICAnalysis, RegimeAnalysis, FactorTesting | `?factor=X` |
+| Risk & Stats | FactorRiskAnalysis, FactorStats | `?factor=X` or `?factors=a,b` |
+
+### List→Detail Pattern
+All analysis pages follow: **History list** (stats + search + filter) → **click job** → **view saved result** (not re-run).
+Results persist via `analysisJobsApi` (`factor_analysis_jobs` table).
+
+### Backend Route Order (critical)
+In `backend/factors/routes.py`, specific routes MUST be included before `routes_core` which has the `/{factor_name}` catch-all:
+1. `routes_advanced` → 2. `routes_custom` → 3. `routes_management` → 4. `routes_fundamental` → 5. `routes_core` → ...
 
 ## Production Environments
 
