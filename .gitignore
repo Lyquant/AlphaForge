@@ -31,6 +31,7 @@ Thumbs.db
 # Data (large, not tracked in git)
 backend/data/runtime/
 *.parquet
+*.db
 
 # Environment
 .env
