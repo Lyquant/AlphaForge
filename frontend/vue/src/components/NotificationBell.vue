@@ -89,11 +89,9 @@ onMounted(() => {
       } catch { /* ignore parse errors */ }
     }
     eventSource.onerror = () => {
-      // SSE failed, keep polling as fallback
       eventSource.close()
     }
-  } catch { /* SSE not supported, polling continues */ }
-})
+  } catch { /* SSE not supported */ }
 })
 onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 </script>

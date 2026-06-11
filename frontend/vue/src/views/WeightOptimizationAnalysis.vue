@@ -221,9 +221,9 @@ async function runAllMethods() {
   await nextTick()
   setTimeout(renderChart, 100)
   allMethodsLoading.value = false
-}
-    error.value = e?.response?.data?.detail || 'Optimization failed'
-  } finally { loading.value = false }
+} catch (e: any) {
+  error.value = e?.response?.data?.detail || 'Optimization failed'
+} finally { allMethodsLoading.value = false }
 }
 
 async function loadJobDetail(id: string) {
