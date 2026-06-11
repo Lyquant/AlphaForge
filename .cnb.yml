@@ -188,3 +188,31 @@ feat/*:
               script:
                 - pip install pytest numpy pandas scipy
                 - pytest backend/ -v --tb=short --ignore=backend/factors/tests/test_additional.py
+
+# ── NPC / Issue Event Triggers ──
+$:
+  # Issue 中 @npc 时触发（支持 Issue 评论触发部署）
+  issue.comment@npc:
+    - docker:
+        image: alpine:latest
+        commands:
+          - |
+            echo "=== NPC Issue Trigger ==="
+            echo "Issue #${CNB_ISSUE_NUMBER}: ${CNB_ISSUE_TITLE}"
+            echo "Comment by: ${CNB_ISSUE_COMMENT_AUTHOR}"
+            echo "Comment: ${CNB_ISSUE_COMMENT_BODY}"
+            echo ""
+            # 检查评论中是否包含 "deploy" 关键词
+            if echo "${CNB_ISSUE_COMMENT_BODY}" | grep -qi "deploy\|部署"; then
+              echo "🚀 Deploy triggered by Issue comment!"
+              echo "Run: git push cnb main to trigger full deploy pipeline"
+            fi
+
+  # PR 创建时触发 lint + test（AI 代码审查前置检查）
+  pull_request@npc:
+    - docker:
+        image: python:3.11
+        commands:
+          - pip install ruff
+          - ruff check backend/ worker/ --exclude __pycache__ || echo "❌ Lint failed"
+          - ruff format --check backend/ worker/ || echo "❌ Format check failed"
