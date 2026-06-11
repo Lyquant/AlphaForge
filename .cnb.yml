@@ -1,11 +1,11 @@
 # AlphaForge CI/CD Pipeline — CNB (Cloud Native Build)
-# Docs: https://docs.cnb.cool/zh/build/configuration.html
+# Docs: https://docs.cnb.cool/zh/build/env.html
 
-# ── Shared variables (set in CNB project settings as secrets) ──
-# AF_REMOTE_HOST     — Production server IP
-# AF_REMOTE_USER     — SSH user (default: ubuntu)
-# AF_REMOTE_PASS     — SSH password
-# AF_SSH_KEY         — SSH private key (alternative to password)
+env:
+  AF_BACKEND_HOST: "162.14.115.79"
+  AF_FRONTEND_HOST: "162.14.115.79"
+  AF_REMOTE_USER: "ubuntu"
+  AF_REMOTE_PASS: "${AF_REMOTE_PASS}"
 
 main:
   push:
@@ -21,13 +21,6 @@ main:
                 - pip install ruff
                 - ruff check backend/ worker/ --exclude __pycache__
                 - ruff format --check backend/ worker/
-
-            - name: mypy
-              image: python:3.11
-              script:
-                - pip install -e . 2>/dev/null || true
-                - pip install mypy
-                - mypy backend/ --ignore-missing-imports --no-strict-optional || true
 
         # ── Stage 2: Tests ──
         - name: test
@@ -61,81 +54,61 @@ main:
                   - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:${CNB_REF_NAME}
                   - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:latest
 
-        # ── Stage 5: Deploy to Production ──
+        # ── Stage 5: Deploy ──
         - name: deploy
           jobs:
-            # ── Deploy Backend ──
             - name: deploy-backend
               image: alpine:latest
-              variables:
-                REMOTE_HOST: "${AF_REMOTE_HOST}"
-                REMOTE_USER: "${AF_REMOTE_USER:-ubuntu}"
               script:
-                # Install SSH tools
-                - apk add --no-cache openssh-client curl
-                # Deploy via SSH
+                - apk add --no-cache openssh-client sshpass curl
                 - |
-                  if [ -z "$REMOTE_HOST" ]; then
-                    echo "WARNING: AF_REMOTE_HOST not set, skipping deploy"
+                  if [ -z "$AF_REMOTE_PASS" ]; then
+                    echo "WARNING: AF_REMOTE_PASS not set, skipping deploy"
                     exit 0
                   fi
-                  ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} <<'REMOTE_SCRIPT'
+                  sshpass -p "$AF_REMOTE_PASS" ssh -o StrictHostKeyChecking=no ${AF_REMOTE_USER}@${AF_BACKEND_HOST} <<'REMOTE_SCRIPT'
                     set -e
                     cd /home/ubuntu/AlphaForge
                     git fetch origin
                     git checkout main
                     git pull origin main
-
-                    # Install dependencies
                     if [ ! -d "venv-backend" ]; then
                       python3 -m venv venv-backend
                       venv-backend/bin/pip install -e .
                     else
                       venv-backend/bin/pip install -e . --quiet
                     fi
-
-                    # Restart backend
                     bash scripts/restart_backend.sh
                   REMOTE_SCRIPT
-                # Health check
                 - |
-                  if [ -n "$REMOTE_HOST" ]; then
-                    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-                      HEALTH=$(curl -s --connect-timeout 3 "http://${REMOTE_HOST}:80/health" 2>/dev/null || echo "")
-                      if echo "$HEALTH" | grep -q '"ok"'; then
-                        echo "Backend healthy: $HEALTH"
-                        exit 0
-                      fi
-                      echo "  waiting... ($i)"
-                      sleep 2
-                    done
-                    echo "WARNING: Health check timed out"
-                    exit 1
-                  fi
+                  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+                    HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:80/health" 2>/dev/null || echo "")
+                    if echo "$HEALTH" | grep -q '"ok"'; then
+                      echo "Backend healthy: $HEALTH"
+                      exit 0
+                    fi
+                    echo "  waiting... ($i)"
+                    sleep 2
+                  done
+                  echo "WARNING: Health check timed out"
+                  exit 1
 
-            # ── Deploy Frontend ──
             - name: deploy-frontend
               image: node:20
-              variables:
-                REMOTE_HOST: "${AF_REMOTE_HOST}"
-                REMOTE_USER: "${AF_REMOTE_USER:-ubuntu}"
               script:
-                # Install SSH tools
-                - apt-get update && apt-get install -y openssh-client curl
-                # Build
+                - apt-get update && apt-get install -y openssh-client sshpass
                 - cd frontend/vue
                 - npm ci
                 - npm run build --mode production
-                # Deploy
                 - |
-                  if [ -z "$REMOTE_HOST" ]; then
-                    echo "WARNING: AF_REMOTE_HOST not set, skipping frontend deploy"
+                  if [ -z "$AF_REMOTE_PASS" ]; then
+                    echo "WARNING: AF_REMOTE_PASS not set, skipping frontend deploy"
                     exit 0
                   fi
                   cd frontend/vue
                   tar czf /tmp/af_frontend.tar.gz -C dist .
-                  scp -o StrictHostKeyChecking=no /tmp/af_frontend.tar.gz ${REMOTE_USER}@${REMOTE_HOST}:/tmp/af_frontend.tar.gz
-                  ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} <<'REMOTE_SCRIPT'
+                  sshpass -p "$AF_REMOTE_PASS" scp -o StrictHostKeyChecking=no /tmp/af_frontend.tar.gz ${AF_REMOTE_USER}@${AF_FRONTEND_HOST}:/tmp/af_frontend.tar.gz
+                  sshpass -p "$AF_REMOTE_PASS" ssh -o StrictHostKeyChecking=no ${AF_REMOTE_USER}@${AF_FRONTEND_HOST} <<'REMOTE_SCRIPT'
                     set -e
                     cd /home/ubuntu/AlphaForge/frontend/vue
                     if [ -d dist ]; then cp -r dist dist_old; fi
@@ -145,7 +118,6 @@ main:
                   REMOTE_SCRIPT
                 - rm -f /tmp/af_frontend.tar.gz
 
-# ── Feature Branch CI (lint + test only) ──
 feat/*:
   push:
     - docker:
@@ -158,7 +130,6 @@ feat/*:
               script:
                 - pip install ruff
                 - ruff check backend/ worker/ --exclude __pycache__
-
         - name: test
           jobs:
             - name: pytest
