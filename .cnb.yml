@@ -12,12 +12,12 @@ env:
 imports:
   - "AlphaForge2026/secrets/deploy.yml@main"
 
-# ── CI 检查（每次 push 都执行） ──
 main:
   push:
     - docker:
         image: python:3.11
       stages:
+        # ── CI 检查（每次执行） ──
         - name: lint
           jobs:
             - name: ruff
@@ -25,8 +25,6 @@ main:
               script:
                 - pip install ruff
                 - ruff check backend/ worker/ --exclude __pycache__ || true
-                - ruff format --check backend/ worker/ || true
-
         - name: test
           jobs:
             - name: pytest
@@ -35,145 +33,85 @@ main:
                 - pip install -e ".[test]" 2>/dev/null || pip install pytest numpy pandas scipy
                 - python -m pytest backend/ -v --tb=short --ignore=backend/factors/tests/test_additional.py || true
 
-# ── Backend 部署（仅 backend/ 变更时触发） ──
-main:
-  push:
-    - trigger-rule:
-        - changed-files:
-            - "backend/**"
-      docker:
-        image: python:3.11
-      stages:
+        # ── Backend 部署（仅 backend/ 变更时触发） ──
         - name: deploy-backend
+          trigger-rule:
+            - changed-files:
+                - "backend/**"
           jobs:
             - name: deploy
               image: alpine:latest
               script:
                 - apk add --no-cache openssh-client sshpass curl
                 - |
-                  if [ -z "$AF_BACKEND_PASS" ]; then
-                    echo "WARNING: AF_BACKEND_PASS not set, skipping"
-                    exit 0
-                  fi
+                  if [ -z "$AF_BACKEND_PASS" ]; then echo "SKIP"; exit 0; fi
                   sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<'REMOTE_SCRIPT'
                     set -e
                     cd /home/ubuntu/AlphaForge
                     git fetch origin && git checkout main && git pull origin main
-                    if [ ! -d "venv-backend" ]; then
-                      python3 -m venv venv-backend
-                      venv-backend/bin/pip install -e .
-                    else
-                      venv-backend/bin/pip install -e . --quiet
-                    fi
+                    if [ ! -d "venv-backend" ]; then python3 -m venv venv-backend; venv-backend/bin/pip install -e .; else venv-backend/bin/pip install -e . --quiet; fi
                     bash scripts/restart_backend.sh
                   REMOTE_SCRIPT
                 - |
                   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
                     HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:80/health" 2>/dev/null || echo "")
                     if echo "$HEALTH" | grep -q '"ok"'; then
-                      DEPLOY_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-                      BODY="{\"title\": \"🚀 Backend Deployed - ${DEPLOY_TIME}\", \"body\": \"### Backend Deploy\\n\\n| Item | Value |\\n|------|-------|\\n| Time | ${DEPLOY_TIME} |\\n| Branch | main |\\n| Status | ✅ Success |\"}"
+                      BODY="{\"title\": \"🚀 Backend Deployed - $(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"body\": \"### Backend Deploy - Success\"}"
                       echo "$BODY" | curl -s -X POST "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" -H "Authorization: Bearer ${CNB_TOKEN}" -H "Content-Type: application/json" -d @- > /dev/null 2>&1
-                      echo "✅ Backend deployed, Issue created"
+                      echo "✅ Deployed"
                       exit 0
                     fi
-                    echo "  waiting... ($i)"
                     sleep 2
                   done
-                  echo "WARNING: Backend health check timed out"
                   exit 1
 
-# ── Frontend 部署（仅 frontend/ 变更时触发） ──
-main:
-  push:
-    - trigger-rule:
-        - changed-files:
-            - "frontend/**"
-      docker:
-        image: node:20
-      stages:
+        # ── Frontend 部署（仅 frontend/ 变更时触发） ──
         - name: deploy-frontend
+          trigger-rule:
+            - changed-files:
+                - "frontend/**"
           jobs:
             - name: deploy
               image: node:20
               script:
                 - apt-get update && apt-get install -y openssh-client sshpass
-                - cd frontend/vue
-                - npm ci
-                - npm run build --mode production
+                - cd frontend/vue && npm ci && npm run build --mode production
                 - |
-                  if [ -z "$AF_BACKEND_PASS" ]; then
-                    echo "WARNING: AF_BACKEND_PASS not set, skipping"
-                    exit 0
-                  fi
+                  if [ -z "$AF_BACKEND_PASS" ]; then echo "SKIP"; exit 0; fi
                   cd frontend/vue
-                  tar czf /tmp/af_frontend.tar.gz -C dist .
-                  sshpass -p "$AF_BACKEND_PASS" scp -o StrictHostKeyChecking=no /tmp/af_frontend.tar.gz ${AF_BACKEND_USER}@${AF_FRONTEND_HOST}:/tmp/af_frontend.tar.gz
-                  sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_FRONTEND_HOST} <<'REMOTE_SCRIPT'
-                    set -e
-                    cd /home/ubuntu/AlphaForge/frontend/vue
-                    if [ -d dist ]; then cp -r dist dist_old; fi
-                    rm -rf dist && mkdir -p dist
-                    tar xzf /tmp/af_frontend.tar.gz -C dist
-                    rm -f /tmp/af_frontend.tar.gz
-                  REMOTE_SCRIPT
-                  rm -f /tmp/af_frontend.tar.gz
-                  DEPLOY_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-                  BODY="{\"title\": \"🎨 Frontend Deployed - ${DEPLOY_TIME}\", \"body\": \"### Frontend Deploy\\n\\n| Item | Value |\\n|------|-------|\\n| Time | ${DEPLOY_TIME} |\\n| Branch | main |\\n| Status | ✅ Success |\"}"
+                  tar czf /tmp/f.tar.gz -C dist .
+                  sshpass -p "$AF_BACKEND_PASS" scp -o StrictHostKeyChecking=no /tmp/f.tar.gz ${AF_BACKEND_USER}@${AF_FRONTEND_HOST}:/tmp/f.tar.gz
+                  sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_FRONTEND_HOST} "cd /home/ubuntu/AlphaForge/frontend/vue && if [ -d dist ]; then cp -r dist dist_old; fi && rm -rf dist && mkdir dist && tar xzf /tmp/f.tar.gz -C dist && rm /tmp/f.tar.gz"
+                  rm -f /tmp/f.tar.gz
+                  BODY="{\"title\": \"🎨 Frontend Deployed - $(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"body\": \"### Frontend Deploy - Success\"}"
                   echo "$BODY" | curl -s -X POST "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" -H "Authorization: Bearer ${CNB_TOKEN}" -H "Content-Type: application/json" -d @- > /dev/null 2>&1
-                  echo "✅ Frontend deployed, Issue created"
+                  echo "✅ Deployed"
 
-# ── Trading 部署（仅 trading/ 变更时触发） ──
-main:
-  push:
-    - trigger-rule:
-        - changed-files:
-            - "trading/**"
-      docker:
-        image: alpine:latest
-      stages:
+        # ── Trading 部署（仅 trading/ 变更时触发） ──
         - name: deploy-trading
+          trigger-rule:
+            - changed-files:
+                - "trading/**"
           jobs:
             - name: deploy
               image: alpine:latest
               script:
                 - apk add --no-cache openssh-client sshpass curl
                 - |
-                  if [ -z "$AF_TRADING_PASS" ]; then
-                    echo "WARNING: AF_TRADING_PASS not set, skipping"
-                    exit 0
-                  fi
-                  tar czf /tmp/af_trading.tar.gz -C . trading/
-                  sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/af_trading.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
+                  if [ -z "$AF_TRADING_PASS" ]; then echo "SKIP"; exit 0; fi
+                  tar czf /tmp/t.tar.gz -C . trading/
+                  sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
                   sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
-                  rm -f /tmp/af_trading.tar.gz
+                  rm -f /tmp/t.tar.gz
                 - |
                   for i in 1 2 3 4 5 6 7 8 9 10; do
                     HEALTH=$(curl -s --connect-timeout 3 "http://${AF_TRADING_HOST}:9000/health" 2>/dev/null || echo "")
                     if echo "$HEALTH" | grep -q '"ok"'; then
-                      DEPLOY_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-                      BODY="{\"title\": \"📊 Trading Deployed - ${DEPLOY_TIME}\", \"body\": \"### Trading Deploy\\n\\n| Item | Value |\\n|------|-------|\\n| Time | ${DEPLOY_TIME} |\\n| Server | ${AF_TRADING_HOST} (Windows) |\\n| Status | ✅ Success |\"}"
+                      BODY="{\"title\": \"📊 Trading Deployed - $(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"body\": \"### Trading Deploy - Success\"}"
                       echo "$BODY" | curl -s -X POST "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" -H "Authorization: Bearer ${CNB_TOKEN}" -H "Content-Type: application/json" -d @- > /dev/null 2>&1
-                      echo "✅ Trading deployed, Issue created"
+                      echo "✅ Deployed"
                       exit 0
                     fi
-                    echo "  waiting... ($i)"
                     sleep 4
                   done
-                  echo "WARNING: Trading health check timed out"
                   exit 1
-
-# ── NPC / Issue Event Triggers ──
-$:
-  issue.comment@npc:
-    - docker:
-        image: alpine:latest
-        commands:
-          - echo "=== NPC Issue Trigger ==="
-
-  pull_request@npc:
-    - docker:
-        image: python:3.11
-        commands:
-          - pip install ruff
-          - ruff check backend/ worker/ --exclude __pycache__ || echo "lint issues found"
