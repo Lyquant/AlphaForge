@@ -26,39 +26,46 @@ main:
                 - pip install ruff
                 - ruff check backend/ worker/ --exclude __pycache__ || true
 
-# ── deploy/backend 分支：部署后端 ──
+# ── deploy/backend 分支：构建 Docker 镜像并部署 ──
 deploy/backend:
   push:
     - docker:
-        image: alpine:latest
+        image: docker:27
+        commands:
+          - docker build -t docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:latest .
+          - docker push docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:latest
       stages:
         - name: deploy
           jobs:
             - name: run
               image: alpine:latest
               script:
-                - apk add --no-cache openssh-client sshpass curl git
-                - ssh-keyscan -H ${AF_BACKEND_HOST} >> ~/.ssh/known_hosts 2>/dev/null || true
+                - apk add --no-cache openssh-client sshpass curl docker-cli
                 - |
                   [ -z "$AF_BACKEND_PASS" ] && { echo "No password"; exit 0; }
                   sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<'REMOTE_SCRIPT'
                     set -e
-                    cd /home/ubuntu/AlphaForge
-                    git fetch origin && git checkout main && git pull origin main
-                    if [ ! -d "venv-backend" ]; then python3 -m venv venv-backend; venv-backend/bin/pip install -e .; else venv-backend/bin/pip install -e . --quiet; fi
-                    bash scripts/restart_backend.sh
+                    docker pull docker.cnb.cool/alphaforge2026/alphaforge:latest
+                    docker stop alphaforge 2>/dev/null || true
+                    docker rm alphaforge 2>/dev/null || true
+                    docker run -d --name alphaforge \
+                      --restart=unless-stopped \
+                      -p 80:80 \
+                      -p 8200:8200 \
+                      -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime \
+                      -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge \
+                      docker.cnb.cool/alphaforge2026/alphaforge:latest
                   REMOTE_SCRIPT
                 - |
                   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
                     HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:80/health" 2>/dev/null || echo "")
                     if echo "$HEALTH" | grep -q '"ok"'; then
-                      BODY="{\"title\": \"🚀 Backend Deployed\", \"body\": \"### Backend Deploy - Success\"}"
-                      echo "$BODY" | curl -s -X POST "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" -H "Authorization: Bearer ${CNB_TOKEN}" -H "Content-Type: application/json" -d @- > /dev/null 2>&1
-                      echo "✅ Backend deployed"
+                      echo "✅ Docker deployed, backend healthy"
                       exit 0
                     fi
                     sleep 2
                   done
+                  echo "WARNING: Health check timed out"
                   exit 1
 
 # ── deploy/frontend 分支：部署前端 ──
