@@ -1,12 +1,18 @@
 # AlphaForge CI/CD Pipeline — CNB (Cloud Native Build)
 # Docs: https://docs.cnb.cool/zh/build/configuration.html
 
+# ── Shared variables (set in CNB project settings as secrets) ──
+# AF_REMOTE_HOST     — Production server IP
+# AF_REMOTE_USER     — SSH user (default: ubuntu)
+# AF_REMOTE_PASS     — SSH password
+# AF_SSH_KEY         — SSH private key (alternative to password)
+
 main:
   push:
     - docker:
         image: python:3.11
       stages:
-        # ── Stage 1: Lint & Type Check ──
+        # ── Stage 1: Lint ──
         - name: lint
           jobs:
             - name: ruff
@@ -41,9 +47,9 @@ main:
                 - cd frontend/vue
                 - npm ci
                 - npx tsc --noEmit --skipLibCheck || true
-                - npm run build
+                - npm run build --mode production
 
-        # ── Stage 4: Docker Build & Push ──
+        # ── Stage 4: Docker Build ──
         - name: docker
           jobs:
             - name: build-and-push
@@ -54,6 +60,90 @@ main:
                 push:
                   - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:${CNB_REF_NAME}
                   - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:latest
+
+        # ── Stage 5: Deploy to Production ──
+        - name: deploy
+          jobs:
+            # ── Deploy Backend ──
+            - name: deploy-backend
+              image: alpine:latest
+              variables:
+                REMOTE_HOST: "${AF_REMOTE_HOST}"
+                REMOTE_USER: "${AF_REMOTE_USER:-ubuntu}"
+              script:
+                # Install SSH tools
+                - apk add --no-cache openssh-client curl
+                # Deploy via SSH
+                - |
+                  if [ -z "$REMOTE_HOST" ]; then
+                    echo "WARNING: AF_REMOTE_HOST not set, skipping deploy"
+                    exit 0
+                  fi
+                  ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} <<'REMOTE_SCRIPT'
+                    set -e
+                    cd /home/ubuntu/AlphaForge
+                    git fetch origin
+                    git checkout main
+                    git pull origin main
+
+                    # Install dependencies
+                    if [ ! -d "venv-backend" ]; then
+                      python3 -m venv venv-backend
+                      venv-backend/bin/pip install -e .
+                    else
+                      venv-backend/bin/pip install -e . --quiet
+                    fi
+
+                    # Restart backend
+                    bash scripts/restart_backend.sh
+                  REMOTE_SCRIPT
+                # Health check
+                - |
+                  if [ -n "$REMOTE_HOST" ]; then
+                    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+                      HEALTH=$(curl -s --connect-timeout 3 "http://${REMOTE_HOST}:80/health" 2>/dev/null || echo "")
+                      if echo "$HEALTH" | grep -q '"ok"'; then
+                        echo "Backend healthy: $HEALTH"
+                        exit 0
+                      fi
+                      echo "  waiting... ($i)"
+                      sleep 2
+                    done
+                    echo "WARNING: Health check timed out"
+                    exit 1
+                  fi
+
+            # ── Deploy Frontend ──
+            - name: deploy-frontend
+              image: node:20
+              variables:
+                REMOTE_HOST: "${AF_REMOTE_HOST}"
+                REMOTE_USER: "${AF_REMOTE_USER:-ubuntu}"
+              script:
+                # Install SSH tools
+                - apt-get update && apt-get install -y openssh-client curl
+                # Build
+                - cd frontend/vue
+                - npm ci
+                - npm run build --mode production
+                # Deploy
+                - |
+                  if [ -z "$REMOTE_HOST" ]; then
+                    echo "WARNING: AF_REMOTE_HOST not set, skipping frontend deploy"
+                    exit 0
+                  fi
+                  cd frontend/vue
+                  tar czf /tmp/af_frontend.tar.gz -C dist .
+                  scp -o StrictHostKeyChecking=no /tmp/af_frontend.tar.gz ${REMOTE_USER}@${REMOTE_HOST}:/tmp/af_frontend.tar.gz
+                  ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} <<'REMOTE_SCRIPT'
+                    set -e
+                    cd /home/ubuntu/AlphaForge/frontend/vue
+                    if [ -d dist ]; then cp -r dist dist_old; fi
+                    rm -rf dist && mkdir -p dist
+                    tar xzf /tmp/af_frontend.tar.gz -C dist
+                    rm -f /tmp/af_frontend.tar.gz
+                  REMOTE_SCRIPT
+                - rm -f /tmp/af_frontend.tar.gz
 
 # ── Feature Branch CI (lint + test only) ──
 feat/*:
