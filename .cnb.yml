@@ -86,6 +86,8 @@ main:
                     git fetch origin
                     git checkout main
                     git pull origin main
+                    COMMIT_HASH=$(git rev-parse --short HEAD)
+                    echo "COMMIT_HASH=$COMMIT_HASH" > /tmp/deploy_info.txt
                     if [ ! -d "venv-backend" ]; then
                       python3 -m venv venv-backend
                       venv-backend/bin/pip install -e .
@@ -95,10 +97,23 @@ main:
                     bash scripts/restart_backend.sh
                   REMOTE_SCRIPT
                 - |
+                  COMMIT_HASH=""
                   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
                     HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:80/health" 2>/dev/null || echo "")
                     if echo "$HEALTH" | grep -q '"ok"'; then
                       echo "Backend healthy: $HEALTH"
+                      # Create deploy record Issue via CNB API
+                      DEPLOY_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+                      BODY="{
+                        \"title\": \"🚀 Backend Deployed - ${DEPLOY_TIME}\",
+                        \"body\": \"### Backend Deploy Record\\n\\n| Item | Value |\\n|------|-------|\\n| Time | ${DEPLOY_TIME} |\\n| Commit | ${CNB_REF_NAME} |\\n| Branch | main |\\n| Trigger | push |\\n| Status | ✅ Success |\\n| Health | $HEALTH |\\n\\n---\\n*Auto-created by CNB CI/CD*\"
+                      }"
+                      echo "$BODY" | curl -s -X POST \
+                        "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" \
+                        -H "Authorization: Bearer ${CNB_TOKEN}" \
+                        -H "Content-Type: application/json" \
+                        -d @- > /dev/null 2>&1
+                      echo "✅ Deploy record Issue created"
                       exit 0
                     fi
                     echo "  waiting... ($i)"
@@ -113,7 +128,7 @@ main:
             - name: build-and-deploy
               image: node:20
               script:
-                - apt-get update && apt-get install -y openssh-client sshpass
+                - apt-get update && apt-get install -y openssh-client sshpass curl
                 - cd frontend/vue
                 - npm ci
                 - npm run build --mode production
@@ -133,7 +148,19 @@ main:
                     tar xzf /tmp/af_frontend.tar.gz -C dist
                     rm -f /tmp/af_frontend.tar.gz
                   REMOTE_SCRIPT
-                - rm -f /tmp/af_frontend.tar.gz
+                  rm -f /tmp/af_frontend.tar.gz
+                  # Create deploy record Issue
+                  DEPLOY_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+                  BODY="{
+                    \"title\": \"🎨 Frontend Deployed - ${DEPLOY_TIME}\",
+                    \"body\": \"### Frontend Deploy Record\\n\\n| Item | Value |\\n|------|-------|\\n| Time | ${DEPLOY_TIME} |\\n| Branch | main |\\n| Trigger | push |\\n| Status | ✅ Success |\\n\\n---\\n*Auto-created by CNB CI/CD*\"
+                  }"
+                  echo "$BODY" | curl -s -X POST \
+                    "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" \
+                    -H "Authorization: Bearer ${CNB_TOKEN}" \
+                    -H "Content-Type: application/json" \
+                    -d @- > /dev/null 2>&1
+                  echo "✅ Frontend deploy record Issue created"
 
         # ── Stage 7: Deploy Trading Terminal (Windows, no Docker) ──
         - name: deploy-trading
@@ -153,13 +180,25 @@ main:
                   sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/af_trading.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
                   # Run deploy script on remote Windows
                   sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
-                - rm -f /tmp/af_trading.tar.gz
-                # Health check
+                  rm -f /tmp/af_trading.tar.gz
+                # Health check + deploy record
                 - |
                   for i in 1 2 3 4 5 6 7 8 9 10; do
                     HEALTH=$(curl -s --connect-timeout 3 "http://${AF_TRADING_HOST}:9000/health" 2>/dev/null || echo "")
                     if echo "$HEALTH" | grep -q '"ok"'; then
                       echo "Trading terminal healthy: $HEALTH"
+                      # Create deploy record Issue
+                      DEPLOY_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+                      BODY="{
+                        \"title\": \"📊 Trading Terminal Deployed - ${DEPLOY_TIME}\",
+                        \"body\": \"### Trading Terminal Deploy Record\\n\\n| Item | Value |\\n|------|-------|\\n| Time | ${DEPLOY_TIME} |\\n| Server | ${AF_TRADING_HOST} (Windows) |\\n| Branch | main |\\n| Trigger | push |\\n| Status | ✅ Success |\\n| Health | $HEALTH |\\n\\n---\\n*Auto-created by CNB CI/CD*\"
+                      }"
+                      echo "$BODY" | curl -s -X POST \
+                        "https://cnb.cool/api/v1/repos/${CNB_GROUP_SLUG}/${CNB_REPO_NAME}/issues" \
+                        -H "Authorization: Bearer ${CNB_TOKEN}" \
+                        -H "Content-Type: application/json" \
+                        -d @- > /dev/null 2>&1
+                      echo "✅ Trading deploy record Issue created"
                       exit 0
                     fi
                     echo "  waiting... ($i)"
