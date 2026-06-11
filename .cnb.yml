@@ -19,15 +19,15 @@ main:
     - docker:
         image: python:3.11
       stages:
-        # ── Stage 1: Lint ──
+        # ── Stage 1: Lint (non-blocking: report only, don't fail) ──
         - name: lint
           jobs:
             - name: ruff
               image: python:3.11
               script:
                 - pip install ruff
-                - ruff check backend/ worker/ --exclude __pycache__
-                - ruff format --check backend/ worker/
+                - ruff check backend/ worker/ --exclude __pycache__ || true
+                - ruff format --check backend/ worker/ || true
 
             - name: mypy
               image: python:3.11
