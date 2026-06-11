@@ -6,7 +6,7 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /app
 COPY frontend/vue/package.json frontend/vue/package-lock.json* ./
-RUN npm ci --ignore-scripts 2>/dev/null || npm ci || true
+RUN npm ci --ignore-scripts
 COPY frontend/vue/ .
 RUN npx vite build --mode production
 
