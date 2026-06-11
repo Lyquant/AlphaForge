@@ -5,7 +5,10 @@ env:
   AF_BACKEND_HOST: "162.14.115.79"
   AF_FRONTEND_HOST: "162.14.115.79"
   AF_REMOTE_USER: "ubuntu"
-  AF_REMOTE_PASS: "${AF_REMOTE_PASS}"
+
+# 密钥通过 imports 从密钥仓库注入
+imports:
+  - "AlphaForge2026/secrets/deploy.yml@main"
 
 main:
   push:
