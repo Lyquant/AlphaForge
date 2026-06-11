@@ -1,0 +1,8 @@
+# CNB 仓库设置
+# Docs: https://docs.cnb.cool/zh/repo/settings.html
+
+ui:
+  buttons:
+    issue: true    # 启用 Issue 功能
+    fork: false
+    dev: true
