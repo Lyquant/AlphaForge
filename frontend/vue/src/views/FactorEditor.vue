@@ -34,7 +34,26 @@ const pools = ref<any[]>([])
 // Factor list for symbol resolution
 const factorList = ref<any[]>([])
 
-// Quick templates
+// ── Syntax Highlighting ──
+const KEYWORDS = ['close', 'open', 'high', 'low', 'volume', 'amount', 'vwap',
+  'rolling_mean', 'rolling_std', 'rolling_sum', 'rolling_min', 'rolling_max',
+  'ewm_mean', 'rank', 'zscore', 'log', 'abs', 'sign', 'lag', 'diff',
+  'if_else', 'where', 'ts_max', 'ts_min', 'ts_argmax', 'ts_argmin']
+
+function highlightExpression(expr: string): string {
+  if (!expr) return ''
+  let html = expr
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  // Keywords
+  for (const kw of KEYWORDS) {
+    html = html.replace(new RegExp(`\\b(${kw})\\b`, 'g'), '<span class="kw">$1</span>')
+  }
+  // Numbers
+  html = html.replace(/\b(\d+\.?\d*)\b/g, '<span class="num">$1</span>')
+  // Strings
+  html = html.replace(/'([^']*)'/g, '<span class="str">\'$1\'</span>')
+  return html
+}
 const templates = [
   { label: 'MA Ratio (5/20)', expr: 'close / rolling_mean(close, 20) - 1', name: 'ma_ratio_5_20' },
   { label: 'MA Ratio (10/60)', expr: 'close / rolling_mean(close, 60) - 1', name: 'ma_ratio_10_60' },
@@ -210,6 +229,7 @@ onMounted(async () => {
           <textarea v-model="expression" class="expr-input"
                     placeholder="e.g. close / rolling_mean(close, 20) - 1"
                     rows="3" />
+          <div v-if="expression" class="expr-highlight" v-html="highlightExpression(expression)"></div>
           <div class="form-row">
             <div class="form-group">
               <label>Factor Name</label>
@@ -418,4 +438,15 @@ onMounted(async () => {
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--primary); color: white; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+/* Expression Syntax Highlighting */
+.expr-highlight {
+  margin-top: 4px; padding: 8px 10px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  color: var(--text); min-height: 20px;
+}
+.expr-highlight .kw { color: #c084fc; font-weight: 500; }
+.expr-highlight .num { color: #f59e0b; }
+.expr-highlight .str { color: #059669; }
 </style>

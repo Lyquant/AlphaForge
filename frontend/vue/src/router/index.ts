@@ -112,5 +112,34 @@ router.beforeEach(async (to) => {
   return true
 })
 
+// Record recent visits for RecentVisits component
+router.afterEach((to) => {
+  try {
+    const STORAGE_KEY = 'af-recent-visits'
+    const MAX_VISITS = 20
+    const raw = localStorage.getItem(STORAGE_KEY)
+    const list: Array<{ path: string; label: string; type: string; timestamp: number }> = raw ? JSON.parse(raw) : []
+    // Skip certain paths
+    if (to.path === '/login' || to.path === '/') return
+    // Remove duplicate
+    const idx = list.findIndex(v => v.path === to.fullPath)
+    if (idx >= 0) list.splice(idx, 1)
+    // Determine label and type
+    let label = to.name as string || to.path
+    let type = 'page'
+    if (to.path.startsWith('/factor/') && !to.path.includes('/backtest')) {
+      label = `Factor: ${to.params.factor || to.path}`
+      type = 'factor'
+    } else if (to.name) {
+      label = String(to.name)
+    }
+    // Add to front
+    list.unshift({ path: to.fullPath, label, type, timestamp: Date.now() })
+    // Trim
+    if (list.length > MAX_VISITS) list.length = MAX_VISITS
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
+  } catch { /* ignore */ }
+})
+
 export { getTopMenu }
 export default router

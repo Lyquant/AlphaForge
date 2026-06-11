@@ -1,13 +1,55 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { getTopMenu } from '../router'
+import NotificationBell from './NotificationBell.vue'
+import RecentVisits from './RecentVisits.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const collapsed = ref(false)
+const searchQuery = ref('')
+const searchFocused = ref(false)
+const showRecent = ref(true)
+
+// ── Global Search (Cmd+K) ──
+const showGlobalSearch = ref(false)
+const globalSearchQuery = ref('')
+const globalSearchResults = computed(() => {
+  const q = globalSearchQuery.value.toLowerCase().trim()
+  if (!q) return []
+  const results: Array<{ type: string; label: string; path: string; icon: string }> = []
+  // Search sidebar pages
+  for (const group of Object.values(sidebarGroups)) {
+    for (const section of group) {
+      for (const item of section.items) {
+        if (item.label.toLowerCase().includes(q)) {
+          results.push({ type: 'Page', ...item })
+        }
+      }
+    }
+  }
+  return results.slice(0, 15)
+})
+
+function openGlobalSearch() { showGlobalSearch.value = true; globalSearchQuery.value = '' }
+function closeGlobalSearch() { showGlobalSearch.value = false }
+function selectResult(path: string) { router.push(path); closeGlobalSearch() }
+
+function handleKeyDown(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+    e.preventDefault()
+    openGlobalSearch()
+  }
+  if (e.key === 'Escape' && showGlobalSearch.value) {
+    closeGlobalSearch()
+  }
+}
+
+onMounted(() => { window.addEventListener('keydown', handleKeyDown) })
+onUnmounted(() => { window.removeEventListener('keydown', handleKeyDown) })
 
 // Derive top menu from route meta, with path-prefix fallback
 const activeTopMenu = computed(() => {
@@ -42,35 +84,39 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     ] },
   ],
   '/factor': [
-    { title: 'Library', items: [
-      { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
+    { title: 'Research', items: [
       { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
+      { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
       { key: 'FactorMining', label: 'Factor Mining', path: '/factor-mining', icon: 'mining' },
       { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
     ] },
-    { title: 'Analysis', items: [
+    { title: 'Single Factor', items: [
+      { key: 'FactorAnalysis', label: 'Factor Analysis', path: '/factor-registry', icon: 'data' },
+      { key: 'FactorTesting', label: 'Factor Testing', path: '/factor-testing', icon: 'experiments' },
+      { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'history' },
+      { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'overview' },
+    ] },
+    { title: 'Multi Factor', items: [
       { key: 'FactorComparison', label: 'Factor Comparison', path: '/factor-comparison', icon: 'compare' },
       { key: 'FactorCorrelation', label: 'Correlation Matrix', path: '/factor-correlation', icon: 'data' },
       { key: 'FamaMacBethAnalysis', label: 'Fama-MacBeth', path: '/fama-macbeth', icon: 'config' },
       { key: 'FactorAttributionAnalysis', label: 'Factor Attribution', path: '/factor-attribution', icon: 'compare' },
-      { key: 'WeightOptimizationAnalysis', label: 'Weight Optimization', path: '/weight-optimization', icon: 'pipeline' },
-      { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
-      { key: 'FactorTesting', label: 'Factor Testing', path: '/factor-testing', icon: 'experiments' },
       { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
-      { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'history' },
-      { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'overview' },
     ] },
     { title: 'Portfolio', items: [
+      { key: 'WeightOptimizationAnalysis', label: 'Weight Optimization', path: '/weight-optimization', icon: 'pipeline' },
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
-      { key: 'FactorStrategies', label: 'Factor Strategies', path: '/factor-strategies', icon: 'strategies' },
       { key: 'FactorGroupBacktest', label: 'Group Backtest', path: '/factor-group-backtest', icon: 'backtest' },
+      { key: 'FactorStrategies', label: 'Factor Strategies', path: '/factor-strategies', icon: 'strategies' },
+    ] },
+    { title: 'Validation', items: [
+      { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
       { key: 'WalkForwardValidation', label: 'Walk-Forward', path: '/factor-walk-forward', icon: 'backtest' },
       { key: 'StressTesting', label: 'Stress Testing', path: '/factor-stress-test', icon: 'shield' },
     ] },
     { title: 'Production', items: [
       { key: 'FactorMonitoring', label: 'Monitoring', path: '/factor-monitoring', icon: 'health' },
       { key: 'FactorNotes', label: 'Research Notes', path: '/factor-notes', icon: 'workspace' },
-      { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'catalog' },
       { key: 'FactorComputeJobs', label: 'Compute Jobs', path: '/factor-compute-jobs', icon: 'kanban' },
     ] },
   ],
@@ -122,6 +168,14 @@ const sidebarSections = computed(() => {
 
 const sidebarItems = computed(() => {
   return sidebarSections.value.flatMap(s => s.items)
+})
+
+const filteredSidebarItems = computed(() => {
+  if (!searchQuery.value.trim()) return sidebarItems.value
+  const q = searchQuery.value.toLowerCase()
+  return sidebarItems.value.filter(i =>
+    i.label.toLowerCase().includes(q) || i.path.toLowerCase().includes(q)
+  )
 })
 
 const activeKey = computed(() => {
@@ -211,12 +265,15 @@ function navigate(path: string) {
 
       <nav class="sidebar-nav">
         <template v-for="(section, si) in sidebarSections" :key="'section-' + si">
-          <div v-if="section.title" class="nav-section-title">{{ section.title }}</div>
+          <div v-if="section.title" class="nav-section-title" :class="{ hidden: filteredSidebarItems.length === 0 && searchQuery.trim() && !section.items.some(item => filteredSidebarItems.includes(item)) }">{{ section.title }}</div>
           <div
             v-for="item in section.items"
             :key="item.key"
             class="nav-item"
-            :class="{ active: item.key === activeKey }"
+            :class="{
+              active: item.key === activeKey,
+              hidden: searchQuery.trim() && !filteredSidebarItems.includes(item),
+            }"
             @click="navigate(item.path)"
           >
             <span class="nav-icon">
@@ -328,6 +385,8 @@ function navigate(path: string) {
         </template>
       </nav>
 
+      <RecentVisits v-if="!collapsed" />
+
       <div class="sidebar-footer">AlphaForge</div>
     </aside>
 
@@ -345,11 +404,22 @@ function navigate(path: string) {
           </span>
         </nav>
 
-        <div class="topbar-search">
-          <input type="text" placeholder="Search" />
+        <div class="topbar-search" :class="{ focused: searchFocused }" @click="openGlobalSearch">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" class="search-icon">
+            <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+          <input
+            type="text"
+            placeholder="Search… ⌘K"
+            class="topbar-search-input"
+            readonly
+            tabindex="-1"
+          />
         </div>
 
         <div class="topbar-user">
+          <NotificationBell />
           <span class="user-name">{{ authStore.user?.username }}</span>
           <button class="logout-btn" @click="handleLogout" title="Sign out">Sign out</button>
         </div>
@@ -360,5 +430,111 @@ function navigate(path: string) {
         <slot />
       </main>
     </div>
+
+    <!-- Global Search Modal (Cmd+K) -->
+    <div v-if="showGlobalSearch" class="global-search-overlay" @click.self="closeGlobalSearch">
+      <div class="global-search">
+        <div class="search-input-wrap">
+          <svg width="16" height="16" viewBox="0 0 14 14" fill="none" class="gs-search-icon">
+            <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+          <input v-model="globalSearchQuery" class="gs-input" placeholder="Search pages, factors, notes…" autofocus />
+          <span class="gs-hint">ESC to close</span>
+        </div>
+        <div v-if="globalSearchResults.length > 0" class="gs-results">
+          <div v-for="r in globalSearchResults" :key="r.path"
+               class="gs-result" @click="selectResult(r.path)">
+            <span class="gs-type">{{ r.type }}</span>
+            <span class="gs-label">{{ r.icon }} {{ r.label }}</span>
+            <span class="gs-path">{{ r.path }}</span>
+          </div>
+        </div>
+        <div v-else-if="globalSearchQuery.trim()" class="gs-empty">No results found.</div>
+        <div v-else class="gs-empty">Type to search across all pages…</div>
+      </div>
+    </div>
   </div>
 </template>
+
+<style scoped>
+/* Search input enhancements */
+.topbar-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  transition: border-color 0.15s;
+}
+.topbar-search.focused {
+  border-color: var(--primary);
+}
+.topbar-search .search-icon {
+  color: var(--text2);
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+.topbar-search.focused .search-icon {
+  opacity: 1;
+}
+.topbar-search-input {
+  width: 100%;
+  padding: 5px 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.topbar-search-input::placeholder {
+  color: var(--text2);
+  opacity: 0.6;
+}
+
+/* Nav item filtering */
+.nav-item.hidden {
+  display: none;
+}
+.nav-section-title.hidden {
+  display: none;
+}
+
+/* Global Search (Cmd+K) */
+.global-search-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding-top: 15vh; z-index: 500;
+}
+.global-search {
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  width: 560px; max-width: 90vw; max-height: 60vh; overflow-y: auto;
+  box-shadow: 0 16px 64px rgba(0,0,0,0.5);
+}
+.search-input-wrap {
+  display: flex; align-items: center; gap: 8px; padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.gs-search-icon { color: var(--text2); opacity: 0.5; flex-shrink: 0; }
+.gs-input {
+  flex: 1; border: none; background: transparent; color: var(--text);
+  font-size: 14px; outline: none;
+}
+.gs-input::placeholder { color: var(--text2); opacity: 0.6; }
+.gs-hint { font-size: 10px; color: var(--text2); opacity: 0.5; }
+
+.gs-results { padding: 6px 0; }
+.gs-result {
+  display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+  cursor: pointer; font-size: 12px;
+}
+.gs-result:hover { background: var(--hover); }
+.gs-type {
+  font-size: 9px; padding: 1px 6px; background: rgba(64,158,255,0.15);
+  color: var(--primary); border-radius: 3px; text-transform: uppercase;
+}
+.gs-label { flex: 1; }
+.gs-path { font-size: 10px; color: var(--text2); font-family: var(--mono); }
+.gs-empty { padding: 24px 16px; text-align: center; color: var(--text2); font-size: 13px; }
+</style>

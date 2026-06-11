@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
@@ -11,8 +12,15 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 
+from backend.factors.config import (
+    DEFAULT_LOOKBACK_YEARS, MAX_ANALYSIS_SYMBOLS, DEFAULT_N_GROUPS,
+)
 from backend.factors.models import BatchAnalysisRequest
 from backend.factors.group_returns import compute_group_returns
+from backend.factors.data_loader import (
+    _build_forward_returns, _get_factor_instruments,
+    _load_factors_pivot, _resolve_stock_pool_symbols,
+)
 from backend.factors.services import (
     _resolve_factor_formula, _infer_category, _describe_factor,
     _safe_float, _sanitize, _compute_factor_quality_score,
@@ -23,6 +31,12 @@ router = APIRouter()
 
 # Shared compute state — imported from routes_compute
 _jobs: dict[str, dict] = {}
+
+# Thread pool for background analysis jobs (max 3 concurrent)
+_analysis_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='factor-analysis')
+
+# Lock for batch analysis state (prevents concurrent batch runs)
+_batch_lock = threading.Lock()
 
 # ── Analysis cache helpers ──
 
@@ -293,7 +307,7 @@ def _compute_peer_correlation(factor_name: str, stock_pool: str, symbols: list[s
         target_rows = query(
             "SELECT fv.instrument, fv.date, fv.factor_value FROM factor_values fv "
             "WHERE fv.factor_name = %s AND fv.date >= %s AND fv.instrument IN ("
-            "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT 100"
+            "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT MAX_ANALYSIS_SYMBOLS"
             ")",
             (factor_name, date_cutoff, factor_name),
         )
@@ -315,7 +329,7 @@ def _compute_peer_correlation(factor_name: str, stock_pool: str, symbols: list[s
                 other_rows = query(
                     "SELECT fv.instrument, fv.date, fv.factor_value FROM factor_values fv "
                     "WHERE fv.factor_name = %s AND fv.date >= %s AND fv.instrument IN ("
-                    "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT 100"
+                    "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT MAX_ANALYSIS_SYMBOLS"
                     ")",
                     (other, date_cutoff, other),
                 )
@@ -397,11 +411,11 @@ def analyze_factor(factor_name: str, stock_pool: str = "", library_id: str = "",
         factor_sql += " AND instrument = ANY(%s)"
         factor_params.append(pool_symbols)
     if limit_instruments:
-        # Use a subquery to get first 100 instruments with data
+        # Use a subquery to get first MAX_ANALYSIS_SYMBOLS instruments with data
         factor_sql = (
             "SELECT fv.instrument, fv.date, fv.factor_value FROM factor_values fv "
             "WHERE fv.factor_name = %s AND fv.instrument IN ("
-            "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT 100"
+            "  SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT MAX_ANALYSIS_SYMBOLS"
             ")"
         )
         factor_params = [factor_name, factor_name]
@@ -863,7 +877,7 @@ def compute_factor_analysis(factor_name: str, stock_pool: str = ""):
             _jobs[state_key] = {"status": "failed", "error": str(e)}
             logger.exception(f"Compute analysis failed for {factor_name}/{stock_pool}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    _analysis_pool.submit(_run)
     return {"status": "started", "factor": factor_name, "stock_pool": stock_pool}
 
 
@@ -885,34 +899,36 @@ def batch_analyze_factors(req: BatchAnalysisRequest):
     Triggers background computation of IC + Economic + Robustness
     analysis for each factor, caching results for fast interactive reads.
     """
-    if _batch_analysis_state["status"] == "running":
-        return {"status": "already_running", "total": _batch_analysis_state["total"],
-                "completed": _batch_analysis_state["completed"], "current": _batch_analysis_state["current"]}
+    with _batch_lock:
+        if _batch_analysis_state["status"] == "running":
+            return {"status": "already_running", "total": _batch_analysis_state["total"],
+                    "completed": _batch_analysis_state["completed"], "current": _batch_analysis_state["current"]}
 
-    import threading
-
-    _batch_analysis_state.update(
-        status="running",
-        total=len(req.factors),
-        completed=0,
-        current="",
-        errors=[],
-    )
+        _batch_analysis_state.update(
+            status="running",
+            total=len(req.factors),
+            completed=0,
+            current="",
+            errors=[],
+        )
 
     def _run_batch():
         for fname in req.factors:
             try:
-                _batch_analysis_state["current"] = fname
+                with _batch_lock:
+                    _batch_analysis_state["current"] = fname
                 # Trigger analysis which writes to cache
                 analyze_factor(fname, req.stock_pool)
-                _batch_analysis_state["completed"] += 1
+                with _batch_lock:
+                    _batch_analysis_state["completed"] += 1
             except Exception as e:
-                _batch_analysis_state["errors"].append({"factor": fname, "error": str(e)})
-                _batch_analysis_state["completed"] += 1
+                with _batch_lock:
+                    _batch_analysis_state["errors"].append({"factor": fname, "error": str(e)})
+                    _batch_analysis_state["completed"] += 1
 
         _batch_analysis_state.update(status="completed")
 
-    threading.Thread(target=_run_batch, daemon=True).start()
+    _analysis_pool.submit(_run_batch)
     return {"status": "started", "total": len(req.factors)}
 
 
@@ -1167,7 +1183,7 @@ def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = "
             stats = bt["stats"]
             hit_rate = sum(1 for r in bt.get("ls_cumulative", []) if r.get("ls_return", 0) > 0) / max(stats["total_dates"], 1)
             sharpe = stats["ls_sharpe"]
-            score = min(100, max(0, round(
+            score = min(MAX_ANALYSIS_SYMBOLS, max(0, round(
                 30 * min(abs(sharpe) / 2, 1) +
                 30 * min(stats["ls_annualized"] / 0.2, 1) +
                 20 * hit_rate +

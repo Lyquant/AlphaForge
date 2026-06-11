@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
@@ -12,6 +13,9 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 
 from backend.factors.models import MiningJobCreate, TestJobCreate
+
+# Thread pool for background mining/test jobs (max 2 concurrent)
+_mining_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='factor-mining')
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -207,6 +211,14 @@ def create_mining_job(req: MiningJobCreate):
                 update_task_row(job_id, status="completed", progress=100, metrics_json=job_state["metrics"])
             except Exception:
                 pass
+
+            # Send notification
+            try:
+                from backend.factors.routes_notifications import notify_mining_complete
+                notify_mining_complete(job_id, len(passed))
+            except Exception:
+                pass
+
         except Exception as e:
             logger.exception(f"Mining job {job_id} failed")
             job_state.update(status="failed", error=str(e), completed_at=datetime.now().isoformat())
@@ -215,7 +227,16 @@ def create_mining_job(req: MiningJobCreate):
             except Exception:
                 pass
 
-    threading.Thread(target=_run_mining, daemon=True).start()
+            # Send notification
+            try:
+                from backend.factors.routes_notifications import notify_compute_failed
+                notify_compute_failed(job_id, f"Mining: {str(e)}")
+            except Exception:
+                pass
+            except Exception:
+                pass
+
+    _mining_pool.submit(_run_mining)
     return {"status": "started", "job_id": job_id, "mode": "direct"}
 
 
@@ -426,7 +447,7 @@ def run_factor_test(req: TestJobCreate):
                (str(e), job_id))
             logger.exception(f"Factor test job {job_id} failed")
 
-    threading.Thread(target=_run_test, daemon=True).start()
+    _mining_pool.submit(_run_test)
     return {"status": "started", "job_id": job_id}
 
 

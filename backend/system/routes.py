@@ -5,10 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import platform
-import sys
 import shutil
-from datetime import datetime, timezone
-from typing import Optional
+import sys
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -52,7 +51,7 @@ class GPUInfo(BaseModel):
     memory_used_gb: float
     memory_percent: float
     utilization: int
-    task_id: Optional[str]
+    task_id: str | None
     temperature_c: int
 
 
@@ -61,15 +60,15 @@ class RunningTask(BaseModel):
     worker_id: str
     progress: float
     status: str
-    assigned_at: Optional[str] = None
-    interim_metrics: Optional[dict] = None
+    assigned_at: str | None = None
+    interim_metrics: dict | None = None
 
 
 class QueuedTask(BaseModel):
     task_id: str
     status: str
     priority: int = 0
-    params: Optional[dict] = None
+    params: dict | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +94,7 @@ def _get_uptime_seconds() -> float | None:
                 for p in parts:
                     if p.startswith("sec"):
                         boot = int(parts[parts.index(p) + 1].rstrip(","))
-                        return (datetime.now(timezone.utc).timestamp() - boot)
+                        return (datetime.now(UTC).timestamp() - boot)
         except Exception:
             pass
     return None
@@ -161,7 +160,7 @@ async def system_info():
         cpu_freq_mhz=freq_mhz,
         total_memory_gb=total_mem_gb,
         uptime_seconds=_get_uptime_seconds(),
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(UTC).isoformat(),
     )
 
 
@@ -198,7 +197,7 @@ async def system_resources():
         disk_used_gb=disk_used_gb,
         disk_total_gb=disk_total_gb,
         disk_percent=disk_pct,
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(UTC).isoformat(),
     )
 
 
@@ -231,7 +230,6 @@ async def system_gpus():
 async def running_tasks():
     """Return currently running tasks."""
     try:
-        from backend.core.db import query
         from backend.tasks.routes import list_tasks
         running = [t for t in list_tasks(None, "running")]
         return {"tasks": running, "total": len(running)}
@@ -243,9 +241,31 @@ async def running_tasks():
 async def queued_tasks():
     """Return queued tasks."""
     try:
-        from backend.core.db import query
         from backend.tasks.routes import list_tasks
         queued = [t for t in list_tasks(None, "queued")]
         return {"tasks": queued, "total": len(queued)}
     except (ImportError, ModuleNotFoundError):
         return {"tasks": [], "total": 0}
+
+
+@router.post("/migrate")
+async def run_migrations():
+    """Run pending database migrations explicitly.
+
+    Instead of relying on import-time migrations, call this endpoint
+    to apply pending schema changes. Returns created/skipped/failed counts.
+    """
+    try:
+        from backend.factors.routes import run_migrations
+        results = run_migrations()
+        return {
+            "status": "ok",
+            "created": len(results["created"]),
+            "skipped": len(results["skipped"]),
+            "failed": len(results["failed"]),
+            "details": results,
+        }
+    except ImportError as e:
+        raise HTTPException(status_code=500, detail=f"Migration module unavailable: {e}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Migration failed: {e}")

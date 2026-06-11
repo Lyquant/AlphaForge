@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
@@ -15,6 +16,9 @@ from backend.factors.models import (
     PortfolioWalkForwardRequest, BatchWalkForwardRequest,
     PortfolioRiskRequest,
 )
+
+# Thread pool for background risk jobs (max 2 concurrent)
+_risk_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='factor-risk')
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -457,7 +461,7 @@ def batch_walk_forward(req: BatchWalkForwardRequest):
 
         _batch_wf_state.update(status="completed")
 
-    threading.Thread(target=_run_batch, daemon=True).start()
+    _risk_pool.submit(_run_batch)
     return {"status": "started", "total": len(req.factors)}
 
 

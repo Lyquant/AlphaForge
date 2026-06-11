@@ -128,13 +128,26 @@ def add_env(config: EnvConfig) -> EnvConfig:
     return config
 
 
+# Columns that can be dynamically updated via the API.
+# Kept in sync with the environments table schema.
+_ALLOWED_UPDATE_COLUMNS = frozenset({
+    "description", "params_schema", "requires_gpu", "tags",
+})
+
+
 def update_env(name: str, updates: dict) -> EnvConfig | None:
     if not updates:
         return get_env(name)
+    # Whitelist column names to prevent SQL injection via f-string
     sets, vals = [], []
     for key, val in updates.items():
+        if key not in _ALLOWED_UPDATE_COLUMNS:
+            logger.warning(f"update_env: rejecting unknown column '{key}'")
+            continue
         sets.append(f"{key} = %s")
         vals.append(json.dumps(val) if key in ("params_schema", "tags") else val)
+    if not sets:
+        return get_env(name)
     vals.append(name)
     execute(f"UPDATE environments SET {', '.join(sets)} WHERE name = %s", tuple(vals))
     return get_env(name)

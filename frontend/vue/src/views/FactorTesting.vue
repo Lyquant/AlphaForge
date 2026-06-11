@@ -7,6 +7,9 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { factorsApi, factorTestingApi } from '@/services/factors'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -188,6 +191,7 @@ onMounted(async () => {
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Factor Testing</h2>
@@ -269,6 +273,8 @@ onMounted(async () => {
             </tbody>
           </table>
         </div>
+
+        <AnalysisQuickJump :factors="result.map((m: any) => m.factor)" />
       </template>
 
       <!-- Create mode: factor selector -->

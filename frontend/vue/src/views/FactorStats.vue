@@ -7,6 +7,9 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { riskApi, factorsApi, analysisJobsApi } from '@/services/factors'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 
@@ -240,6 +243,7 @@ onMounted(async () => {
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Statistical Testing</h2>
@@ -379,6 +383,8 @@ onMounted(async () => {
                     </tr></tbody>
                   </table>
                 </div>
+
+                <AnalysisQuickJump :factors="sigResult.all_factor_p_values ? Object.keys(sigResult.all_factor_p_values).slice(0, 30) : []" />
               </div>
             </template>
             <template v-if="!sigLoading && !sigResult">
@@ -426,6 +432,8 @@ onMounted(async () => {
                   <div v-if="mtResult.fdr_bh" class="correction-box"><h4>FDR (BH)</h4><p>Sig: <strong>{{ mtResult.fdr_bh.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
                   <div v-if="mtResult.fdr_by" class="correction-box"><h4>FDR (BY)</h4><p>Sig: <strong>{{ mtResult.fdr_by.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
                 </div>
+
+                <AnalysisQuickJump :factors="mtSelected" />
               </div>
             </template>
             <template v-if="!mtLoading && !mtResult">

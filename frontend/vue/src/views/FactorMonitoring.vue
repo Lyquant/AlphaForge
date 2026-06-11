@@ -109,6 +109,55 @@ const checkAllLoading = ref(false)
 const stockPool = ref('')
 const pools = ref<any[]>([])
 
+// ── Schedule ──
+const schedules = ref<any[]>([])
+const showScheduleForm = ref(false)
+const scheduleForm = ref({ frequency: 'daily', time_utc: '02:00', alert_threshold: 'warning' })
+const scheduleLoading = ref(false)
+
+async function loadSchedules() {
+  try {
+    const resp = await advancedAnalysisApi.listSchedules() as any
+    schedules.value = (resp.schedules || []).filter((s: any) => s.active)
+  } catch { /* ignored */ }
+}
+
+async function saveSchedule() {
+  scheduleLoading.value = true
+  try {
+    await advancedAnalysisApi.scheduleMonitoring(scheduleForm.value)
+    await loadSchedules()
+    showScheduleForm.value = false
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || 'Failed to schedule')
+  } finally { scheduleLoading.value = false }
+}
+
+async function deleteSchedule(id: string) {
+  try {
+    await advancedAnalysisApi.deleteSchedule(id)
+    await loadSchedules()
+  } catch { /* ignored */ }
+}
+
+// ── Alerts ──
+const alerts = ref<any[]>([])
+const alertsExpanded = ref(false)
+
+async function loadAlerts() {
+  try {
+    const resp = await advancedAnalysisApi.listAlerts({ status: 'active', limit: 20 }) as any
+    alerts.value = resp.alerts || []
+  } catch { /* ignored */ }
+}
+
+async function acknowledgeAlert(factorName: string) {
+  try {
+    await advancedAnalysisApi.acknowledgeAlert(factorName)
+    await loadAlerts()
+  } catch { /* ignored */ }
+}
+
 async function loadPools() {
   try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { /* ignored */ }
 }
@@ -191,6 +240,8 @@ onMounted(async () => {
   await loadPools()
   await loadJobs()
   await loadMonitoring()
+  await loadSchedules()
+  await loadAlerts()
   window.addEventListener('resize', handleResize)
 })
 
@@ -209,8 +260,63 @@ onMounted(() => {
 
 import * as echarts from 'echarts'
 let driftChart: echarts.ECharts | null = null
+let timelineChart: echarts.ECharts | null = null
 
-function handleResize() { driftChart?.resize() }
+// ── IC Drift Timeline ──
+const icTimeline = ref<any[]>([])
+const icTimelineLoading = ref(false)
+
+async function loadICTimeline() {
+  if (icTimelineLoading.value || icTimeline.value.length > 0) return
+  icTimelineLoading.value = true
+  try {
+    // Build timeline from monitoring log
+    const resp = await advancedAnalysisApi.listMonitoring(stockPool.value || '', 500) as any
+    const factors = (resp.factors || []).filter((f: any) => f.check_date && f.recent_ic_mean != null)
+    // Group by date, get avg IC for unhealthy factors
+    const byDate: Record<string, { date: string; healthy: number; warning: number; critical: number; avg_ic: number }> = {}
+    for (const f of factors) {
+      const date = f.check_date?.slice(0, 10)
+      if (!date) continue
+      if (!byDate[date]) byDate[date] = { date, healthy: 0, warning: 0, critical: 0, avg_ic: 0 }
+      if (f.status === 'healthy') byDate[date].healthy++
+      else if (f.status === 'warning') byDate[date].warning++
+      else if (f.status === 'critical') byDate[date].critical++
+    }
+    icTimeline.value = Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)).slice(-30)
+    await nextTick()
+    renderICTimeline()
+  } catch { /* ignored */ }
+  finally { icTimelineLoading.value = false }
+}
+
+function renderICTimeline() {
+  const el = document.getElementById('ic-timeline-chart')
+  if (!el || icTimeline.value.length === 0) return
+  timelineChart?.dispose()
+  timelineChart = echarts.init(el)
+
+  const dates = icTimeline.value.map(d => d.date.slice(5))
+  const healthy = icTimeline.value.map(d => d.healthy)
+  const warning = icTimeline.value.map(d => d.warning)
+  const critical = icTimeline.value.map(d => d.critical)
+
+  timelineChart.setOption({
+    title: { text: 'Health Check Trend (last 30 checks)', textStyle: { fontSize: 11, color: '#6b7280' } },
+    tooltip: { trigger: 'axis' },
+    legend: { top: 0, textStyle: { fontSize: 10 } },
+    grid: { top: 28, right: 12, bottom: 24, left: 36 },
+    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 8, rotate: 30 } },
+    yAxis: { type: 'value', axisLabel: { fontSize: 9 } },
+    series: [
+      { name: 'Healthy', type: 'bar', stack: 'total', data: healthy, itemStyle: { color: '#059669' } },
+      { name: 'Warning', type: 'bar', stack: 'total', data: warning, itemStyle: { color: '#f59e0b' } },
+      { name: 'Critical', type: 'bar', stack: 'total', data: critical, itemStyle: { color: '#dc2626' } },
+    ],
+  })
+}
+
+function handleResize() { driftChart?.resize(); timelineChart?.resize() }
 
 function renderDriftChart() {
   const el = document.getElementById('drift-chart')
@@ -270,6 +376,69 @@ function renderDriftChart() {
         <span style="color: var(--amber)">🟡 {{ liveStats.warning }}</span>
         <span style="color: var(--red)">🔴 {{ liveStats.critical }}</span>
         <span style="color: var(--text2)">⬜ {{ liveStats.notChecked }}</span>
+        <button class="btn btn-xs btn-outline" @click="showScheduleForm = !showScheduleForm" style="margin-left: 12px;">⏰ Schedule</button>
+      </div>
+
+      <!-- IC Drift Timeline -->
+      <div class="card" style="margin: 12px 0;">
+        <div class="card-header">
+          <span class="card-title">Health Check Trend</span>
+          <button class="btn btn-xs" :disabled="icTimelineLoading" @click="loadICTimeline()">
+            {{ icTimeline.value.length > 0 ? '↻ Refresh' : 'Load Trend' }}
+          </button>
+        </div>
+        <div v-if="icTimeline.value.length === 0 && !icTimelineLoading" class="empty">Click "Load Trend" to see health check history.</div>
+        <div id="ic-timeline-chart" style="height: 200px;"></div>
+      </div>
+
+      <!-- Alerts -->
+      <div v-if="alerts.length > 0" class="alerts-bar" @click="alertsExpanded = !alertsExpanded">
+        <span class="alerts-icon">⚠️</span>
+        <span class="alerts-text">{{ alerts.length }} active alert{{ alerts.length > 1 ? 's' : '' }} — click to view</span>
+      </div>
+      <div v-if="alertsExpanded && alerts.length > 0" class="alerts-list">
+        <div v-for="a in alerts" :key="a.factor_name" class="alert-item">
+          <span class="alert-factor">{{ a.factor_name }}</span>
+          <span class="alert-msg">{{ a.message }}</span>
+          <button class="btn btn-xs" @click.stop="acknowledgeAlert(a.factor_name)">✓</button>
+        </div>
+      </div>
+
+      <!-- Schedule Form -->
+      <div v-if="showScheduleForm" class="schedule-card">
+        <div class="card-header"><span class="card-title">Schedule Auto Monitoring</span></div>
+        <div class="schedule-form">
+          <div class="form-row">
+            <label>Frequency</label>
+            <select v-model="scheduleForm.frequency">
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>Time (UTC)</label>
+            <input v-model="scheduleForm.time_utc" type="time" />
+          </div>
+          <div class="form-row">
+            <label>Alert Threshold</label>
+            <select v-model="scheduleForm.alert_threshold">
+              <option value="warning">Warning+</option>
+              <option value="critical">Critical only</option>
+            </select>
+          </div>
+        </div>
+        <div class="schedule-actions">
+          <button class="btn btn-sm btn-primary" :disabled="scheduleLoading" @click="saveSchedule">{{ scheduleLoading ? 'Saving...' : 'Save' }}</button>
+          <button class="btn btn-sm" @click="showScheduleForm = false">Cancel</button>
+        </div>
+        <!-- Active schedules -->
+        <div v-if="schedules.length > 0" class="active-schedules">
+          <span class="label">Active:</span>
+          <span v-for="s in schedules" :key="s.id" class="schedule-tag">
+            {{ s.frequency }} {{ s.time_utc }} · {{ s.alert_threshold }}
+            <button class="tag-close" @click="deleteSchedule(s.id)">×</button>
+          </span>
+        </div>
       </div>
 
       <div class="toolbar">
@@ -560,4 +729,44 @@ function renderDriftChart() {
 .btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
 .btn-xs.btn-danger { background: var(--red); color: white; }
 .btn-xs:hover { opacity: 0.85; }
+
+/* Schedule & Alerts */
+.alerts-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px;
+  cursor: pointer; font-size: 12px; color: #991b1b; margin-bottom: 8px;
+}
+.alerts-bar:hover { background: #fee2e2; }
+.alerts-list {
+  display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;
+}
+.alert-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 4px;
+  font-size: 11px;
+}
+.alert-factor { font-family: var(--mono); font-weight: 600; }
+.alert-msg { flex: 1; color: var(--text2); }
+
+.schedule-card {
+  padding: 12px; background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius); margin-bottom: 12px;
+}
+.schedule-form { display: flex; gap: 16px; margin: 8px 0; flex-wrap: wrap; }
+.form-row { display: flex; align-items: center; gap: 6px; }
+.form-row label { font-size: 11px; color: var(--text2); }
+.form-row select, .form-row input {
+  padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg); color: var(--text); font-size: 11px;
+}
+.schedule-actions { display: flex; gap: 8px; margin-top: 8px; }
+.active-schedules { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px; }
+.active-schedules .label { color: var(--text2); }
+.schedule-tag {
+  padding: 2px 6px; background: rgba(64,158,255,0.1); border-radius: 4px;
+  font-family: var(--mono); font-size: 10px; color: var(--primary);
+  display: flex; align-items: center; gap: 4px;
+}
+.tag-close { background: none; border: none; color: var(--text2); cursor: pointer; font-size: 12px; padding: 0 2px; }
+.tag-close:hover { color: #dc2626; }
 </style>

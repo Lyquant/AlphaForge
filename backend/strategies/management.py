@@ -91,8 +91,19 @@ _BLOCKED_FUNCTIONS = frozenset({
 })
 
 
+_BLOCKED_ATTRIBUTES = frozenset({
+    "__class__", "__bases__", "__subclasses__", "__globals__",
+    "__builtins__", "__import__", "__dict__", "__code__",
+    "__func__", "__self__", "__module__", "__wrapped__",
+})
+
+
 def _check_source_safety(source: str):
-    """Reject source that imports blocked modules or calls dangerous functions."""
+    """Reject source that imports blocked modules or calls dangerous functions.
+
+    Also blocks attribute access to dunder names to prevent sandbox escape
+    via introspection chains like [().__class__.__bases__[0].__subclasses__()].
+    """
     import ast
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -114,6 +125,12 @@ def _check_source_safety(source: str):
                 raise HTTPException(
                     status_code=400,
                     detail=f"Call to '{node.func.id}' is not allowed in strategies",
+                )
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _BLOCKED_ATTRIBUTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Access to attribute '{node.attr}' is not allowed in strategies",
                 )
 
 

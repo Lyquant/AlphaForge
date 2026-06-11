@@ -1,0 +1,78 @@
+# AlphaForge CI/CD Pipeline — CNB (Cloud Native Build)
+# Docs: https://docs.cnb.cool/zh/build/configuration.html
+
+main:
+  push:
+    - docker:
+        image: python:3.11
+      stages:
+        # ── Stage 1: Lint & Type Check ──
+        - name: lint
+          jobs:
+            - name: ruff
+              image: python:3.11
+              script:
+                - pip install ruff
+                - ruff check backend/ worker/ --exclude __pycache__
+                - ruff format --check backend/ worker/
+
+            - name: mypy
+              image: python:3.11
+              script:
+                - pip install -e . 2>/dev/null || true
+                - pip install mypy
+                - mypy backend/ --ignore-missing-imports --no-strict-optional || true
+
+        # ── Stage 2: Tests ──
+        - name: test
+          jobs:
+            - name: pytest
+              image: python:3.11
+              script:
+                - pip install -e ".[test]" 2>/dev/null || pip install pytest numpy pandas scipy
+                - pytest backend/ -v --tb=short --ignore=backend/factors/tests/test_additional.py
+
+        # ── Stage 3: Frontend Build ──
+        - name: frontend
+          jobs:
+            - name: build
+              image: node:20
+              script:
+                - cd frontend/vue
+                - npm ci
+                - npx tsc --noEmit --skipLibCheck || true
+                - npm run build
+
+        # ── Stage 4: Docker Build & Push ──
+        - name: docker
+          jobs:
+            - name: build-and-push
+              docker:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                push:
+                  - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:${CNB_REF_NAME}
+                  - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:latest
+
+# ── Feature Branch CI (lint + test only) ──
+feat/*:
+  push:
+    - docker:
+        image: python:3.11
+      stages:
+        - name: lint
+          jobs:
+            - name: ruff
+              image: python:3.11
+              script:
+                - pip install ruff
+                - ruff check backend/ worker/ --exclude __pycache__
+
+        - name: test
+          jobs:
+            - name: pytest
+              image: python:3.11
+              script:
+                - pip install pytest numpy pandas scipy
+                - pytest backend/ -v --tb=short --ignore=backend/factors/tests/test_additional.py

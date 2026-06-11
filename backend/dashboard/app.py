@@ -19,14 +19,17 @@ from starlette.middleware.base import BaseHTTPMiddleware
 env_path = Path(__file__).resolve().parent.parent.parent
 load_dotenv(env_path / ".env")
 
-logging.basicConfig(level=logging.INFO)
+# Structured logging (JSON in production, readable in dev)
+from backend.core.logging import setup_structured_logging
+
+use_json = os.getenv("LOG_FORMAT", "text").lower() == "json"
+setup_structured_logging(level="INFO", json_format=use_json)
 logger = logging.getLogger(__name__)
 
 # Project root = AlphaForge/
 PROJECT_ROOT = env_path
 
 # ── Configuration ──
-from backend.core.config import DATA_ROOT
 
 HOST = os.getenv("DASHBOARD_HOST", "0.0.0.0")
 PORT = int(os.getenv("DASHBOARD_PORT", "8200"))
@@ -51,10 +54,11 @@ async def lifespan(app: FastAPI):
         logger.warning(f"QMT fetcher not available: {e}")
     # Start auto-sync background loop
     try:
-        from backend.data_sources.routes import start_auto_sync
+        from backend.data_sources.routes import create_table_aliases, start_auto_sync
         start_auto_sync()
+        create_table_aliases()  # Create views for table name compatibility
     except Exception as e:
-        logger.warning(f"Auto-sync start failed: {e}")
+        logger.warning(f"Auto-sync/table-alias start failed: {e}")
     logger.info("AlphaForge Dashboard started")
     yield
     logger.info("AlphaForge Dashboard shutdown")
@@ -68,8 +72,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS: allow credentials requires explicit origins (wildcard is incompatible).
-# Dev frontend runs on 3001; production uses same-domain via nginx (no CORS needed).
+# ── Global Middleware ──
+
+# CORS — explicit origins (wildcard is incompatible with allow_credentials).
+# Dev frontend runs on 3001; production uses same-domain via nginx.
 _allowed_origins = [
     "http://localhost:3001",
     "http://127.0.0.1:3001",
@@ -84,6 +90,72 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ── Request ID Middleware ──
+# Injects X-Request-ID into every request and logs it.
+
+class RequestIDMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        from backend.core.logging import generate_request_id, set_request_id
+        rid = generate_request_id()
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = rid
+        return response
+
+app.add_middleware(RequestIDMiddleware)
+
+# ── Rate Limiting Middleware ──
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Simple in-memory rate limiter for all API endpoints.
+
+    Limits:
+    - Write endpoints (POST/PUT/DELETE/PATCH): 60 req/min
+    - Read endpoints (GET): 300 req/min
+    """
+
+    WRITE_LIMIT = 60
+    READ_LIMIT = 300
+    WINDOW = 60  # seconds
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._requests: dict[str, list[float]] = {}
+        import time
+        self._time = time.time
+
+    async def dispatch(self, request: Request, call_next):
+        ip = request.client.host if request.client else "unknown"
+        path = request.url.path
+        method = request.method
+
+        # Skip non-API paths
+        if not path.startswith("/api/"):
+            return await call_next(request)
+
+        key = f"{ip}:{method}:{path}"
+        now = self._time()
+
+        # Clean old entries
+        if key in self._requests:
+            self._requests[key] = [t for t in self._requests[key] if t > now - self.WINDOW]
+        else:
+            self._requests[key] = []
+
+        limit = self.WRITE_LIMIT if method in ("POST", "PUT", "DELETE", "PATCH") else self.READ_LIMIT
+
+        if len(self._requests[key]) >= limit:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": f"Rate limit exceeded. Max {limit} requests per {self.WINDOW}s."},
+                headers={"Retry-After": str(self.WINDOW)},
+            )
+
+        self._requests[key].append(now)
+        return await call_next(request)
+
+app.add_middleware(RateLimitMiddleware)
+logger.info("Rate limiting enabled (write: 60/min, read: 300/min)")
 
 
 # ── Auth Middleware ──
@@ -129,12 +201,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 return JSONResponse(status_code=403, content={"detail": "Invalid worker token"})
             return await call_next(request)
 
-        from backend.auth import verify_token, get_user, count_users
+        try:
+            from backend.auth import count_users, get_user, verify_token
+        except ImportError:
+            # Auth module unavailable — fail closed (deny all writes)
+            logger.error("Auth module unavailable; denying write request")
+            return JSONResponse(status_code=503, content={"detail": "Authentication service unavailable"})
 
         # Auto-create admin on first run if no users exist.
         # Requires ALPHAFORGE_ADMIN_USER and ALPHAFORGE_ADMIN_PASSWORD env vars.
         if count_users() == 0:
-            from backend.auth import create_user, ROLE_ADMIN
+            from backend.auth import ROLE_ADMIN, create_user
             admin_user = os.environ.get("ALPHAFORGE_ADMIN_USER")
             admin_pass = os.environ.get("ALPHAFORGE_ADMIN_PASSWORD")
             if not admin_user or not admin_pass:
@@ -206,6 +283,7 @@ def health():
 
 # Initialize DB schema before importing routes that depend on tables
 from backend.core.db import init_schema as _init_db
+
 _init_db()
 
 try:

@@ -4,12 +4,20 @@
  * Provides multi-metric threshold filtering, composite scoring, batch selection,
  * batch backtest, CSV export, and favorite factors.
  */
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { factorsApi, factorBacktestApi, filterPresetsApi, favoritesApi } from '@/services/factors'
+import { factorsApi, factorBacktestApi, filterPresetsApi, favoritesApi, factorPoolsApi } from '@/services/factors'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 import Pagination from '@/components/Pagination.vue'
+import BatchActionBar from '@/components/BatchActionBar.vue'
+
+// Toast for batch operations
+function showToast(msg: string, type: 'success' | 'error' | 'info' = 'success') {
+  if (typeof window !== 'undefined' && (window as any).showToast) {
+    (window as any).showToast(msg, type)
+  }
+}
 
 const router = useRouter()
 const route = useRoute()
@@ -297,6 +305,19 @@ function selectAllFiltered() {
 
 function clearSelection() { selectedFactors.value.clear() }
 
+function confirmDeleteSelected() {
+  if (selectedFactors.value.size === 0) return
+  showConfirm('Delete Selected', `Delete ${selectedFactors.value.size} selected factors?\nThis will remove all factor values, IC metrics, and cache data.`, async () => {
+    let count = 0
+    for (const fname of [...selectedFactors.value]) {
+      try { await factorsApi.delete(fname); count++ } catch { /* continue */ }
+    }
+    selectedFactors.value.clear()
+    await loadFactors()
+    showToast(`${count} factors deleted`, 'success')
+  }, { confirmText: 'Delete', danger: true })
+}
+
 function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
 function fmtNum(v: number | null, d = 2) { return v != null ? v.toFixed(d) : '—' }
 function icClass(v: number | null) { if (v == null) return ''; return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
@@ -355,6 +376,34 @@ async function loadPools() {
   try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
 }
 
+// ── Factor Sets (unified pools)
+const factorSets = ref<any[]>([])
+
+async function loadFactorSets() {
+  try {
+    const resp = await factorPoolsApi.list() as any
+    factorSets.value = (resp.pools || []).slice(0, 20)
+  } catch { factorSets.value = [] }
+}
+
+async function loadFactorSet(set: any) {
+  try {
+    const resp = await factorPoolsApi.get(set.id) as any
+    const names = resp.factor_names || []
+    if (names.length > 0) {
+      selectedFactors.value = new Set(names)
+    }
+  } catch { /* ignored */ }
+}
+
+async function deleteFactorSet(id: string) {
+  if (!confirm('Delete this factor set?')) return
+  try {
+    await factorPoolsApi.delete(id)
+    await loadFactorSets()
+  } catch { /* ignored */ }
+}
+
 onMounted(async () => {
   // Restore filters from URL query params
   if (route.query.minAbsIC) minAbsIC.value = Number(route.query.minAbsIC)
@@ -371,6 +420,7 @@ onMounted(async () => {
   await loadPresets()
   loadFavorites()
   loadBtCache()
+  loadFactorSets()
 
   // Close analyze dropdown on outside click
   document.addEventListener('click', (e) => {
@@ -452,6 +502,7 @@ const stats = computed(() => ({
 
 // ── Analysis Dropdown — Unified multi-factor analysis entry point ──
 const showAnalyzeMenu = ref(false)
+const focusedAnalysisIndex = ref(-1)
 
 function goToAnalysis(path: string, minFactors: number) {
   if (selectedFactors.value.size < minFactors) {
@@ -460,6 +511,7 @@ function goToAnalysis(path: string, minFactors: number) {
   }
   router.push({ path, query: { factors: [...selectedFactors.value].join(',') } })
   showAnalyzeMenu.value = false
+  focusedAnalysisIndex.value = -1
 }
 
 function goToSingleFactorAnalysis(page: string) {
@@ -470,6 +522,45 @@ function goToSingleFactorAnalysis(page: string) {
   const first = [...selectedFactors.value][0]
   router.push({ path: page, query: { factor: first } })
   showAnalyzeMenu.value = false
+  focusedAnalysisIndex.value = -1
+}
+
+function handleAnalysisKeydown(e: KeyboardEvent) {
+  if (!showAnalyzeMenu.value) return
+  const items = filteredAnalysisItems.value.flatMap(s => s.items)
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    focusedAnalysisIndex.value = (focusedAnalysisIndex.value + 1) % items.length
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    focusedAnalysisIndex.value = focusedAnalysisIndex.value <= 0 ? items.length - 1 : focusedAnalysisIndex.value - 1
+  } else if (e.key === 'Enter' && focusedAnalysisIndex.value >= 0) {
+    e.preventDefault()
+    const item = items[focusedAnalysisIndex.value]
+    if (item.min === 1) goToSingleFactorAnalysis(item.path)
+    else goToAnalysis(item.path, item.min)
+  } else if (e.key === 'Escape') {
+    showAnalyzeMenu.value = false
+    focusedAnalysisIndex.value = -1
+  }
+}
+
+function isItemFlatIndex(sectionItems: any[], idx: number): number {
+  let flatIdx = 0
+  for (const section of filteredAnalysisItems.value) {
+    if (section === (sectionItems as any).__ob__?.value || section.items === sectionItems) {
+      return flatIdx + idx
+    }
+    flatIdx += section.items.length
+  }
+  return -1
+}
+
+function isItemFocused(sectionItems: any[], idx: number): boolean {
+  // Simple approach: flatten and compare
+  const flatItems = filteredAnalysisItems.value.flatMap(s => s.items)
+  const current = sectionItems[idx]
+  return flatItems.indexOf(current) === focusedAnalysisIndex.value
 }
 
 // Analysis categories with icons, min factors, and description
@@ -543,16 +634,17 @@ const filteredAnalysisItems = computed(() => {
           <button class="btn btn-sm btn-primary" :disabled="selectedFactors.size === 0" @click="showAnalyzeMenu = !showAnalyzeMenu">
             📊 Analyze ({{ selectedFactors.size }}) ▾
           </button>
-          <div v-if="showAnalyzeMenu" class="analyze-dropdown" @click.stop>
+          <div v-if="showAnalyzeMenu" class="analyze-dropdown" @click.stop @keydown="handleAnalysisKeydown" tabindex="0">
             <!-- Search -->
             <div class="dropdown-search">
-              <input v-model="analysisSearch" class="dropdown-search-input" placeholder="Search analysis type..." />
+              <input v-model="analysisSearch" class="dropdown-search-input" placeholder="Search analysis type..." @keydown="handleAnalysisKeydown" />
             </div>
 
             <div v-for="section in filteredAnalysisItems" :key="section.label" class="dropdown-section">
               <span class="dropdown-section-label">{{ section.label }}</span>
-              <button v-for="item in section.items" :key="item.path"
+              <button v-for="(item, ii) in section.items" :key="item.path"
                       class="dropdown-item"
+                      :class="{ focused: isItemFocused(section.items, ii) }"
                       @click="item.min === 1 ? goToSingleFactorAnalysis(item.path) : goToAnalysis(item.path, item.min)">
                 <span class="dropdown-item-label">{{ item.label }}</span>
                 <span class="dropdown-item-desc">{{ item.desc }}</span>
@@ -565,8 +657,8 @@ const filteredAnalysisItems = computed(() => {
           </div>
         </div>
 
-        <button class="btn btn-sm" @click="saveToPool" :disabled="selectedFactors.size === 0" title="Save selected factors as a factor pool">
-          📦 Save to Pool ({{ selectedFactors.size }})
+        <button class="btn btn-sm" @click="saveToPool" :disabled="selectedFactors.size === 0" title="Save selected factors as a factor set (creates a stock pool)">
+          📦 Save Factor Set ({{ selectedFactors.size }})
         </button>
       </div>
     </div>
@@ -723,6 +815,7 @@ const filteredAnalysisItems = computed(() => {
               <td v-if="showBacktestCols" class="mono bt-cell" :class="f.bt_score != null ? scoreClass(f.bt_score) : ''">{{ f.bt_score != null ? f.bt_score.toFixed(0) : '—' }}</td>
               <td class="actions-cell">
                 <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor_name)}`)">IC</button>
+                <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor_name)}#sec-industry-ic`)" title="Industry-Neutral IC">Ind</button>
                 <button class="btn btn-xs" @click="router.push({ path: '/factor-combination', query: { factors: f.factor_name } })">PF</button>
                 <button class="btn btn-xs" @click="toggleFactor(f.factor_name)" :title="selectedFactors.has(f.factor_name) ? 'Remove' : 'Add to selection'">{{ selectedFactors.has(f.factor_name) ? '✓' : '+' }}</button>
               </td>
@@ -732,6 +825,35 @@ const filteredAnalysisItems = computed(() => {
 
         <!-- Pagination -->
         <Pagination v-model:page="currentPage" v-model:pageSize="pageSize" :total="filtered.length" />
+
+        <!-- Batch Action Bar -->
+        <BatchActionBar
+          :selected-count="selectedFactors.size"
+          :max-select="50"
+          @select-all="selectAllFiltered"
+          @clear="clearSelection"
+          @add-to-pool="saveToPool"
+          @export="exportToCSV"
+          @delete="confirmDeleteSelected"
+        />
+
+        <!-- My Factor Sets (unified pools) -->
+        <div class="card factor-sets-card" style="margin-top: 12px;">
+          <div class="card-header">
+            <span class="card-title">📦 My Factor Sets</span>
+            <button class="btn btn-xs" @click="loadFactorSets">↻ Refresh</button>
+          </div>
+          <div v-if="factorSets.length === 0" class="empty">No factor sets yet. Select factors and click "Save Factor Set" above.</div>
+          <div v-else class="factor-sets-list">
+            <div v-for="s in factorSets" :key="s.id" class="factor-set-item">
+              <span class="factor-set-name">{{ s.name }}</span>
+              <span class="factor-set-count">{{ s.factor_count || s.description || '' }}</span>
+              <span class="factor-set-date">{{ s.created_at?.slice(0, 10) }}</span>
+              <button class="btn btn-xs btn-load" @click="loadFactorSet(s)">Load</button>
+              <button class="btn btn-xs btn-danger" @click="deleteFactorSet(s.id)">×</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -752,15 +874,15 @@ const filteredAnalysisItems = computed(() => {
   <!-- Save to Pool Modal -->
   <div v-if="showSavePool" class="modal-overlay" @click.self="showSavePool = false">
     <div class="modal">
-      <h3>📦 Save Selected Factors to Pool</h3>
-      <p class="modal-desc">Save {{ selectedFactors.size }} selected factors as a named pool for quick reuse in backtest, combination, and risk analysis.</p>
+      <h3>📦 Save Selected Factors as Factor Set</h3>
+      <p class="modal-desc">Save {{ selectedFactors.size }} selected factors as a named set for quick reuse in backtest, combination, and risk analysis. (Creates a stock pool with factor-covered instruments.)</p>
       <div class="form-group"><label>Pool Name</label><input v-model="poolFormName" placeholder="e.g., Top Momentum Factors" /></div>
       <div class="form-group"><label>Description</label><input v-model="poolFormDesc" placeholder="Optional" /></div>
       <div v-if="poolSuccess" class="msg-success">✓ Pool saved!</div>
       <div v-if="poolError" class="error-msg">{{ poolError }}</div>
       <div class="modal-actions">
         <button class="btn btn-sm" @click="showSavePool = false">Cancel</button>
-        <button class="btn btn-primary btn-sm" :disabled="poolSaving || !poolFormName.trim()" @click="confirmSavePool">{{ poolSaving ? 'Saving...' : 'Save Pool' }}</button>
+        <button class="btn btn-primary btn-sm" :disabled="poolSaving || !poolFormName.trim()" @click="confirmSavePool">{{ poolSaving ? 'Saving...' : 'Save Factor Set' }}</button>
       </div>
     </div>
   </div>
@@ -804,6 +926,7 @@ const filteredAnalysisItems = computed(() => {
   color: var(--text); font-size: 12px; cursor: pointer; border-radius: 4px; gap: 1px;
 }
 .dropdown-item:hover { background: var(--hover); }
+.dropdown-item.focused { background: var(--selected-bg); border-left: 2px solid var(--primary); }
 .dropdown-item-label { font-weight: 500; }
 .dropdown-item-desc { font-size: 10px; color: var(--text2); }
 
@@ -895,4 +1018,14 @@ const filteredAnalysisItems = computed(() => {
 .error-msg { font-size: 11px; color: #dc2626; margin-top: 8px; }
 .msg-success { font-size: 11px; color: #059669; margin-top: 8px; font-weight: 600; }
 .modal-desc { font-size: 12px; color: var(--text2); margin: 0 0 16px; }
+
+/* Factor Sets */
+.factor-sets-card { padding: 12px; }
+.factor-sets-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.factor-set-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--bg); border-radius: 4px; font-size: 11px; }
+.factor-set-name { font-weight: 500; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.factor-set-count { color: var(--text2); font-size: 10px; }
+.factor-set-date { color: var(--text2); font-size: 9px; font-family: var(--mono); }
+.btn-load { background: rgba(64,158,255,0.15); color: var(--primary); }
+.btn-load:hover { background: rgba(64,158,255,0.3); }
 </style>

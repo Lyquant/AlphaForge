@@ -185,16 +185,32 @@ async function loadIndustryIc() {
   finally { industryIcLoading.value = false }
 }
 
-// ── TOC Navigation ──
+// ── Tab Navigation (replaces long scroll) ──
+const tabs = [
+  { id: 'ic', label: '📊 IC Overview', sections: ['sec-ic'] },
+  { id: 'economic', label: '💰 Economic', sections: ['sec-economic'] },
+  { id: 'stability', label: '📈 Stability', sections: ['sec-decay', 'sec-robustness'] },
+  { id: 'advanced', label: '🔬 Advanced', sections: ['sec-industry-ic', 'sec-rolling', 'sec-regime', 'sec-stress'] },
+  { id: 'more', label: '⋯ More', sections: ['sec-peer', 'sec-diagnostics', 'sec-comparison', 'sec-notes'] },
+]
+const activeTab = ref('ic')
+const loadedTabs = ref(new Set<string>(['ic'])) // lazy load
+
+function switchTab(tabId: string) {
+  activeTab.value = tabId
+  loadedTabs.value.add(tabId)
+}
+
+// ── TOC Navigation (within tab) ──
 const sections = ref([
   { id: 'sec-ic', label: 'IC Analysis' },
   { id: 'sec-economic', label: 'Economic Value' },
   { id: 'sec-robustness', label: 'Robustness' },
-  { id: 'sec-decay', label: '  IC Decay' },
-  { id: 'sec-industry-ic', label: '  Industry-Neutral IC' },
-  { id: 'sec-rolling', label: '  Rolling IC' },
-  { id: 'sec-regime', label: '  Regime' },
-  { id: 'sec-stress', label: '  Stress Test' },
+  { id: 'sec-decay', label: 'IC Decay' },
+  { id: 'sec-industry-ic', label: 'Industry-Neutral IC' },
+  { id: 'sec-rolling', label: 'Rolling IC' },
+  { id: 'sec-regime', label: 'Regime' },
+  { id: 'sec-stress', label: 'Stress Test' },
   { id: 'sec-peer', label: 'Peer Correlation' },
   { id: 'sec-diagnostics', label: 'Factor Diagnostics' },
   { id: 'sec-comparison', label: 'Top Factors' },
@@ -440,7 +456,12 @@ async function runAnalysis() {
 
 watch(() => [route.params.factor, route.query.lib], () => { runAnalysis() })
 
-onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize); window.addEventListener('scroll', updateActiveSection) })
+onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize); window.addEventListener('scroll', updateActiveSection);
+  // Auto-scroll to hash section (e.g., #sec-industry-ic from Screening)
+  if (window.location.hash) {
+    nextTick(() => setTimeout(() => scrollToSection(window.location.hash.slice(1)), 2000))
+  }
+})
 // Auto-load advanced analysis after main result renders
 watch(() => result.value, async (r) => {
   if (r && !advancedLoaded.value) {
@@ -498,9 +519,11 @@ h1{font-size:20px;margin-bottom:4px}h2{font-size:14px;color:#888;border-bottom:1
 table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:4px 8px;border-bottom:1px solid #333;text-align:left}
 th{color:#888;font-size:10px;text-transform:uppercase}.pos{color:#059669}.neg{color:#dc2626}
 .meta{color:#666;font-size:11px;margin-bottom:16px}.formula{background:#1a1a1a;padding:12px;border-radius:6px;font-family:monospace;font-size:12px;white-space:pre-wrap;line-height:1.6}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 </style></head><body>
 <h1>${r.factor_name || factorName.value}</h1>
 <p class="meta">${r.category || ''} ${r.description ? '— ' + r.description : ''} ${r.computed_at ? '· Generated ' + r.computed_at : ''}</p>
+
 <h2>IC Statistics</h2>
 <table><tbody>
 <tr><td>IC Mean</td><td class="${s.ic_mean > 0.03 ? 'pos' : s.ic_mean < -0.03 ? 'neg' : ''}">${(s.ic_mean * 100).toFixed(2)}%</td></tr>
@@ -513,7 +536,11 @@ th{color:#888;font-size:10px;text-transform:uppercase}.pos{color:#059669}.neg{co
 <tr><td>Monotonicity</td><td>${(s.monotonicity * 100).toFixed(1)}%</td></tr>
 <tr><td>Score</td><td>${s.quality_score.toFixed(1)} / 100</td></tr>
 </tbody></table>
+
 ${r.formula ? `<h2>Formula</h2><div class="formula">${r.formula}</div>` : ''}
+
+<div class="grid2">
+<div>
 <h2>Economic Value</h2>
 <table><tbody>
 <tr><td>LS Mean Return</td><td>${(r.stats?.mean_ls_return * 100)?.toFixed(2) ?? '—'}%</td></tr>
@@ -521,14 +548,38 @@ ${r.formula ? `<h2>Formula</h2><div class="formula">${r.formula}</div>` : ''}
 <tr><td>LS Sharpe</td><td>${r.stats?.ls_sharpe?.toFixed(2) ?? '—'}</td></tr>
 <tr><td>Max Drawdown</td><td class="neg">${(r.stats?.max_drawdown * 100)?.toFixed(2) ?? '—'}%</td></tr>
 </tbody></table>
-${r.group_summary?.length ? `<h2>Group Performance</h2><table><thead><tr><th>Group</th><th>Mean Ret</th><th>Ann.</th><th>Sharpe</th></tr></thead><tbody>` +
-  r.group_summary.map(g => `<tr><td>${g.group}</td><td>${(g.mean_return * 100).toFixed(2)}%</td><td>${(g.annualized * 100).toFixed(2)}%</td><td>${g.sharpe.toFixed(2)}</td></tr>`).join('') +
-  `</tbody></table>` : ''}
+</div>
+<div>
 <h2>IC Decay</h2>
 <table><thead><tr><th>Lag</th><th>IC</th></tr></thead><tbody>` +
   (r.decay || []).map(d => `<tr><td>${d.lag}D</td><td class="${d.ic > 0.03 ? 'pos' : d.ic < -0.03 ? 'neg' : ''}">${(d.ic * 100).toFixed(2)}%</td></tr>`).join('') +
   `</tbody></table>
-<p class="meta" style="margin-top:32px;">Exported ${new Date().toISOString().slice(0, 19)}</p>
+</div>
+</div>
+
+${r.period_stats?.length ? `<h2>Period Breakdown</h2>
+<table><thead><tr><th>Period</th><th>IC</th><th>IR</th><th>Rank IC</th></tr></thead><tbody>` +
+  r.period_stats.map(p => `<tr><td>${p.period}</td><td class="${p.ic > 0.03 ? 'pos' : p.ic < -0.03 ? 'neg' : ''}">${(p.ic * 100).toFixed(2)}%</td><td>${p.ir?.toFixed(2) ?? '—'}</td><td>${(p.rankIC * 100).toFixed(2)}%</td></tr>`).join('') +
+  `</tbody></table>` : ''}
+
+${r.group_summary?.length ? `<h2>Group Performance</h2>
+<table><thead><tr><th>Group</th><th>Mean Ret</th><th>Ann.</th><th>Sharpe</th></tr></thead><tbody>` +
+  r.group_summary.map(g => `<tr><td>${g.group}</td><td>${(g.mean_return * 100).toFixed(2)}%</td><td>${(g.annualized * 100).toFixed(2)}%</td><td>${g.sharpe?.toFixed(2) ?? '—'}</td></tr>`).join('') +
+  `</tbody></table>` : ''}
+
+${r.signal_stability ? `<h2>Signal Stability</h2>
+<table><tbody>
+<tr><td>Avg Rank Corr</td><td>${r.signal_stability.avg_rank_corr?.toFixed(4) ?? '—'}</td></tr>
+<tr><td>Avg Turnover</td><td>${r.signal_stability.avg_turnover?.toFixed(4) ?? '—'}</td></tr>
+<tr><td>Top10 Turnover</td><td>${r.signal_stability.top10_turnover?.toFixed(4) ?? '—'}</td></tr>
+</tbody></table>` : ''}
+
+${r.peer_correlation?.length ? `<h2>Peer Correlation (Top 5)</h2>
+<table><thead><tr><th>Factor</th><th>Correlation</th></tr></thead><tbody>` +
+  r.peer_correlation.map(p => `<tr><td>${p.factor}</td><td>${p.correlation?.toFixed(3) ?? '—'}</td></tr>`).join('') +
+  `</tbody></table>` : ''}
+
+<p class="meta" style="margin-top:32px;">Exported ${new Date().toISOString().slice(0, 19)} · AlphaForge v2.0</p>
 </body></html>`
   const blob = new Blob([html], { type: 'text/html' })
   const url = URL.createObjectURL(blob)
@@ -664,7 +715,7 @@ function handleResize() {
 
 <template>
   <div>
-    <ResearchWorkflowNav />
+    <!-- ResearchWorkflowNav hidden — page has back button + factor switcher -->
     <div class="page-header">
       <div>
         <button class="back-btn" @click="goBack">← Back</button>
@@ -744,8 +795,19 @@ function handleResize() {
     <div v-else-if="loading" class="loading">Loading...</div>
 
     <template v-else-if="result">
+      <!-- ═══ Tab Bar ═══ -->
+      <div class="analysis-tabs">
+        <button v-for="tab in tabs" :key="tab.id"
+                class="analysis-tab" :class="{ active: activeTab === tab.id }"
+                @click="switchTab(tab.id)">
+          {{ tab.label }}
+        </button>
+      </div>
+
+      <!-- ═══ Tab 1: IC Overview ═══ -->
+      <div v-show="activeTab === 'ic'">
       <!-- ═══ IC Analysis ═══ -->
-      <div id="sec-ic" class="section-title section-title-with-action" style="margin-top: 16px">
+      <div id="sec-ic" class="section-title section-title-with-action" style="margin-top: 8px">
         <span>IC Analysis</span>
         <button class="btn btn-xs btn-export" @click="exportChart(icChart, 'IC')" :disabled="!icChart" title="Export IC chart as PNG">📷 Export</button>
       </div>
@@ -830,7 +892,10 @@ function handleResize() {
           <div v-else class="placeholder">No data</div>
         </div>
       </div>
+      </div> <!-- End IC Overview tab -->
 
+      <!-- ═══ Tab 2: Economic ═══ -->
+      <div v-show="activeTab === 'economic' && loadedTabs.has('economic')">
       <!-- ═══ Economic Value ═══ -->
       <div id="sec-economic" class="section-title section-title-with-action">
         <span>Economic Value</span>
@@ -889,7 +954,10 @@ function handleResize() {
           </table>
         </div>
       </div>
+      </div> <!-- End Economic tab -->
 
+      <!-- ═══ Tab 3: Stability ═══ -->
+      <div v-show="activeTab === 'stability' && loadedTabs.has('stability')">
       <!-- ═══ Robustness ═══ -->
       <div id="sec-robustness" class="section-title section-title-with-action">
         <span>Robustness</span>
@@ -910,6 +978,10 @@ function handleResize() {
         <div v-if="decayLoading" class="empty">Loading decay trend...</div>
       </div>
 
+      </div> <!-- End Stability tab -->
+
+      <!-- ═══ Tab 4: Advanced ═══ -->
+      <div v-show="activeTab === 'advanced' && loadedTabs.has('advanced')">
       <!-- Industry-Neutral IC -->
       <div id="sec-industry-ic" class="card card-chart" style="margin-bottom: 12px;">
         <div class="card-header-row">
@@ -1004,6 +1076,10 @@ function handleResize() {
         <div v-if="stressLoading" class="empty">Running stress test...</div>
       </div>
 
+      </div> <!-- End Advanced tab -->
+
+      <!-- ═══ Tab 5: More ═══ -->
+      <div v-show="activeTab === 'more' && loadedTabs.has('more')">
       <div id="sec-peer" class="card card-table" v-if="result.peer_correlation && result.peer_correlation.length">
         <div class="card-title">Factor Correlation</div>
         <div class="heatmap">
@@ -1139,6 +1215,7 @@ function handleResize() {
         </div>
         <div v-if="!notes.length" class="card"><div class="empty">No notes yet. Write your first research note above.</div></div>
       </template>
+      </div> <!-- End More tab -->
     </template>
   </div>
 </template>
@@ -1317,4 +1394,14 @@ function handleResize() {
 .note-tags { font-size: 9px; color: var(--primary); }
 .note-body { font-size: 12px; color: var(--text); line-height: 1.5; white-space: pre-wrap; }
 .note-metrics { margin-top: 6px; font-size: 10px; color: var(--text2); font-family: var(--mono); }
+
+/* Tab Bar */
+.analysis-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 0; }
+.analysis-tab {
+  padding: 8px 16px; border: 1px solid var(--border); border-bottom: none;
+  border-radius: 6px 6px 0 0; background: var(--card); color: var(--text2);
+  cursor: pointer; font-size: 12px; transition: all 0.15s;
+}
+.analysis-tab:hover:not(.active) { background: var(--hover); color: var(--text); }
+.analysis-tab.active { background: var(--primary); color: white; border-color: var(--primary); font-weight: 600; }
 </style>

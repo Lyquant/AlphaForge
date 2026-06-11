@@ -87,7 +87,7 @@ def run_factor_attribution(
                 syms = pool_rows[0].get("symbols")
                 if isinstance(syms, str):
                     try: syms = json.loads(syms)
-                    except: syms = []
+                    except Exception: syms = []
                 if isinstance(syms, list) and syms:
                     symbols = syms[:500]
                     where += " AND symbol = ANY(%s)"; params.append(symbols)
@@ -217,7 +217,7 @@ def rolling_ic_analysis(
             syms = pool_rows[0].get("symbols")
             if isinstance(syms, str):
                 try: syms = json.loads(syms)
-                except: syms = []
+                except Exception: syms = []
             if isinstance(syms, list) and syms:
                 symbols = list(set(symbols) & set(syms))
 
@@ -341,7 +341,7 @@ def market_regime_analysis(
             syms = pool_rows[0].get("symbols")
             if isinstance(syms, str):
                 try: syms = json.loads(syms)
-                except: syms = []
+                except Exception: syms = []
             if isinstance(syms, list) and syms:
                 symbols = list(set(symbols) & set(syms))
 
@@ -381,7 +381,7 @@ def market_regime_analysis(
         try:
             fac = f_pivot.loc[date].dropna()
             ret = bar_df[bar_df["date"] == date]["forward_return"]
-        except:
+        except Exception:
             continue
         common = fac.index.intersection(ret.index if hasattr(ret, 'index') else [])
         if len(common) < 5:
@@ -496,8 +496,15 @@ def check_factor_health(
             (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, json.dumps(alerts)),
         )
     except Exception as e:
-        # Table may not exist yet
-        logger.debug(f"Monitoring log insert failed (table may not exist): {e}")
+        logger.debug(f"Monitoring log insert failed: {e}")
+
+    # Send notification for warning/critical
+    if status in ("warning", "critical"):
+        try:
+            from backend.factors.routes_notifications import notify_monitoring_alert
+            notify_monitoring_alert(factor_name, status, ic_drift)
+        except Exception:
+            pass
 
     return {
         "factor_name": factor_name,
@@ -555,6 +562,14 @@ def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60
         )
     except Exception:
         pass
+
+    # Send notification for warning/critical
+    if status in ("warning", "critical"):
+        try:
+            from backend.factors.routes_notifications import notify_monitoring_alert
+            notify_monitoring_alert(factor_name, status, ic_drift)
+        except Exception:
+            pass
 
     return {"factor_name": factor_name, "status": status, "ic_drift": round(ic_drift, 4), "alerts": alerts}
 
@@ -836,7 +851,7 @@ def optimize_portfolio_weights(
             syms = pool_rows[0].get("symbols")
             if isinstance(syms, str):
                 try: syms = json.loads(syms)
-                except: syms = []
+                except Exception: syms = []
             if isinstance(syms, list) and syms:
                 all_symbols = syms[:500]
 
@@ -1234,3 +1249,165 @@ def apply_multiple_testing_correction(
 
 
 # ── Factor Knowledge Graph ──────────────────────────────────────────────
+
+
+# ── Monitoring Schedule & Alerts ─────────────────────────────────────────
+
+@router.post("/monitoring/schedule")
+def schedule_monitoring(
+    frequency: str = "daily",      # daily | weekly
+    time_utc: str = "02:00",
+    stock_pool: str = "",
+    lookback: int = 60,
+    alert_threshold: str = "warning",  # warning | critical
+):
+    """Schedule automatic factor health checks.
+
+    Creates a monitoring job that runs at the specified frequency,
+    checks all factors with IC data, and records alerts for
+    warning/critical factors.
+    """
+    from backend.core.db import query, transaction
+    from datetime import datetime
+    import json
+
+    if frequency not in ("daily", "weekly"):
+        raise HTTPException(status_code=400, detail="frequency must be 'daily' or 'weekly'")
+    if alert_threshold not in ("warning", "critical"):
+        raise HTTPException(status_code=400, detail="alert_threshold must be 'warning' or 'critical'")
+
+    # Store schedule in DB
+    schedule_id = f"sched-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    schedule = {
+        "id": schedule_id,
+        "frequency": frequency,
+        "time_utc": time_utc,
+        "stock_pool": stock_pool,
+        "lookback": lookback,
+        "alert_threshold": alert_threshold,
+        "created_at": datetime.now().isoformat(),
+        "active": True,
+    }
+
+    try:
+        with transaction() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO monitoring_schedules (id, frequency, time_utc, stock_pool, lookback, alert_threshold, created_at, active) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (id) DO UPDATE SET frequency=%s, time_utc=%s, stock_pool=%s, lookback=%s, alert_threshold=%s, active=%s",
+                (schedule_id, frequency, time_utc, stock_pool, lookback, schedule["created_at"], True,
+                 frequency, time_utc, stock_pool, lookback, alert_threshold, True),
+            )
+            conn.commit()
+            cur.close()
+    except Exception:
+        # Table may not exist yet — create it
+        try:
+            with transaction() as conn:
+                cur = conn.cursor()
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS monitoring_schedules (
+                        id TEXT PRIMARY KEY,
+                        frequency TEXT DEFAULT 'daily',
+                        time_utc TEXT DEFAULT '02:00',
+                        stock_pool TEXT DEFAULT '',
+                        lookback INTEGER DEFAULT 60,
+                        alert_threshold TEXT DEFAULT 'warning',
+                        created_at TIMESTAMPTZ DEFAULT NOW(),
+                        active BOOLEAN DEFAULT TRUE
+                    )
+                """)
+                cur.execute(
+                    "INSERT INTO monitoring_schedules (id, frequency, time_utc, stock_pool, lookback, alert_threshold, active) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (schedule_id, frequency, time_utc, stock_pool, lookback, alert_threshold, True),
+                )
+                conn.commit()
+                cur.close()
+        except Exception as e:
+            logger.warning(f"Could not create monitoring schedule: {e}")
+
+    # Also run an immediate check
+    try:
+        check_all_factors_health(stock_pool, lookback)
+    except Exception:
+        pass
+
+    return {"status": "scheduled", "schedule": schedule, "message": f"Monitoring scheduled: {frequency} at {time_utc} UTC"}
+
+
+@router.get("/monitoring/schedules")
+def list_monitoring_schedules():
+    """List all monitoring schedules."""
+    from backend.core.db import query
+
+    try:
+        rows = query("SELECT * FROM monitoring_schedules ORDER BY created_at DESC")
+        return {"schedules": rows or []}
+    except Exception:
+        return {"schedules": []}
+
+
+@router.delete("/monitoring/schedules/{schedule_id}")
+def delete_monitoring_schedule(schedule_id: str):
+    """Delete a monitoring schedule."""
+    from backend.core.db import execute
+
+    try:
+        execute("UPDATE monitoring_schedules SET active = FALSE WHERE id = %s", (schedule_id,))
+        return {"status": "deleted", "schedule_id": schedule_id}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/monitoring/alerts/acknowledge")
+def acknowledge_alert(factor_name: str, alert_type: str = ""):
+    """Acknowledge a factor alert — marks it as reviewed."""
+    from backend.core.db import execute, query
+    from datetime import datetime
+
+    try:
+        where = "WHERE factor_name = %s AND acknowledged = FALSE"
+        params: list = [factor_name]
+        if alert_type:
+            where += " AND alert_type = %s"
+            params.append(alert_type)
+
+        execute(
+            f"UPDATE factor_alerts SET acknowledged = TRUE, acknowledged_at = NOW() {where}",
+            tuple(params),
+        )
+        return {"status": "acknowledged", "factor_name": factor_name}
+    except Exception:
+        # Table may not exist
+        return {"status": "ok", "note": "Alerts table not yet created"}
+
+
+@router.get("/monitoring/alerts")
+def list_monitoring_alerts(
+    stock_pool: str = "",
+    status: str = "",  # all | active | acknowledged
+    limit: int = 50,
+):
+    """List factor alerts."""
+    from backend.core.db import query
+
+    where = "WHERE 1=1"
+    params: list = []
+    if stock_pool:
+        where += " AND stock_pool = %s"
+        params.append(stock_pool)
+    if status == "active":
+        where += " AND acknowledged = FALSE"
+    elif status == "acknowledged":
+        where += " AND acknowledged = TRUE"
+
+    try:
+        rows = query(
+            f"SELECT * FROM factor_alerts {where} ORDER BY created_at DESC LIMIT %s",
+            tuple(params) + (limit,),
+        )
+        return {"alerts": rows or []}
+    except Exception:
+        return {"alerts": []}

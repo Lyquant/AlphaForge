@@ -10,6 +10,7 @@ import * as echarts from 'echarts'
 import { factorsApi, factorCombinationsApi, createStrategyFromResult, riskApi, analysisJobsApi } from '@/services/factors'
 import { useStatusColor, useFormatting } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -99,6 +100,35 @@ async function rerunJob(job: CombinationJob) {
     config.value.method = job.method
     config.value.top_n = job.top_n
   } catch { /* ignored */ }
+}
+
+// ── Combination Compare ──
+const compareSelected = ref<Set<string>>(new Set())
+const showCompareModal = ref(false)
+const compareResults = ref<any[]>([])
+
+function toggleCompareSelect(id: string) {
+  if (compareSelected.value.has(id)) compareSelected.value.delete(id)
+  else if (compareSelected.value.size < 5) compareSelected.value.add(id)
+}
+
+function openCompare() {
+  if (compareSelected.value.size < 2) return
+  showCompareModal.value = true
+  const selected = jobs.value.filter(j => compareSelected.value.has(j.id))
+  compareResults.value = selected.map(j => ({
+    id: j.id,
+    name: j.name,
+    method: weightMethodLabel(j.method),
+    top_n: j.top_n,
+    sharpe: j.sharpe,
+    annual_return: j.annual_return,
+    max_drawdown: j.max_drawdown,
+    win_rate: j.win_rate || 0,
+    total_trades: j.total_trades || 0,
+    factors: j.factors,
+    created_at: j.created_at,
+  }))
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -433,6 +463,9 @@ async function createStrategy() {
           <button class="filter-btn" :class="{ active: statusFilter === '' }" @click="statusFilter = ''">All</button>
           <button v-for="s in ['completed','failed']" :key="s" class="filter-btn" :class="{ active: statusFilter === s }" @click="statusFilter = statusFilter === s ? '' : s">{{ s }}</button>
         </div>
+        <button class="btn btn-xs" :disabled="compareSelected.size < 2" @click="openCompare" style="margin-left: 8px;">
+          ⚖️ Compare ({{ compareSelected.size }})
+        </button>
       </div>
 
       <div v-if="jobsLoading && jobs.length === 0" class="loading">Loading...</div>
@@ -440,9 +473,10 @@ async function createStrategy() {
       <div v-else-if="filteredJobs.length === 0" class="empty-state">No matching combinations.</div>
       <div v-else class="card table-card">
         <table class="af">
-          <thead><tr><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th>Method</th><th>Top N</th><th style="text-align:right">Sharpe</th><th style="text-align:right">Ann. Return</th><th style="text-align:right">Max DD</th><th style="width:80px">Status</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
+          <thead><tr><th style="width:30px">☐</th><th style="width:100px">ID</th><th>Name</th><th>Factors</th><th>Method</th><th>Top N</th><th style="text-align:right">Sharpe</th><th style="text-align:right">Ann. Return</th><th style="text-align:right">Max DD</th><th style="width:80px">Status</th><th style="width:140px">Created</th><th style="width:100px">Actions</th></tr></thead>
           <tbody>
-            <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j.id)" class="clickable-row">
+            <tr v-for="j in filteredJobs" :key="j.id" @click="viewJob(j.id)" class="clickable-row" :class="{ 'compare-selected': compareSelected.has(j.id) }">
+              <td @click.stop><input type="checkbox" :checked="compareSelected.has(j.id)" @change="toggleCompareSelect(j.id)" :disabled="!compareSelected.has(j.id) && compareSelected.size >= 5" /></td>
               <td class="mono job-id">{{ j.id }}</td>
               <td class="job-name">{{ j.name }}</td>
               <td><span class="badge pool-badge">{{ j.factors.length }}</span></td>
@@ -461,6 +495,32 @@ async function createStrategy() {
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <!-- Compare Modal -->
+      <div v-if="showCompareModal" class="compare-modal-overlay" @click.self="showCompareModal = false">
+        <div class="compare-modal">
+          <div class="compare-header">
+            <h3>⚖️ Compare {{ compareResults.length }} Combinations</h3>
+            <button class="close-btn" @click="showCompareModal = false">✕</button>
+          </div>
+          <table class="af compare-table">
+            <thead><tr><th>Metric</th><th v-for="r in compareResults" :key="r.id" class="compare-col">{{ r.name }}<br/><span class="compare-date">{{ r.created_at?.slice(5,16) }}</span></th></tr></thead>
+            <tbody>
+              <tr><td class="label">Method</td><td v-for="r in compareResults" :key="r.id" class="mono">{{ r.method }}</td></tr>
+              <tr><td class="label">Top N</td><td v-for="r in compareResults" :key="r.id" class="mono">{{ r.top_n }}</td></tr>
+              <tr><td class="label">Sharpe</td><td v-for="r in compareResults" :key="r.id" class="mono" :class="r.sharpe >= 1 ? 'positive' : ''">{{ r.sharpe.toFixed(2) }}</td></tr>
+              <tr><td class="label">Annual Return</td><td v-for="r in compareResults" :key="r.id" class="mono" :class="r.annual_return > 0 ? 'positive' : 'negative'">{{ (r.annual_return * 100).toFixed(2) }}%</td></tr>
+              <tr><td class="label">Max Drawdown</td><td v-for="r in compareResults" :key="r.id" class="mono negative">{{ (r.max_drawdown * 100).toFixed(2) }}%</td></tr>
+              <tr><td class="label">Win Rate</td><td v-for="r in compareResults" :key="r.id" class="mono">{{ (r.win_rate * 100).toFixed(0) }}%</td></tr>
+              <tr><td class="label">Total Trades</td><td v-for="r in compareResults" :key="r.id" class="mono">{{ r.total_trades }}</td></tr>
+              <tr><td class="label">Factors</td><td v-for="r in compareResults" :key="r.id" class="mono factor-list">{{ r.factors?.slice(0,3).join(', ') }}{{ (r.factors?.length || 0) > 3 ? ` +${r.factors.length - 3}` : '' }}</td></tr>
+            </tbody>
+          </table>
+          <div class="compare-actions-row">
+            <button class="btn btn-sm" @click="showCompareModal = false; compareSelected.clear()">Close</button>
+          </div>
+        </div>
       </div>
     </template>
 
@@ -617,6 +677,8 @@ async function createStrategy() {
               <button class="btn btn-primary" @click="backToList">← Back to List</button>
             </template>
           </div>
+
+          <AnalysisQuickJump :factors="result?.factors_used || selectedFactors" />
         </template>
 
         <div v-else-if="!result && !loading && currentView === 'create'" class="placeholder">
@@ -777,4 +839,20 @@ async function createStrategy() {
 .loading { text-align: center; padding: 30px; color: var(--text2); }
 .spinner { display: inline-block; width: 24px; height: 24px; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.6s linear infinite; margin-bottom: 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Compare */
+tr.compare-selected { background: rgba(64,158,255,0.06); }
+.compare-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 300; }
+.compare-modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; width: 720px; max-width: 95vw; max-height: 80vh; overflow-y: auto; box-shadow: 0 8px 32px rgba(0,0,0,0.5); }
+.compare-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.compare-header h3 { margin: 0; font-size: 14px; }
+.close-btn { background: none; border: none; color: var(--text2); font-size: 16px; cursor: pointer; }
+.compare-table { width: 100%; font-size: 11px; border-collapse: collapse; }
+.compare-table th { text-align: left; padding: 6px 8px; color: var(--text2); font-size: 10px; border-bottom: 1px solid var(--border); }
+.compare-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+.compare-table .label { text-align: left; color: var(--text2); font-weight: 500; }
+.compare-col { text-align: center !important; min-width: 120px; }
+.compare-date { font-size: 9px; color: var(--text2); font-weight: 400; }
+.factor-list { font-size: 10px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compare-actions-row { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

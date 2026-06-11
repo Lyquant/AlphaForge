@@ -19,7 +19,6 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +177,10 @@ class BaseStrategy(ABC):
         self._is_trained = config.get("is_trained", False)
 
         if model_path.exists():
+            # SECURITY: pickle.load can execute arbitrary code if the .pkl file
+            # was crafted by an attacker. Mitigation: only load files from the
+            # trusted strategies/ directory (not user-uploadable). Long-term:
+            # migrate to torch.load(weights_only=True) or safetensors format.
             try:
                 with open(model_path, "rb") as f:
                     state = pickle.load(f)

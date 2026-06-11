@@ -8,6 +8,10 @@ import * as echarts from 'echarts'
 import { factorsApi, analysisJobsApi } from '@/services/factors'
 import { useStatusColor, useFormatting } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
+import JobComparison from '@/components/JobComparison.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -256,12 +260,14 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Factor Comparison</h2>
         <span class="stats">Compare 2-10 factors side by side</span>
       </div>
       <div style="display: flex; gap: 8px;">
+        <JobComparison type="comparison" />
         <button v-if="currentView === 'list'" class="btn btn-primary btn-sm" @click="startNewComparison">+ New Comparison</button>
         <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back to List</button>
       </div>
@@ -339,6 +345,8 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
           <div class="card chart-card"><div id="ic-overlay-chart" style="height: 240px;"></div></div>
           <div class="card chart-card"><div id="nav-overlay-chart" style="height: 240px;"></div></div>
         </div>
+
+        <AnalysisQuickJump :factors="selectedFactors" />
       </template>
 
       <!-- Create mode: factor selector -->

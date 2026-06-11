@@ -9,6 +9,9 @@ import { useRoute, useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { factorsApi, riskApi } from '@/services/factors'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,6 +24,15 @@ const activeTab = ref('costs')
 
 // Track which tabs have been loaded
 const loadedTabs = ref(new Set<string>())
+const activeSubTab = ref<'walkforward' | 'multipletesting'>('walkforward')
+const activeRiskSubTab = ref<'risk' | 'benchmark'>('risk')
+
+// Merged tabs: 3 instead of 5
+const riskTabs = [
+  { id: 'costs', label: '💰 Cost Analysis' },
+  { id: 'validation', label: '🔍 Validation' },
+  { id: 'riskprofile', label: '🛡️ Risk Profile' },
+]
 
 // ── Transaction Costs ──
 const costResult = ref<any>(null)
@@ -148,10 +160,14 @@ async function loadTab(tab: string) {
   loadedTabs.value.add(tab)
 
   if (tab === 'costs') await runCostAnalysis()
-  else if (tab === 'walkforward') await runWalkForward()
-  else if (tab === 'risk') await runRiskAnalysis()
-  else if (tab === 'multipletesting') await runMultipleTesting()
-  else if (tab === 'benchmark') await runBenchmark()
+  else if (tab === 'validation') {
+    await runWalkForward()
+    // Multiple testing loads on sub-tab switch
+  }
+  else if (tab === 'riskprofile') {
+    await runRiskAnalysis()
+    // Benchmark loads on sub-tab switch
+  }
 }
 
 // Watch tab changes to lazy-load
@@ -159,10 +175,8 @@ watch(activeTab, (tab) => loadTab(tab))
 
 const tabLoading = computed(() => {
   if (activeTab.value === 'costs') return costLoading.value
-  if (activeTab.value === 'walkforward') return wfLoading.value
-  if (activeTab.value === 'risk') return riskLoading.value
-  if (activeTab.value === 'multipletesting') return mtLoading.value
-  if (activeTab.value === 'benchmark') return benchLoading.value
+  if (activeTab.value === 'validation') return wfLoading.value
+  if (activeTab.value === 'riskprofile') return riskLoading.value
   return false
 })
 
@@ -555,6 +569,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Risk & Validation</h2>
@@ -687,24 +702,14 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
     <!-- Regular Factor Mode (hidden in portfolio mode) -->
     <template v-if="!portfolioMode">
     <div class="tabs">
-      <button class="tab" :class="{ active: activeTab === 'costs' }" @click="activeTab = 'costs'">
-        💰 Transaction Costs
-      </button>
-      <button class="tab" :class="{ active: activeTab === 'walkforward' }" @click="activeTab = 'walkforward'">
-        📊 Walk-Forward
-      </button>
-      <button class="tab" :class="{ active: activeTab === 'risk' }" @click="activeTab = 'risk'">
-        🛡️ Risk Metrics
-      </button>
-      <button class="tab" :class="{ active: activeTab === 'multipletesting' }" @click="activeTab = 'multipletesting'">
-        🔬 Multiple Testing
-      </button>
-      <button class="tab" :class="{ active: activeTab === 'benchmark' }" @click="activeTab = 'benchmark'">
-        📈 Benchmark
+      <button v-for="t in riskTabs" :key="t.id"
+              class="tab" :class="{ active: activeTab === t.id }"
+              @click="activeTab = t.id">
+        {{ t.label }}
       </button>
     </div>
 
-    <!-- ═══ Tab 1: Transaction Costs ═══ -->
+    <!-- ═══ Tab 1: Cost Analysis ═══ -->
     <div v-if="activeTab === 'costs'">
       <!-- Config -->
       <div class="card" style="margin-bottom: 12px;">
@@ -801,8 +806,16 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       </div>
     </div>
 
-    <!-- ═══ Tab 2: Walk-Forward Validation ═══ -->
-    <div v-if="activeTab === 'walkforward'">
+    <!-- ═══ Tab 2: Validation (Walk-Forward + Multiple Testing) ═══ -->
+    <div v-if="activeTab === 'validation'">
+      <!-- Sub-tabs -->
+      <div class="sub-tabs">
+        <button class="sub-tab" :class="{ active: activeSubTab === 'walkforward' }" @click="activeSubTab = 'walkforward'">📊 Walk-Forward</button>
+        <button class="sub-tab" :class="{ active: activeSubTab === 'multipletesting' }" @click="activeSubTab = 'multipletesting'; if (!loadedTabs.has('multipletesting')) { loadedTabs.add('multipletesting'); runMultipleTesting() }">🔬 Multiple Testing</button>
+      </div>
+
+      <!-- Walk-Forward Content -->
+      <template v-if="activeSubTab === 'walkforward'">
 
       <!-- Batch Mode Toggle -->
       <div class="wf-mode-toggle">
@@ -975,10 +988,41 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         <p>Select a factor and configure the validation scheme, then click <strong>Run Analysis</strong>.</p>
       </div>
       </template>
+
+      <!-- Multiple Testing Content (sub-tab) -->
+      <template v-if="activeSubTab === 'multipletesting'">
+        <div v-if="mtLoading" class="placeholder"><div class="spinner"></div><p>Running multiple testing correction...</p></div>
+        <template v-else-if="mtResult">
+          <div class="corrections-grid">
+            <div v-if="mtResult.bonferroni" class="correction-box"><h4>Bonferroni</h4><p>Sig: <strong>{{ mtResult.bonferroni.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
+            <div v-if="mtResult.fdr_bh" class="correction-box"><h4>FDR (BH)</h4><p>Sig: <strong>{{ mtResult.fdr_bh.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
+            <div v-if="mtResult.fdr_by" class="correction-box"><h4>FDR (BY)</h4><p>Sig: <strong>{{ mtResult.fdr_by.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
+          </div>
+          <div v-if="mtResult.factors" class="card" style="margin-top: 12px;">
+            <h4>All Factors</h4>
+            <table class="af"><thead><tr><th>Factor</th><th>IC Mean</th><th>IC Std</th><th>N</th><th>p-value</th><th>Sig</th></tr></thead>
+              <tbody><tr v-for="f in mtResult.factors" :key="f.factor">
+                <td class="mono">{{ f.factor }}</td><td class="mono" :class="icClass(f.ic_mean || 0)">{{ fmtPct(f.ic_mean) }}</td><td class="mono">{{ f.ic_std?.toFixed(4) ?? '—' }}</td><td class="mono">{{ f.n_dates }}</td><td class="mono" :class="pClass(f.raw_p_value || 1)">{{ f.raw_p_value?.toFixed(6) ?? '—' }}</td><td>{{ f.raw_p_value < mtResult.alpha ? '✅' : '❌' }}</td>
+              </tr></tbody>
+            </table>
+          </div>
+        </template>
+        <div v-else class="placeholder">
+          <p>Click <strong>Run Multiple Testing</strong> to apply corrections to p-values.</p>
+        </div>
+      </template>
     </div>
 
-    <!-- ═══ Tab 3: Risk Metrics ═══ -->
-    <div v-if="activeTab === 'risk'">
+    <!-- ═══ Tab 3: Risk Profile (Risk Metrics + Benchmark) ═══ -->
+    <div v-if="activeTab === 'riskprofile'">
+      <!-- Sub-tabs -->
+      <div class="sub-tabs">
+        <button class="sub-tab" :class="{ active: activeRiskSubTab === 'risk' }" @click="activeRiskSubTab = 'risk'">🛡️ Risk Metrics</button>
+        <button class="sub-tab" :class="{ active: activeRiskSubTab === 'benchmark' }" @click="activeRiskSubTab = 'benchmark'; if (!loadedTabs.has('benchmark')) { loadedTabs.add('benchmark'); runBenchmark() }">📈 Benchmark</button>
+      </div>
+
+      <!-- Risk Metrics Content -->
+      <template v-if="activeRiskSubTab === 'risk'">
       <div class="card" style="margin-bottom: 12px;">
         <div class="card-header">
           <span class="card-title">Risk Configuration</span>
@@ -1070,94 +1114,10 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div v-else class="placeholder">
         <p>Select a factor and click <strong>Run Analysis</strong> to see risk metrics.</p>
       </div>
-    </div>
-
-    <!-- ═══ Tab 4: Multiple Testing Correction ═══ -->
-    <div v-if="activeTab === 'multipletesting'">
-      <div class="card" style="margin-bottom: 12px;">
-        <div class="card-header">
-          <span class="card-title">Multiple Testing Correction</span>
-          <button class="btn btn-xs" :disabled="mtLoading || !factorName" @click="runMultipleTesting">
-            {{ mtLoading ? 'Testing...' : 'Recompute' }}
-          </button>
-        </div>
-        <div class="config-grid">
-          <div class="config-item">
-            <label>Significance Level (α)</label>
-            <input v-model.number="mtAlpha" type="number" step="0.01" min="0.001" max="0.1" />
-          </div>
-        </div>
-      </div>
-
-      <template v-if="mtResult">
-        <div v-if="mtResult.raw_p_value != null">
-          <div class="metrics-grid">
-            <div class="metric-card">
-              <span class="metric-label">IC Mean</span>
-              <span class="metric-value">{{ fmtPct(mtResult.ic_mean) }}</span>
-            </div>
-            <div class="metric-card">
-              <span class="metric-label">Raw p-value</span>
-              <span class="metric-value" :class="mtResult.raw_p_value < mtAlpha ? 'positive' : 'negative'">{{ mtResult.raw_p_value?.toFixed(6) ?? '—' }}</span>
-            </div>
-            <div class="metric-card">
-              <span class="metric-label">n Factors Tested</span>
-              <span class="metric-value">{{ mtResult.n_factors_tested ?? mtResult.n_factors_tested ?? '—' }}</span>
-            </div>
-          </div>
-
-          <div class="grid grid-2" style="margin-top: 12px;">
-            <div class="card">
-              <div class="card-title">Bonferroni Correction</div>
-              <table class="af stat-table">
-                <tbody>
-                  <tr><td class="label">Adjusted p-value</td><td class="mono">{{ mtResult.bonferroni?.adjusted_p?.toFixed(6) ?? '—' }}</td></tr>
-                  <tr><td class="label">Significant?</td><td><span class="status-badge" :class="mtResult.bonferroni?.significant ? 'status-pass' : 'status-fail'">{{ mtResult.bonferroni?.significant ? '✅ Yes' : '❌ No' }}</span></td></tr>
-                  <tr><td class="label">Total significant</td><td class="mono">{{ mtResult.bonferroni?.n_significant ?? 0 }} / {{ mtResult.n_factors_tested ?? '—' }}</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="card">
-              <div class="card-title">FDR (Benjamini-Hochberg)</div>
-              <table class="af stat-table">
-                <tbody>
-                  <tr><td class="label">q-value</td><td class="mono">{{ mtResult.fdr_bh?.q_value?.toFixed(6) ?? '—' }}</td></tr>
-                  <tr><td class="label">Significant?</td><td><span class="status-badge" :class="mtResult.fdr_bh?.significant ? 'status-pass' : 'status-fail'">{{ mtResult.fdr_bh?.significant ? '✅ Yes' : '❌ No' }}</span></td></tr>
-                  <tr><td class="label">Total significant</td><td class="mono">{{ mtResult.fdr_bh?.n_significant ?? 0 }} / {{ mtResult.n_factors_tested ?? '—' }}</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- All factors p-values -->
-          <div class="card card-table" style="margin-top: 12px;" v-if="mtResult.all_factor_p_values">
-            <div class="card-title">All Factor p-Values</div>
-            <table class="af stat-table">
-              <thead><tr><th>Factor</th><th>Raw p-value</th><th>Significant</th></tr></thead>
-              <tbody>
-                <tr v-for="[name, pVal] in Object.entries(mtResult.all_factor_p_values).sort((a, b) => (a[1] as number) - (b[1] as number))" :key="name">
-                  <td class="mono">{{ name }}</td>
-                  <td class="mono" :class="(pVal as number) < mtAlpha ? 'positive' : ''">{{ (pVal as number).toFixed(6) }}</td>
-                  <td><span class="status-badge" :class="(pVal as number) < mtAlpha ? 'status-pass' : 'status-fail'">{{ (pVal as number) < mtAlpha ? '✅' : '❌' }}</span></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div v-else class="placeholder">
-          <p>Insufficient data for significance test. Run factor analysis first to generate IC time series.</p>
-        </div>
       </template>
 
-      <div v-else-if="mtLoading" class="placeholder"><div class="spinner"></div><p>Running significance test...</p></div>
-      <div v-else class="placeholder">
-        <p>Select a factor and click <strong>Run Analysis</strong> to test statistical significance.</p>
-      </div>
-    </div>
-
-    <!-- ═══ Tab 5: Benchmark Comparison ═══ -->
-    <div v-if="activeTab === 'benchmark'">
+      <!-- Benchmark Content (sub-tab) -->
+      <template v-if="activeRiskSubTab === 'benchmark'">
       <div class="card" style="margin-bottom: 12px;">
         <div class="card-header">
           <span class="card-title">Benchmark Configuration</span>
@@ -1229,10 +1189,15 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         <p>Select a factor and click <strong>Compare</strong> to see performance vs benchmark.</p>
         <p class="hint">Supports CSI 300 (000300), CSI 500 (000905), CSI 1000 (000852).</p>
       </div>
+      </template> <!-- End benchmark sub-tab -->
+    </div> <!-- End riskprofile tab -->
+
+    <!-- Cross-page navigation -->
+    <AnalysisQuickJump v-if="factorName" :factors="[factorName]" />
+    </template> <!-- End !portfolioMode -->
     </div>
-    </template>
-  </div>
-</template>
+  </template>
+</template> <!-- Root close -->
 
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
@@ -1342,4 +1307,13 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .btn-success { background: var(--green, #059669); color: white; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; }
+
+/* Sub-tabs within merged tabs */
+.sub-tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.sub-tab {
+  padding: 5px 12px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg); color: var(--text2); cursor: pointer; font-size: 11px;
+}
+.sub-tab:hover:not(.active) { background: var(--hover); }
+.sub-tab.active { background: var(--primary); color: white; border-color: var(--primary); }
 </style>

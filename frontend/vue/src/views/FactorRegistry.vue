@@ -6,6 +6,7 @@ import { useListData, usePolling } from '../composables'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Pagination from '../components/Pagination.vue'
 import ResearchWorkflowNav from '../components/ResearchWorkflowNav.vue'
+import BatchActionBar from '@/components/BatchActionBar.vue'
 
 interface Factor {
   id: string; factor: string; category: string; description: string
@@ -649,6 +650,31 @@ function logClass(msg: string) {
   return ''
 }
 
+// ── Change History ──
+const showChangeHistory = ref(false)
+const changeHistoryFactor = ref('')
+const changeHistory = ref<any[]>([])
+const changeHistoryLoading = ref(false)
+
+async function viewChangeHistory(factorName: string) {
+  changeHistoryFactor.value = factorName
+  changeHistory.value = []
+  showChangeHistory.value = true
+  changeHistoryLoading.value = true
+  try {
+    const resp = await factorsApi.changeLog(factorName, 50) as any
+    changeHistory.value = resp.changes || []
+  } catch { changeHistory.value = [] }
+  finally { changeHistoryLoading.value = false }
+}
+
+function changeTypeLabel(type: string) {
+  const labels: Record<string, string> = { status: 'Status', workflow_stage: 'Stage' }
+  return labels[type] || type
+}
+
+function fmtChangeDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
+
 function toggleFactorSelection(name: string) {
   const s = selectedFactors.value
   if (s.has(name)) s.delete(name); else s.add(name)
@@ -679,6 +705,51 @@ function batchAnalyzeFromRegistry() {
   } else {
     // Open in Factor Comparison for multi-factor analysis
     router.push({ path: '/factor-comparison', query: { factors: Array.from(selectedFactors.value).join(',') } })
+  }
+}
+
+// ── Recycle Bin ──
+const showTrash = ref(false)
+const deletedFactors = ref<any[]>([])
+const trashLoading = ref(false)
+const trashSearch = ref('')
+
+const filteredDeletedFactors = computed(() => {
+  if (!trashSearch.value.trim()) return deletedFactors.value
+  const q = trashSearch.value.toLowerCase()
+  return deletedFactors.value.filter(f =>
+    f.factor_name.toLowerCase().includes(q) ||
+    f.category?.toLowerCase().includes(q) ||
+    f.source?.toLowerCase().includes(q)
+  )
+})
+
+async function loadTrash() {
+  trashLoading.value = true
+  try {
+    const resp = await factorsApi.listDeleted() as any
+    deletedFactors.value = (resp.factors || []).filter((f: any) => f.deleted_at || f.status === 'inactive')
+  } catch { /* ignored */ }
+  finally { trashLoading.value = false }
+}
+
+async function restoreFactor(factorName: string) {
+  try {
+    await factorsApi.undoDelete(factorName)
+    await loadTrash()
+    await loadFactors()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || 'Failed to restore')
+  }
+}
+
+async function permanentlyDelete(factorName: string) {
+  if (!confirm(`Permanently delete "${factorName}"? This cannot be undone.`)) return
+  try {
+    await factorsApi.delete(factorName, true) // hard delete
+    await loadTrash()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || 'Failed to delete')
   }
 }
 
@@ -732,6 +803,46 @@ function compareFamily(f: Factor) {
       <div class="progress-fill" :style="{ width: computeProgress + '%' }"></div>
       <span class="progress-pct">{{ computeProgress }}%</span>
     </div>
+
+    <!-- Tab bar: Active / Trash -->
+    <div class="registry-tabs">
+      <button class="reg-tab" :class="{ active: !showTrash }" @click="showTrash = false">
+        📋 Active Factors
+      </button>
+      <button class="reg-tab" :class="{ active: showTrash }" @click="showTrash = true; loadTrash()">
+        🗑 Trash ({{ deletedFactors.length }})
+      </button>
+    </div>
+
+    <!-- ═══ Trash View ═══ -->
+    <template v-if="showTrash">
+      <div class="trash-toolbar" v-if="deletedFactors.length > 0">
+        <input v-model="trashSearch" type="text" class="search-input" placeholder="Search deleted factors..." />
+      </div>
+      <div v-if="trashLoading" class="loading">Loading deleted factors...</div>
+      <div v-else-if="filteredDeletedFactors.length === 0 && deletedFactors.length === 0" class="empty-state">Trash is empty.</div>
+      <div v-else-if="filteredDeletedFactors.length === 0" class="empty-state">No deleted factors match your search.</div>
+      <div v-else class="card table-card">
+        <table class="af">
+          <thead><tr><th>Factor</th><th>Category</th><th>Source</th><th>Deleted</th><th>Actions</th></tr></thead>
+          <tbody>
+            <tr v-for="f in filteredDeletedFactors" :key="f.factor_name" class="deleted-row">
+              <td class="mono">{{ f.factor_name }}</td>
+              <td><span class="badge" :class="'cat-' + f.category?.toLowerCase().replace(/\s+/g, '-')">{{ f.category }}</span></td>
+              <td>{{ f.source }}</td>
+              <td class="mono">{{ f.deleted_at?.slice(0, 16)?.replace('T', ' ') || f.updated_at?.slice(0, 16)?.replace('T', ' ') }}</td>
+              <td class="actions-cell">
+                <button class="btn btn-xs btn-restore" @click="restoreFactor(f.factor_name)">↩ Restore</button>
+                <button class="btn btn-xs btn-danger" @click="permanentlyDelete(f.factor_name)">🗑 Delete</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <!-- ═══ Active View ═══ -->
+    <template v-if="!showTrash">
 
     <div class="toolbar">
       <input v-model="searchQuery" type="text" class="search-input" placeholder="Search factors..." />
@@ -844,12 +955,15 @@ function compareFamily(f: Factor) {
               <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="View IC Analysis">IC</button>
               <button class="btn btn-xs btn-backtest" @click="router.push(`/factor/${encodeURIComponent(f.factor)}/backtest`)" title="Backtest">BT</button>
               <button v-if="getFamily(f.factor)?.count >= 2" class="btn btn-xs" @click="compareFamily(f)" title="Compare all family variants">Fam</button>
+              <button class="btn btn-xs btn-history" @click="viewChangeHistory(f.factor)" title="View change history">📋</button>
               <button class="btn btn-xs btn-danger" @click="deleteFactor(f)" title="Delete">Del</button>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
+
+    </template> <!-- End Active View -->
 
     <!-- Save Preset Modal -->
     <div v-if="showSavePreset" class="modal-overlay" @click.self="showSavePreset = false">
@@ -919,6 +1033,29 @@ function compareFamily(f: Factor) {
           </div>
           <div v-if="!modalLogs.length" class="empty">No logs available.</div>
         </div>
+      </div>
+    </div>
+
+    <!-- Change History Modal -->
+    <div v-if="showChangeHistory" class="modal-overlay" @click.self="showChangeHistory = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>📋 Change History — {{ changeHistoryFactor }}</h3>
+          <button class="close-btn" @click="showChangeHistory = false">✕</button>
+        </div>
+        <div v-if="changeHistoryLoading" class="empty">Loading...</div>
+        <div v-else-if="!changeHistory.length" class="empty">No changes recorded yet.</div>
+        <table v-else class="af change-log-table">
+          <thead><tr><th>Time</th><th>Type</th><th>Old</th><th>New</th></tr></thead>
+          <tbody>
+            <tr v-for="c in changeHistory" :key="c.id">
+              <td class="mono">{{ fmtChangeDate(c.created_at) }}</td>
+              <td><span class="change-type">{{ changeTypeLabel(c.change_type) }}</span></td>
+              <td class="mono">{{ c.old_value ? JSON.stringify(c.old_value) : '—' }}</td>
+              <td class="mono">{{ c.new_value ? JSON.stringify(c.new_value) : '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -1223,4 +1360,25 @@ function compareFamily(f: Factor) {
 .expr-table th { text-align: left; padding: 3px 6px; color: var(--text2); font-weight: 600; font-size: 10px; border-bottom: 1px solid var(--border); }
 .expr-table td { padding: 2px 6px; border-bottom: 1px solid var(--border); }
 .success-msg { font-size: 11px; color: #059669; margin-top: 8px; }
+
+/* Change History */
+.btn-history { background: rgba(245,158,11,0.15); color: #f59e0b; }
+.btn-history:hover { background: rgba(245,158,11,0.3); }
+.change-log-table { font-size: 11px; width: 100%; }
+.change-log-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.change-type { font-size: 10px; padding: 1px 6px; background: rgba(64,158,255,0.15); color: var(--primary); border-radius: 3px; }
+
+/* Registry Tabs */
+.registry-tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.reg-tab { padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px 6px 0 0; background: var(--card); color: var(--text2); cursor: pointer; font-size: 12px; }
+.reg-tab.active { background: var(--primary); color: white; border-color: var(--primary); }
+.reg-tab:hover:not(.active) { background: var(--hover); }
+
+/* Trash View */
+.deleted-row { opacity: 0.6; }
+.deleted-row:hover { opacity: 1; }
+.btn-restore { background: rgba(5,150,105,0.15); color: #059669; }
+.btn-restore:hover { background: rgba(5,150,105,0.3); }
+.trash-toolbar { display: flex; gap: 8px; margin-bottom: 8px; }
+.trash-toolbar .search-input { max-width: 300px; }
 </style>

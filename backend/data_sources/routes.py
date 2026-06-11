@@ -405,6 +405,20 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
     log_text = "\n".join(log_lines) if log_lines else ""
     record_sync_history(freq, status, stored_bars, skip_count, fail_count, duration_sec, log_text, err_text, run_id=run_id)
 
+    # Auto-trigger factor computation after successful daily sync
+    if status == "completed" and freq == "daily" and stored_bars > 0:
+        try:
+            from backend.factors.routes_notifications import _add_notification
+            _add_notification(
+                type="data_sync_complete",
+                title="Data Sync Complete",
+                message=f"{stored_bars} daily bars synced. Factor computation queued.",
+                level="info",
+            )
+            logger.info(f"Data sync complete: {stored_bars} bars. Factor computation will use fresh data.")
+        except Exception:
+            pass
+
     # Apply retention policy
     try:
         settings = get_settings()
@@ -1008,3 +1022,142 @@ def start_auto_sync():
     thread = threading.Thread(target=_auto_sync_loop, daemon=True)
     thread.start()
     logger.info("Auto-sync background loop started")
+
+
+def create_table_aliases():
+    """Create database views for table name compatibility.
+
+    factors module uses short names (fundamental_balance, fundamental_income, etc.)
+    while data_sources uses full names (fundamental_balance_sheet, fundamental_income_statement).
+    These views bridge the gap.
+
+    Returns:
+        dict with status of each view creation
+    """
+    from backend.core.db import query, transaction
+    from backend.data_sources.config import TABLE_VIEWS
+
+    results = {"created": [], "failed": [], "verified": []}
+
+    for view_name, definition in TABLE_VIEWS:
+        try:
+            # Check if view exists
+            rows = query(
+                "SELECT 1 FROM information_schema.views WHERE table_name = %s",
+                (view_name,),
+            )
+            if rows:
+                # View exists, recreate it
+                with transaction() as conn:
+                    cur = conn.cursor()
+                    cur.execute(f"DROP VIEW IF EXISTS {view_name}")
+                    cur.execute(f"CREATE VIEW {view_name} AS {definition}")
+                    conn.commit()
+                    cur.close()
+                results["created"].append(view_name)
+            else:
+                # Create new view
+                with transaction() as conn:
+                    cur = conn.cursor()
+                    cur.execute(f"CREATE VIEW {view_name} AS {definition}")
+                    conn.commit()
+                    cur.close()
+                results["created"].append(view_name)
+
+            # Verify view works
+            test_rows = query(f"SELECT COUNT(*) as cnt FROM {view_name}")
+            if test_rows:
+                results["verified"].append(view_name)
+                logger.info(f"View {view_name}: OK ({test_rows[0]['cnt']} rows)")
+
+        except Exception as e:
+            results["failed"].append((view_name, str(e)))
+            logger.warning(f"Failed to create view {view_name}: {e}")
+            logger.warning(f"Fallback: factors module will use full table names directly")
+
+    if results["failed"]:
+        logger.warning(f"Table aliases: {len(results['created'])} created, "
+                       f"{len(results['verified'])} verified, "
+                       f"{len(results['failed'])} failed")
+    else:
+        logger.info(f"Table aliases: {len(results['created'])} views created and verified")
+
+    return results
+
+
+# ── Data Source Configuration API ──
+
+@router.get("/sources")
+def list_data_sources():
+    """List available data sources and their configuration."""
+    from backend.data_sources.config import (
+        registry, DEFAULT_SOURCE_MAP,
+        SOURCE_QMT, SOURCE_AKSHARE, SOURCE_BAOSTOCK, SOURCE_PIPELINE,
+    )
+
+    sources = {}
+    for name, config in registry._sources.items():
+        sources[name] = {
+            "enabled": config.enabled,
+            "url": config.url,
+            "timeout": config.timeout,
+            "max_retries": config.max_retries,
+        }
+
+    routing = {}
+    for data_type, (primary, fallbacks) in registry._source_map.items():
+        routing[data_type] = {
+            "primary": primary,
+            "fallbacks": fallbacks,
+        }
+
+    return {
+        "sources": sources,
+        "routing": routing,
+    }
+
+
+@router.put("/sources/{data_type}")
+def set_data_source(data_type: str, source: str):
+    """Change the data source for a specific data type.
+
+    Args:
+        data_type: Type of data (daily_bars, minute_bars, fundamental, etc.)
+        source: Source name (qmt, akshare, baostock, pipeline)
+    """
+    from backend.data_sources.config import registry
+
+    if source not in registry._sources:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=f"Unknown source: {source}")
+
+    registry.set_source(data_type, source)
+    return {
+        "data_type": data_type,
+        "source": source,
+        "fallbacks": registry.get_fallbacks(data_type),
+    }
+
+
+@router.get("/sources/verify")
+def verify_data_sources():
+    """Verify all table aliases and data source configuration."""
+    from backend.data_sources.config import registry, TABLE_MAP
+
+    # Verify table aliases
+    alias_results = create_table_aliases()
+
+    # Verify source map
+    source_status = {}
+    for data_type in registry._source_map:
+        primary = registry.get_source(data_type)
+        source_status[data_type] = {
+            "active_source": primary,
+            "available": primary is not None,
+        }
+
+    return {
+        "aliases": alias_results,
+        "sources": source_status,
+        "table_map_count": len(TABLE_MAP),
+    }

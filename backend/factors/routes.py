@@ -15,20 +15,11 @@ All sub-routers use APIRouter() (no prefix) and are included here.
 The parent router provides the /api/factor prefix.
 """
 
-import json
 import logging
-import uuid
-from datetime import datetime
-from typing import Optional
 
-import numpy as np
-import pandas as pd
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
-from backend.factors.services import (
-    _resolve_factor_formula, _infer_category, _describe_factor,
-    _safe_float, _sanitize, _compute_factor_quality_score,
-)
+from backend.factors.services import _describe_factor, _infer_category
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/factor", tags=["factor"])
@@ -46,6 +37,127 @@ def _run_migrations():
          "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS workflow_stage TEXT DEFAULT 'discovery'"),
         ("factor_registry factor_type",
          "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series'"),
+        ("factor_registry updated_at",
+         "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()"),
+        ("factor_registry source_detail",
+         "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS source_detail JSONB DEFAULT '{}'"),
+        ("factor_registry deleted_at",
+         "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL"),
+        ("factor_change_log table",
+         """CREATE TABLE IF NOT EXISTS factor_change_log (
+            id BIGSERIAL PRIMARY KEY,
+            factor_name TEXT NOT NULL,
+            change_type TEXT NOT NULL DEFAULT 'update',
+            old_value JSONB,
+            new_value JSONB,
+            changed_by TEXT DEFAULT 'system',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          )"""),
+
+        # ── Performance Indexes (DB1-DB3) ──
+        ("idx factor_values lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_values_lookup ON factor_values (factor_name, instrument, date)"),
+        ("idx factor_ic_metrics lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_ic_metrics_lookup ON factor_ic_metrics (factor_name, stock_pool)"),
+        ("idx factor_ic_timeseries lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_ic_timeseries_lookup ON factor_ic_timeseries (factor_name, stock_pool, date)"),
+        ("idx factor_analysis_cache lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_analysis_cache_lookup ON factor_analysis_cache (factor_name, stock_pool)"),
+        ("idx factor_economic_cache lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_economic_cache_lookup ON factor_economic_cache (factor_name, stock_pool)"),
+        ("idx factor_backtest_cache lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_backtest_cache_lookup ON factor_backtest_cache (factor_name, stock_pool)"),
+        ("idx factor_registry deleted",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_registry_deleted ON factor_registry (deleted_at) WHERE deleted_at IS NOT NULL"),
+        ("idx factor_monitoring_log factor",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_monitoring_log_factor ON factor_monitoring_log (factor_name, check_date DESC)"),
+        ("idx compute_jobs status",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_compute_jobs_status ON compute_jobs (status, created_at DESC)"),
+        ("idx compute_job_logs job",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_compute_job_logs_job ON compute_job_logs (job_id, id)"),
+        ("idx daily_bars symbol_date",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_bars_symbol_date ON daily_bars (symbol, date)"),
+        ("idx stock_pools name",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stock_pools_name ON stock_pools (name)"),
+        ("idx factor_registry factor_name",
+         "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_registry_factor_name ON factor_registry (factor_name)"),
+        ("idx compute_jobs stock_pool",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_compute_jobs_stock_pool ON compute_jobs (stock_pool, created_at DESC)"),
+        ("idx factor_analysis_jobs type_status",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_analysis_jobs_lookup ON factor_analysis_jobs (type, status, created_at DESC)"),
+        ("idx factor_values date",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_values_date ON factor_values (date DESC)"),
+
+        # ── Missing Tables (DI1-DI2) ──
+        ("live_factor_ic table",
+         """CREATE TABLE IF NOT EXISTS live_factor_ic (
+            id BIGSERIAL PRIMARY KEY,
+            factor_name TEXT NOT NULL,
+            stock_pool TEXT DEFAULT '',
+            date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            ic_value FLOAT,
+            n_days INTEGER,
+            source TEXT DEFAULT 'trading_terminal',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          )"""),
+        ("idx live_factor_ic lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_live_factor_ic_lookup ON live_factor_ic (factor_name, date DESC)"),
+
+        ("factor_alerts table",
+         """CREATE TABLE IF NOT EXISTS factor_alerts (
+            id BIGSERIAL PRIMARY KEY,
+            factor_name TEXT NOT NULL,
+            stock_pool TEXT DEFAULT '',
+            alert_type TEXT NOT NULL DEFAULT 'ic_drift',
+            severity TEXT NOT NULL DEFAULT 'warning',
+            message TEXT DEFAULT '',
+            details JSONB DEFAULT '{}',
+            acknowledged BOOLEAN DEFAULT FALSE,
+            acknowledged_at TIMESTAMPTZ,
+            acknowledged_by TEXT DEFAULT '',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          )"""),
+        ("idx factor_alerts active",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_alerts_active ON factor_alerts (factor_name, acknowledged, created_at DESC) WHERE acknowledged = FALSE"),
+
+        ("factor_versions table",
+         """CREATE TABLE IF NOT EXISTS factor_versions (
+            id BIGSERIAL PRIMARY KEY,
+            factor_name TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            expression TEXT,
+            category TEXT,
+            description TEXT,
+            source_detail JSONB DEFAULT '{}',
+            created_by TEXT DEFAULT 'system',
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            UNIQUE(factor_name, version)
+          )"""),
+
+        ("factor_synthesis_results table",
+         """CREATE TABLE IF NOT EXISTS factor_synthesis_results (
+            id TEXT PRIMARY KEY,
+            expression TEXT NOT NULL,
+            factor_name TEXT NOT NULL,
+            base_factors JSONB NOT NULL DEFAULT '[]',
+            method TEXT DEFAULT 'manual',  -- manual, genetic, evolved
+            ic_mean FLOAT,
+            ic_ir FLOAT,
+            n_dates INTEGER,
+            fitness_score FLOAT,
+            created_by TEXT DEFAULT 'system',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          )"""),
+
+        # ── Auto-cleanup policies (DB4) ──
+        ("compute_job_logs cleanup",
+         """DO $$ BEGIN
+            DELETE FROM compute_job_logs WHERE log_ts < NOW() - INTERVAL '30 days';
+          EXCEPTION WHEN OTHERS THEN NULL; END $$"""),
+        ("factor_analysis_jobs cleanup",
+         """DO $$ BEGIN
+            DELETE FROM factor_analysis_jobs WHERE created_at < NOW() - INTERVAL '90 days' AND status = 'completed';
+          EXCEPTION WHEN OTHERS THEN NULL; END $$"""),
     ]
     for name, sql in migrations:
         try:
@@ -185,7 +297,65 @@ def _run_migrations():
                 logger.warning(f"Migration failed for {name}: {e}")
 
 
-_run_migrations()
+def run_migrations() -> dict:
+    """Run all pending database migrations. Returns status summary.
+
+    Called explicitly via POST /api/system/migrate or on startup for
+    backward compatibility. Returns dict with created/skipped/failed counts.
+    """
+    results = {"created": [], "skipped": [], "failed": []}
+    # Re-run the migration logic but track results
+    from backend.core.db import transaction
+
+    migration_sqls = [
+        ("factor_registry status",
+         "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'active'"),
+        ("factor_registry workflow_stage",
+         "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS workflow_stage TEXT DEFAULT 'discovery'"),
+        ("idx factor_values lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_values_lookup ON factor_values (factor_name, instrument, date)"),
+        ("idx factor_ic_metrics lookup",
+         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_factor_ic_metrics_lookup ON factor_ic_metrics (factor_name, stock_pool)"),
+        ("live_factor_ic table",
+         """CREATE TABLE IF NOT EXISTS live_factor_ic (
+            id BIGSERIAL PRIMARY KEY, factor_name TEXT NOT NULL,
+            stock_pool TEXT DEFAULT '', date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            ic_value FLOAT, n_days INTEGER, source TEXT DEFAULT 'trading_terminal',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          )"""),
+        ("factor_alerts table",
+         """CREATE TABLE IF NOT EXISTS factor_alerts (
+            id BIGSERIAL PRIMARY KEY, factor_name TEXT NOT NULL,
+            stock_pool TEXT DEFAULT '', alert_type TEXT NOT NULL DEFAULT 'ic_drift',
+            severity TEXT NOT NULL DEFAULT 'warning', message TEXT DEFAULT '',
+            details JSONB DEFAULT '{}', acknowledged BOOLEAN DEFAULT FALSE,
+            acknowledged_at TIMESTAMPTZ, acknowledged_by TEXT DEFAULT '',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+          )"""),
+    ]
+
+    for name, sql in migration_sqls:
+        try:
+            with transaction() as conn:
+                cur = conn.cursor()
+                cur.execute(sql)
+                conn.commit()
+                cur.close()
+            results["created"].append(name)
+        except Exception as e:
+            if "already exists" in str(e).lower() or "duplicate" in str(e).lower():
+                results["skipped"].append(name)
+            else:
+                results["failed"].append({"name": name, "error": str(e)})
+
+    return results
+
+
+# Backward compatibility: run migrations on import (will be removed in future)
+try:
+    _run_migrations()
+except Exception:
+    pass
 
 
 # ── Include sub-routers ──────────────────────────────────────────────
@@ -193,16 +363,19 @@ _run_migrations()
 # Routes are already /path format, so they mount correctly under /api/factor.
 
 from backend.factors import (
-    routes_core,
-    routes_management,
-    routes_fundamental,
-    routes_compute,
+    routes_advanced,
     routes_analysis,
+    routes_compute,
+    routes_core,
+    routes_custom,
+    routes_fundamental,
+    routes_live_gap,
+    routes_management,
     routes_mining,
+    routes_notifications,
     routes_portfolio,
     routes_risk,
-    routes_custom,
-    routes_advanced,
+    routes_synthesis,
 )
 
 for sub in [
@@ -216,7 +389,68 @@ for sub in [
     routes_mining,
     routes_portfolio,
     routes_risk,
+    routes_notifications, # notifications (read-only, no conflicts)
+    routes_synthesis,     # factor synthesis (must be before {factor_name} catch-all)
+    routes_live_gap,      # live-backtest gap analysis
 ]:
     router.include_router(sub.router)
 
+
+# ── Rate Limiting Middleware ──────────────────────────────────────
+
+from fastapi import Request
+
+from backend.factors.rate_limiter import check_rate_limit, get_limit_for_endpoint
+
+
+@router.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    """Apply rate limiting to all factor API endpoints."""
+    client_ip = request.client.host if request.client else "unknown"
+    endpoint = request.url.path
+
+    # Only limit write operations (POST/PUT/DELETE/PATCH)
+    if request.method in ("GET", "OPTIONS"):
+        return await call_next(request)
+
+    limit = get_limit_for_endpoint(endpoint)
+    allowed, info = check_rate_limit(client_ip, endpoint, limit=limit)
+
+    if not allowed:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            status_code=429,
+            content={
+                "detail": f"Rate limit exceeded. Try again in {info['retry_after']}s.",
+                "limit": info["limit"],
+                "retry_after": info["retry_after"],
+            },
+            headers={
+                "X-RateLimit-Limit": str(info["limit"]),
+                "X-RateLimit-Remaining": str(info["remaining"]),
+                "Retry-After": str(info["retry_after"]),
+            },
+        )
+
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(info["limit"])
+    response.headers["X-RateLimit-Remaining"] = str(info["remaining"])
+    return response
+
+
 # The `router` object is what gets included in dashboard/app.py
+
+# ── Optional Auth Dependency (for production) ─────────────────────
+
+def _get_auth_dependency():
+    """Get auth dependency — returns no-op in dev, real auth in prod."""
+    import os
+    if os.getenv("DEV_MODE", "true").lower() == "true":
+        return lambda: {"username": "dev", "role": "admin"}
+    try:
+        from backend.auth.routes import require_admin
+        return require_admin
+    except ImportError:
+        return lambda: {"username": "unknown", "role": "admin"}
+
+FACTOR_AUTH = _get_auth_dependency()

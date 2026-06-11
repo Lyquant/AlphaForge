@@ -1,7 +1,9 @@
 """Factor core routes — list, register, detail, delete, status."""
 
+import json
 import logging
 import uuid
+from datetime import datetime
 
 import numpy as np
 from fastapi import APIRouter, HTTPException
@@ -15,11 +17,11 @@ router = APIRouter()
 
 
 @router.get("/")
-def list_factors(limit: int = 200, factor_type: str = ""):
+def list_factors(limit: int = 200, factor_type: str = "", include_deleted: bool = False):
     """List factors from factor_registry."""
     from backend.core.db import query
 
-    where = "WHERE 1=1"
+    where = "WHERE deleted_at IS NULL" if not include_deleted else "WHERE 1=1"
     params: list = [limit]
     if factor_type:
         where += " AND factor_type = %s"
@@ -61,9 +63,14 @@ def register_factor(
         return {"status": "exists", "factor_name": factor_name, "id": existing["factor_id"]}
 
     factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
+    source_detail = json.dumps({
+        "source_type": "manual",
+        "registered_at": datetime.now().isoformat(),
+        "registered_by": "user",
+    })
     execute(
-        "INSERT INTO factor_registry (factor_id, factor_name, category, description, source) VALUES (%s, %s, %s, %s, %s)",
-        (factor_id, factor_name, category, description, source),
+        "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, source_detail) VALUES (%s, %s, %s, %s, %s, %s)",
+        (factor_id, factor_name, category, description, source, source_detail),
     )
     return {"status": "created", "factor_name": factor_name, "id": factor_id}
 
@@ -71,33 +78,70 @@ def register_factor(
 @router.patch("/status/{factor_name}")
 def update_factor_status(factor_name: str, status: str):
     """Toggle factor status between active/inactive."""
-    from backend.core.db import execute
+    from backend.core.db import execute, query
 
     if status not in ("active", "inactive"):
         raise HTTPException(status_code=400, detail="status must be 'active' or 'inactive'")
-    execute("UPDATE factor_registry SET status = %s WHERE factor_name = %s", (status, factor_name))
+
+    # Get old value for change log
+    old = query("SELECT status FROM factor_registry WHERE factor_name = %s", (factor_name,))
+    old_status = old[0]["status"] if old else None
+
+    execute("UPDATE factor_registry SET status = %s, updated_at = NOW() WHERE factor_name = %s", (status, factor_name))
+
+    # Log change
+    try:
+        execute(
+            "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value) "
+            "VALUES (%s, 'status', %s, %s)",
+            (factor_name, f'{{"status": "{old_status}"}}', f'{{"status": "{status}"}}'),
+        )
+    except Exception:
+        pass
+
     return {"factor_name": factor_name, "status": status}
 
 
 @router.delete("/{factor_name}")
-def delete_factor(factor_name: str):
-    """Delete a factor from registry and all associated data."""
+def delete_factor(factor_name: str, hard: bool = False):
+    """Soft-delete a factor (set deleted_at). Pass hard=true for permanent deletion."""
     from backend.core.db import execute, query
+    from datetime import datetime
 
-    rows = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
+    rows = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s AND deleted_at IS NULL", (factor_name,))
     if not rows:
         raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
 
-    execute("DELETE FROM factor_peer_correlation WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_economic_cache WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_analysis_cache WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_backtest_cache WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_ic_timeseries WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_ic_metrics WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_values WHERE factor_name = %s", (factor_name,))
-    execute("DELETE FROM factor_registry WHERE factor_name = %s", (factor_name,))
+    if hard:
+        # Permanent deletion — wrapped in transaction for atomicity
+        from backend.core.db import transaction
+        with transaction() as conn:
+            cur = conn.cursor()
+            for table in ['factor_peer_correlation', 'factor_economic_cache',
+                          'factor_analysis_cache', 'factor_backtest_cache',
+                          'factor_ic_timeseries', 'factor_ic_metrics',
+                          'factor_values', 'factor_registry']:
+                cur.execute(f"DELETE FROM {table} WHERE factor_name = %s", (factor_name,))
+            conn.commit()
+            cur.close()
+        return {"deleted": factor_name, "status": "ok", "hard": True}
+    else:
+        # Soft delete
+        execute("UPDATE factor_registry SET deleted_at = NOW(), status = 'inactive' WHERE factor_name = %s", (factor_name,))
+        return {"deleted": factor_name, "status": "ok", "hard": False, "note": "Factor soft-deleted. Use undo-delete to restore."}
 
-    return {"deleted": factor_name, "status": "ok"}
+
+@router.post("/{factor_name}/undo-delete")
+def undo_delete_factor(factor_name: str):
+    """Restore a soft-deleted factor."""
+    from backend.core.db import execute, query
+
+    rows = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s AND deleted_at IS NOT NULL", (factor_name,))
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found or not deleted")
+
+    execute("UPDATE factor_registry SET deleted_at = NULL, status = 'active' WHERE factor_name = %s", (factor_name,))
+    return {"factor_name": factor_name, "status": "restored"}
 
 
 @router.get("/{factor_name}")

@@ -205,6 +205,60 @@ def rerun_analysis_job(job_id: str):
     return {"id": new_id, "status": "created"}
 
 
+@router.get("/analysis-jobs/compare")
+def compare_analysis_jobs(job_ids: str):
+    """Compare multiple analysis jobs side by side.
+
+    Takes comma-separated job IDs and extracts key metrics
+    from each job's result for easy comparison.
+    """
+    from backend.core.db import query
+
+    ids = [x.strip() for x in job_ids.split(',') if x.strip()]
+    if len(ids) < 2:
+        raise HTTPException(status_code=400, detail="Need at least 2 job IDs to compare")
+    if len(ids) > 10:
+        raise HTTPException(status_code=400, detail="Maximum 10 jobs per comparison")
+
+    results = []
+    for jid in ids:
+        row = query("SELECT id, type, name, params, result, status, created_at FROM factor_analysis_jobs WHERE id = %s", (jid,))
+        if not row:
+            results.append({"id": jid, "error": "Not found"})
+            continue
+
+        r = row[0]
+        result = r["result"] if isinstance(r["result"], dict) else (json.loads(r["result"]) if r["result"] else {})
+
+        # Extract key metrics
+        stats = result.get("stats", {}) or result.get("ic_stats", {}) or {}
+        ic_stats = result.get("ic_stats", {}) or {}
+
+        results.append({
+            "id": r["id"],
+            "type": r["type"],
+            "name": r["name"],
+            "status": r["status"],
+            "created_at": str(r["created_at"]) if r.get("created_at") else None,
+            "params": r["params"],
+            "metrics": {
+                "ic_mean": ic_stats.get("ic_mean") or stats.get("ic_mean"),
+                "ic_ir": ic_stats.get("ic_ir") or stats.get("ic_ir"),
+                "hit_rate": ic_stats.get("ic_positive_ratio") or stats.get("hit_rate"),
+                "ls_annualized": stats.get("ls_annualized"),
+                "ls_sharpe": stats.get("ls_sharpe"),
+                "max_drawdown": stats.get("max_drawdown"),
+                "quality_score": ic_stats.get("quality_score"),
+                "n_periods": result.get("n_periods"),
+                "total_return": result.get("total_return"),
+                "alpha": result.get("alpha"),
+                "r_squared": result.get("r_squared"),
+            },
+        })
+
+    return {"jobs": results, "count": len(results)}
+
+
 # (factor detail moved to routes_core.py)
 
 # ── Production-Grade Extensions ──────────────────────────────────────

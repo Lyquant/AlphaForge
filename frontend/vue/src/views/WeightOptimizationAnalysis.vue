@@ -9,6 +9,9 @@ import * as echarts from 'echarts'
 import { factorsApi, advancedAnalysisApi, analysisJobsApi } from '@/services/factors'
 import { useStatusColor, useFormatting } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -173,6 +176,56 @@ async function runOptimization() {
   } finally { loading.value = false }
 }
 
+// ── Run All Methods Comparison ──
+const allMethodsResults = ref<any[]>([])
+const allMethodsLoading = ref(false)
+
+async function runAllMethods() {
+  if (selectedFactors.value.length < 2) { error.value = 'Select at least 2 factors'; return }
+  allMethodsLoading.value = true; error.value = ''
+  allMethodsResults.value = []
+
+  const methods = ['equal_weight', 'ic_weight', 'ir_weight', 'mvo', 'risk_parity']
+  const promises = methods.map(async (method) => {
+    try {
+      const resp = await advancedAnalysisApi.optimizeWeights({
+        factors: selectedFactors.value,
+        stock_pool: stockPool.value || undefined,
+        method,
+        risk_aversion: 3.0,
+        max_weight: 0.5,
+      }) as any
+      return { method, result: resp, ok: true }
+    } catch (e: any) {
+      return { method, error: e?.response?.data?.detail, ok: false }
+    }
+  })
+
+  const results = await Promise.all(promises)
+  allMethodsResults.value = results
+  optMethod.value = results.find(r => r.ok && r.result?.portfolio_metrics?.sharpe_ratio)?.method || 'equal_weight'
+  result.value = results.find(r => r.ok)?.result || null
+
+  // Save best to history
+  const best = results.find(r => r.ok && r.result?.portfolio_metrics?.sharpe_ratio)
+  if (best) {
+    await analysisJobsApi.create({
+      type: 'weight_optimization',
+      name: `All Methods: ${selectedFactors.value.join(', ')} (best: ${best.method.toUpperCase()})`,
+      params: { factors: selectedFactors.value, stock_pool: stockPool.value, method: 'all' },
+      result: { all_methods: results.filter(r => r.ok).map(r => ({ method: r.method, metrics: r.result?.portfolio_metrics })) },
+    })
+    await loadJobs()
+  }
+
+  await nextTick()
+  setTimeout(renderChart, 100)
+  allMethodsLoading.value = false
+}
+    error.value = e?.response?.data?.detail || 'Optimization failed'
+  } finally { loading.value = false }
+}
+
 async function loadJobDetail(id: string) {
   try {
     const resp = await analysisJobsApi.get(id) as any
@@ -231,6 +284,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Weight Optimization</h2>
@@ -313,11 +367,33 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
           <div class="stat-summary">
             Portfolio — Return: {{ (result.portfolio_metrics?.total_return * 100).toFixed(2) }}% | Annual: {{ (result.portfolio_metrics?.annual_return * 100).toFixed(2) }}% | Vol: {{ (result.portfolio_metrics?.annual_volatility * 100).toFixed(2) }}% | Sharpe: {{ result.portfolio_metrics?.sharpe_ratio?.toFixed(2) }}
           </div>
+          <button class="btn btn-xs btn-compare" style="margin-top: 8px;" :disabled="allMethodsLoading" @click="runAllMethods">
+            {{ allMethodsLoading ? 'Running...' : allMethodsResults.length > 0 ? '↻ Re-run All 5' : '⚖️ Compare All 5 Methods' }}
+          </button>
+        </div>
+
+        <!-- All Methods Comparison -->
+        <div v-if="allMethodsResults.length > 0" class="card" style="margin-top: 12px;">
+          <div class="card-title">All Methods Comparison</div>
+          <table class="af compare-table">
+            <thead><tr><th>Method</th><th>Sharpe</th><th>Ann Return</th><th>Ann Vol</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr v-for="r in allMethodsResults" :key="r.method" :class="{ 'best-row': r.method === optMethod && r.ok }">
+                <td class="mono">{{ methodLabels[r.method] || r.method }}</td>
+                <td class="mono" :class="r.ok && r.result?.portfolio_metrics?.sharpe_ratio >= 1 ? 'positive' : ''">{{ r.ok ? r.result?.portfolio_metrics?.sharpe_ratio?.toFixed(2) ?? '—' : '—' }}</td>
+                <td class="mono">{{ r.ok ? (r.result?.portfolio_metrics?.annual_return * 100)?.toFixed(2) + '%' : '—' }}</td>
+                <td class="mono">{{ r.ok ? (r.result?.portfolio_metrics?.annual_volatility * 100)?.toFixed(2) + '%' : '—' }}</td>
+                <td>{{ r.ok ? '✅' : '❌' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
 
         <div class="chart-row">
           <div class="card chart-card"><div id="opt-chart" style="height: 320px;"></div></div>
         </div>
+
+        <AnalysisQuickJump :factors="selectedFactors.length > 0 ? selectedFactors : Object.keys(result.weights || {})" />
       </template>
 
       <template v-if="currentView === 'create' && !loading && !result">
@@ -417,4 +493,10 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .btn-primary { background: var(--primary); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+.btn-compare { background: rgba(168,85,247,0.15); color: #c084fc; }
+.btn-compare:hover { background: rgba(168,85,247,0.3); }
+.compare-table { width: 100%; font-size: 11px; }
+.compare-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+.compare-table tr.best-row { background: rgba(64,158,255,0.06); }
 </style>

@@ -3,9 +3,9 @@
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 
@@ -42,10 +42,14 @@ def _load_compute_state() -> dict:
 _compute_state: dict = _load_compute_state()
 _compute_lock = threading.Lock()
 
+# Thread pool for background compute jobs (max 2 concurrent)
+_compute_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='factor-compute')
+
 
 def _save_compute_state():
     """Persist compute state to DB."""
     import json as _json
+
     from backend.core.db import execute
     try:
         execute(
@@ -64,10 +68,12 @@ def _save_compute_state():
 
 def _run_compute_direct(pool_name: str, job_id: str):
     """Run factor compute directly in a background thread (no worker needed)."""
-    from backend.core.db import execute as _exec, query
-    from backend.factors.pipeline import FactorPipeline
     import time
     import warnings
+
+    from backend.core.db import execute as _exec
+    from backend.core.db import query
+    from backend.factors.pipeline import FactorPipeline
     warnings.filterwarnings("ignore", category=UserWarning, module="pandas")
     warnings.filterwarnings("ignore", category=RuntimeWarning)
 
@@ -159,6 +165,13 @@ def _run_compute_direct(pool_name: str, job_id: str):
         _save_compute_state()
         _log(f"Compute completed in {duration:.1f}s: {len(ic_results)} factors")
 
+        # Send notification
+        try:
+            from backend.factors.routes_notifications import notify_compute_complete
+            notify_compute_complete(job_id, len(ic_results), duration)
+        except Exception:
+            pass
+
     except Exception as e:
         logger.exception("Direct compute failed")
         _exec(
@@ -168,15 +181,26 @@ def _run_compute_direct(pool_name: str, job_id: str):
         _compute_state.update(status="failed", error=str(e))
         _save_compute_state()
 
+        # Send notification
+        try:
+            from backend.factors.routes_notifications import notify_compute_failed
+            notify_compute_failed(job_id, str(e))
+        except Exception:
+            pass
+
 
 # ── Compute endpoint ────────────────────────────────────────────────
 
 @router.post("/compute")
-def compute_all_factors(stock_pool: str = ""):
-    """Compute factors (full universe) and IC metrics for a stock pool."""
+def compute_all_factors(stock_pool: str = "", priority: int = 0):
+    """Compute factors (full universe) and IC metrics for a stock pool.
+
+    Args:
+        priority: 0=low (full universe), 1=normal, 2=high (single factor)
+    """
     try:
-        from backend.tasks.service import list_tasks, create_task
         from backend.tasks.models import TaskCreate
+        from backend.tasks.service import create_task, list_tasks
         workers = list_tasks(status_filter="running")
         has_active_worker = any(t.get("worker_id") for t in workers[:5])
     except Exception:
@@ -189,7 +213,7 @@ def compute_all_factors(stock_pool: str = ""):
         task = create_task(TaskCreate(
             name=f"Compute Factors [{pool_name or 'all'}]", type="factor_compute",
             params={"action": "compute", "stock_pool": pool_name, "job_id": job_id},
-            priority=0,
+            priority=priority,
         ))
         _compute_state.update(
             status="running", progress=0, computed=0, total=0, error=None,
@@ -204,7 +228,7 @@ def compute_all_factors(stock_pool: str = ""):
             logs=[{"ts": datetime.now().strftime("%H:%M:%S"), "msg": "No worker available, running in background thread"}],
             task_id=None,
         )
-        threading.Thread(target=_run_compute_direct, args=(pool_name, job_id), daemon=True).start()
+        _compute_pool.submit(_run_compute_direct, pool_name, job_id)
         return {"status": "started", "job_id": job_id, "stock_pool": pool_name or "all", "mode": "direct"}
 
 
@@ -298,13 +322,19 @@ def _get_system_metrics():
             "disk_percent": round(disk.percent, 1), "disk_used_gb": round(disk.used / (1024**3), 1),
             "disk_total_gb": round(disk.total / (1024**3), 1),
         }
-    import subprocess, shutil
-    def _run(cmd):
+    import subprocess
+    def _run(args: list[str]) -> str:
         try:
-            return subprocess.check_output(cmd, shell=True, text=True).strip()
+            return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
         except Exception:
             return ""
-    cpu_line = _run("top -l 1 | head -5")
+    # Parse top output without shell pipe — run top, then take first 5 lines
+    cpu_line = ""
+    try:
+        top_out = subprocess.check_output(["top", "-l", "1"], text=True, stderr=subprocess.DEVNULL)
+        cpu_line = "\n".join(top_out.split("\n")[:5])
+    except Exception:
+        pass
     cpu_pct = 0
     for line in cpu_line.split("\n"):
         if "CPU usage" in line:
@@ -319,20 +349,25 @@ def _get_system_metrics():
             break
     mem_total = 0
     mem_used = 0
-    mem_line = _run("sysctl -n hw.memsize")
+    mem_line = _run(["sysctl", "-n", "hw.memsize"])
     if mem_line:
         mem_total = int(mem_line)
-    mem_free_line = _run("vm_stat | head -5")
-    pages_free = 0
-    for line in mem_free_line.split("\n"):
-        if "Pages free" in line:
-            try:
-                pages_free = int(line.split(":")[-1].strip().rstrip("."))
-            except (ValueError, IndexError):
-                pass
-    if mem_total and pages_free:
+    # Parse vm_stat without shell pipe
+    mem_free_pages = 0
+    try:
+        vm_out = subprocess.check_output(["vm_stat"], text=True, stderr=subprocess.DEVNULL)
+        for line in vm_out.split("\n")[:5]:
+            if "Pages free" in line:
+                try:
+                    mem_free_pages = int(line.split(":")[-1].strip().rstrip("."))
+                except (ValueError, IndexError):
+                    pass
+    except Exception:
+        pass
+    if mem_total and mem_free_pages:
         page_size = 4096
-        mem_used = mem_total - pages_free * page_size
+        mem_used = mem_total - mem_free_pages * page_size
+    import shutil
     disk_stat = shutil.disk_usage("/")
     disk_pct = round(disk_stat.used / disk_stat.total * 100, 1)
     return {

@@ -9,6 +9,9 @@ import * as echarts from 'echarts'
 import { factorsApi, analysisJobsApi } from '@/services/factors'
 import { useStatusColor, useFormatting } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -308,6 +311,16 @@ function goToCombination() {
   })
 }
 
+function removeFactor(factorName: string) {
+  // Remove from selected factors
+  const idx = selectedFactors.value.indexOf(factorName)
+  if (idx >= 0) selectedFactors.value.splice(idx, 1)
+  // Re-compute correlation without this factor
+  if (selectedFactors.value.length >= 2) {
+    computeCorrelation()
+  }
+}
+
 function corrColor(c: number) {
   if (c > 0) return `rgba(5, 150, 105, ${Math.min(Math.abs(c), 1)})`
   return `rgba(220, 38, 38, ${Math.min(Math.abs(c), 1)})`
@@ -337,6 +350,7 @@ import api from '@/services/client'
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Factor Correlation</h2>
@@ -427,12 +441,13 @@ import api from '@/services/client'
                 </div>
               </div>
               <table class="af pair-table" v-if="highCorrPairs.length">
-                <thead><tr><th>Factor A</th><th>Factor B</th><th>Corr</th></tr></thead>
+                <thead><tr><th>Factor A</th><th>Factor B</th><th>Corr</th><th></th></tr></thead>
                 <tbody>
                   <tr v-for="p in highCorrPairs" :key="p.a + p.b">
                     <td class="mono">{{ p.a }}</td>
                     <td class="mono">{{ p.b }}</td>
                     <td class="mono corr-cell" :style="{ color: corrColor(p.corr) }">{{ p.corr.toFixed(3) }}</td>
+                    <td><button class="btn btn-xs btn-remove" @click="removeFactor(p.b)" title="Remove {{ p.b }} from selection">Remove B</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -457,6 +472,8 @@ import api from '@/services/client'
               <span class="info-label" style="margin-left: 16px;">High Correlation Pairs (|r| ≥ {{ highCorrThreshold.toFixed(2) }}):</span>
               <span class="info-value" :class="highCorrPairs.length > 0 ? 'negative' : 'positive'">{{ highCorrPairs.length }}</span>
             </div>
+
+            <AnalysisQuickJump :factors="selectedFactors.length > 0 ? selectedFactors : factorNames" />
           </div>
         </div>
       </template>
@@ -615,4 +632,6 @@ import api from '@/services/client'
 
 .af { width: 100%; border-collapse: collapse; }
 .mono { font-family: var(--mono); font-size: 11px; }
+.btn-remove { background: rgba(220,38,38,0.1); color: #dc2626; font-size: 9px; padding: 1px 6px; }
+.btn-remove:hover { background: rgba(220,38,38,0.2); }
 </style>

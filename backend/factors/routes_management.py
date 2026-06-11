@@ -251,16 +251,57 @@ def delete_filter_preset(pid: str):
 @router.patch("/workflow-stage/{factor_name}")
 def update_factor_workflow_stage(factor_name: str, stage: str):
     """Update factor workflow stage for kanban dashboard."""
-    from backend.core.db import execute
+    from backend.core.db import execute, query
+
     valid_stages = ("discovery", "evaluation", "backtest", "deployed", "monitoring")
     if stage not in valid_stages:
         raise HTTPException(status_code=400, detail=f"stage must be one of {valid_stages}")
+
+    # Get old value for change log
+    old = query("SELECT workflow_stage FROM factor_registry WHERE factor_name = %s", (factor_name,))
+    old_stage = old[0]["workflow_stage"] if old else None
+
     try:
         execute("ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS workflow_stage TEXT DEFAULT 'discovery'")
     except Exception:
         pass
-    execute("UPDATE factor_registry SET workflow_stage = %s WHERE factor_name = %s", (stage, factor_name))
+    execute("UPDATE factor_registry SET workflow_stage = %s, updated_at = NOW() WHERE factor_name = %s", (stage, factor_name))
+
+    # Log change
+    try:
+        execute(
+            "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value) "
+            "VALUES (%s, 'workflow_stage', %s, %s)",
+            (factor_name, f'{{"stage": "{old_stage}"}}', f'{{"stage": "{stage}"}}'),
+        )
+    except Exception:
+        pass
+
     return {"factor_name": factor_name, "workflow_stage": stage}
+
+
+@router.get("/{factor_name}/change-log")
+def get_factor_change_log(factor_name: str, limit: int = 50):
+    """Get change history for a factor."""
+    from backend.core.db import query
+
+    rows = query(
+        "SELECT id, factor_name, change_type, old_value, new_value, changed_by, created_at "
+        "FROM factor_change_log WHERE factor_name = %s "
+        "ORDER BY created_at DESC LIMIT %s",
+        (factor_name, limit),
+    )
+    changes = []
+    for r in (rows or []):
+        changes.append({
+            "id": r["id"],
+            "change_type": r["change_type"],
+            "old_value": r["old_value"] if isinstance(r["old_value"], dict) else {},
+            "new_value": r["new_value"] if isinstance(r["new_value"], dict) else {},
+            "changed_by": r.get("changed_by", "system"),
+            "created_at": str(r["created_at"]) if r.get("created_at") else None,
+        })
+    return {"factor_name": factor_name, "changes": changes, "total": len(changes)}
 
 
 # ── Factor Favorites ────────────────────────────────────────────────

@@ -9,6 +9,9 @@ import * as echarts from 'echarts'
 import { factorsApi, advancedAnalysisApi, analysisJobsApi } from '@/services/factors'
 import { useStatusColor, useFormatting } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -228,6 +231,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Fama-MacBeth Regression</h2>
@@ -313,6 +317,8 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         <div class="chart-row">
           <div class="card chart-card"><div id="fama-chart" style="height: 320px;"></div></div>
         </div>
+
+        <AnalysisQuickJump :factors="selectedFactors.length > 0 ? selectedFactors : (result?.factor_names || [])" />
       </template>
 
       <div v-if="currentView === 'create' && !loading && !result" class="placeholder">

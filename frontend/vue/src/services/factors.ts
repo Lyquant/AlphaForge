@@ -3,17 +3,20 @@ import api from './client'
 export const factorsApi = {
   list: (limit?: number) => api.get('/factor/', { params: { limit: limit ?? 200 } }),
   detail: (factorName: string) => api.get(`/factor/${encodeURIComponent(factorName)}`),
+  changeLog: (factorName: string, limit?: number) => api.get(`/factor/${encodeURIComponent(factorName)}/change-log`, { params: { limit } }),
+  listDeleted: () => api.get('/factor/', { params: { limit: 200, include_deleted: true } }),
+  undoDelete: (factorName: string) => api.post(`/factor/${encodeURIComponent(factorName)}/undo-delete`),
   analysis: (factorName: string, stockPool?: string, libraryId?: string, startDate?: string, endDate?: string, forwardPeriod?: number, neutralization?: string) =>
     api.get('/factor/analysis', { params: { factor_name: factorName, stock_pool: stockPool, library_id: libraryId, start_date: startDate, end_date: endDate, forward_period: forwardPeriod, neutralization: neutralization } }),
   decayHistory: (factorName: string, stockPool?: string) =>
     api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, { params: { stock_pool: stockPool } }),
-  computeAll: (stockPool?: string) =>
-    api.post('/factor/compute', null, { params: { stock_pool: stockPool } }),
+  computeAll: (stockPool?: string, priority?: number) =>
+    api.post('/factor/compute', null, { params: { stock_pool: stockPool, priority: priority ?? 0 } }),
   computeProgress: () => api.get('/factor/compute/progress'),
   updateStatus: (factorName: string, status: string) =>
     api.patch(`/factor/status/${encodeURIComponent(factorName)}`, null, { params: { status } }),
-  delete: (factorName: string) =>
-    api.delete(`/factor/${encodeURIComponent(factorName)}`),
+  delete: (factorName: string, hard?: boolean) =>
+    api.delete(`/factor/${encodeURIComponent(factorName)}`, { params: { hard: hard ? 'true' : 'false' } }),
   cancelCompute: () =>
     api.post('/factor/compute/cancel'),
 
@@ -142,6 +145,18 @@ export const advancedAnalysisApi = {
 
   listMonitoring: (stock_pool?: string, limit?: number) =>
     api.get('/factor/monitoring', { params: { stock_pool, limit } }),
+
+  // Monitoring Schedule & Alerts
+  scheduleMonitoring: (data: { frequency?: string; time_utc?: string; stock_pool?: string; lookback?: number; alert_threshold?: string }) =>
+    api.post('/factor/monitoring/schedule', null, { params: data }),
+  listSchedules: () =>
+    api.get('/factor/monitoring/schedules'),
+  deleteSchedule: (id: string) =>
+    api.delete(`/factor/monitoring/schedules/${id}`),
+  listAlerts: (params?: { stock_pool?: string; status?: string; limit?: number }) =>
+    api.get('/factor/monitoring/alerts', { params }),
+  acknowledgeAlert: (factorName: string, alertType?: string) =>
+    api.post('/factor/monitoring/alerts/acknowledge', null, { params: { factor_name: factorName, alert_type: alertType } }),
 
   // Stress Test
   stressTest: (data: { factor_name: string; stock_pool?: string; start_date?: string; end_date?: string }) =>
@@ -284,6 +299,8 @@ export const analysisJobsApi = {
   get: (id: string) => api.get(`/factor/analysis-jobs/${id}`),
   delete: (id: string) => api.delete(`/factor/analysis-jobs/${id}`),
   rerun: (id: string) => api.post(`/factor/analysis-jobs/${id}/rerun`),
+  compare: (jobIds: string[]) =>
+    api.get('/factor/analysis-jobs/compare', { params: { job_ids: jobIds.join(',') } }),
 }
 
 // ── Industry-Neutral IC ──

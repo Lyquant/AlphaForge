@@ -9,6 +9,9 @@ import * as echarts from 'echarts'
 import { factorsApi, advancedAnalysisApi, analysisJobsApi } from '@/services/factors'
 import { useStatusColor, useFormatting } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
+import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+import _DUMMY_RESEARCH_WORKFLOW from '@/components/ResearchWorkflowNav.vue'
+import AnalysisQuickJump from '@/components/AnalysisQuickJump.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -107,6 +110,7 @@ const stockPool = ref('')
 const pools = ref<any[]>([])
 
 let attrChart: echarts.ECharts | null = null
+let waterfallChart: echarts.ECharts | null = null
 
 const filteredFactors = computed(() => {
   if (!factorSearch.value) return availableFactors.value
@@ -172,6 +176,11 @@ async function loadJobDetail(id: string) {
 }
 
 function renderChart() {
+  renderAttrChart()
+  renderWaterfallChart()
+}
+
+function renderAttrChart() {
   const el = document.getElementById('attr-chart')
   if (!el || !result.value) return
   attrChart?.dispose()
@@ -198,8 +207,59 @@ function renderChart() {
   })
 }
 
-function disposeCharts() { attrChart?.dispose(); attrChart = null }
-function handleResize() { attrChart?.resize() }
+function renderWaterfallChart() {
+  const el = document.getElementById('waterfall-chart')
+  if (!el || !result.value) return
+  waterfallChart?.dispose()
+  waterfallChart = echarts.init(el)
+  const r = result.value
+  const contribs = r.contributions || []
+
+  // Build waterfall data
+  const names = contribs.map((c: any) => c.factor)
+  names.push('Alpha', 'Total')
+  const contributions = contribs.map((c: any) => +(c.contribution * 100).toFixed(3))
+  const alpha = +(r.alpha * 100).toFixed(3)
+  const total = +(r.total_return * 100).toFixed(3)
+
+  // For waterfall: base (starting point) + transparent helper bars + visible contribution bars
+  const data: { value: number; itemStyle?: any }[] = []
+  let cumulative = 0
+  for (let i = 0; i < contributions.length; i++) {
+    const base = cumulative
+    const val = contributions[i]
+    data.push({
+      value: val,
+      itemStyle: { color: val >= 0 ? '#059669' : '#dc2626' },
+    })
+    cumulative += val
+  }
+
+  // Add total bar
+  data.push({
+    value: total,
+    itemStyle: { color: '#3b82f6' },
+  })
+
+  waterfallChart.setOption({
+    title: { text: 'Contribution Waterfall', textStyle: { fontSize: 13, color: '#6b7280' } },
+    tooltip: { trigger: 'axis', formatter: (arr: any[]) => {
+      const i = arr[0]?.dataIndex
+      return `<b>${names[i]}</b><br/>Contribution: ${data[i]?.value?.toFixed(3)}%`
+    }},
+    grid: { top: 36, right: 16, bottom: 60, left: 16 },
+    xAxis: { type: 'category', data: names, axisLabel: { fontSize: 9, rotate: 30, color: '#94a3b8' } },
+    yAxis: { type: 'value', axisLabel: { formatter: (v: number) => v.toFixed(2) + '%', color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    series: [{
+      type: 'bar', data,
+      barMaxWidth: 40,
+      label: { show: true, position: (p: any) => p.value >= 0 ? 'top' : 'bottom', fontSize: 9, formatter: '{c}%' },
+    }],
+  })
+}
+
+function disposeCharts() { attrChart?.dispose(); attrChart = null; waterfallChart?.dispose(); waterfallChart = null }
+function handleResize() { attrChart?.resize(); waterfallChart?.resize() }
 
 function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -224,6 +284,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 <template>
   <div>
     <ResearchWorkflowNav />
+    <PageBreadcrumb />
     <div class="page-header">
       <div>
         <h2>Factor Attribution</h2>
@@ -307,7 +368,10 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 
         <div class="chart-row">
           <div class="card chart-card"><div id="attr-chart" style="height: 320px;"></div></div>
+          <div class="card chart-card"><div id="waterfall-chart" style="height: 320px;"></div></div>
         </div>
+
+        <AnalysisQuickJump :factors="selectedFactors.length > 0 ? selectedFactors : (result?.contributions?.map((c: any) => c.factor) || [])" />
       </template>
 
       <template v-if="currentView === 'create' && !loading && !result">

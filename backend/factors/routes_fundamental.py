@@ -213,30 +213,37 @@ def data_diagnostics():
 def fundamental_overview():
     """Overview of fundamental data coverage."""
     from backend.core.db import query, execute_one
+    from backend.data_sources.config import get_table
 
     result = {"status": "ok"}
 
+    # Use get_table() which returns view name (short) or falls back to full table name
+    balance_table = get_table("fundamental_balance")
+    income_table = get_table("fundamental_income")
+    cashflow_table = get_table("fundamental_cashflow")
+    indicators_table = get_table("fundamental_indicators")
+
     try:
-        row = execute_one("SELECT COUNT(*) as cnt, MIN(report_date) as min_date, MAX(report_date) as max_date FROM fundamental_balance")
-        result["balance"] = {"count": row["cnt"] if row else 0, "min_date": str(row["min_date"]) if row and row["min_date"] else None, "max_date": str(row["max_date"]) if row and row["max_date"] else None}
+        row = execute_one(f"SELECT COUNT(*) as cnt, MIN(report_date) as min_date, MAX(report_date) as max_date FROM {balance_table}")
+        result["balance"] = {"count": row["cnt"] if row else 0, "min_date": str(row["min_date"]) if row and row["min_date"] else None, "max_date": str(row["max_date"]) if row and row["max_date"] else None, "table": balance_table}
     except Exception as e:
         result["balance"] = {"error": str(e)}
 
     try:
-        row = execute_one("SELECT COUNT(*) as cnt FROM fundamental_income")
-        result["income"] = {"count": row["cnt"] if row else 0}
+        row = execute_one(f"SELECT COUNT(*) as cnt FROM {income_table}")
+        result["income"] = {"count": row["cnt"] if row else 0, "table": income_table}
     except Exception as e:
         result["income"] = {"error": str(e)}
 
     try:
-        row = execute_one("SELECT COUNT(*) as cnt FROM fundamental_cashflow")
-        result["cashflow"] = {"count": row["cnt"] if row else 0}
+        row = execute_one(f"SELECT COUNT(*) as cnt FROM {cashflow_table}")
+        result["cashflow"] = {"count": row["cnt"] if row else 0, "table": cashflow_table}
     except Exception as e:
         result["cashflow"] = {"error": str(e)}
 
     try:
-        row = execute_one("SELECT COUNT(*) as cnt FROM fundamental_indicators")
-        result["indicators"] = {"count": row["cnt"] if row else 0}
+        row = execute_one(f"SELECT COUNT(*) as cnt FROM {indicators_table}")
+        result["indicators"] = {"count": row["cnt"] if row else 0, "table": indicators_table}
     except Exception as e:
         result["indicators"] = {"error": str(e)}
 

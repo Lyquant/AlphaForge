@@ -53,5 +53,7 @@ CMakeFiles/
 cmake_install.cmake
 compile_commands.json
 src/
+!frontend/vue/src/
+!frontend/vue/src/**
 timescaledb.control
 tsl/
