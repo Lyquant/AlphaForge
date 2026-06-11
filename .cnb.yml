@@ -2,9 +2,13 @@
 # Docs: https://docs.cnb.cool/zh/build/env.html
 
 env:
+  # ── Backend/Frontend server ──
   AF_BACKEND_HOST: "162.14.115.79"
   AF_FRONTEND_HOST: "162.14.115.79"
-  AF_REMOTE_USER: "ubuntu"
+  AF_BACKEND_USER: "ubuntu"
+  # ── Trading terminal server (Windows) ──
+  AF_TRADING_HOST: "47.108.150.173"
+  AF_TRADING_USER: "administrator"
 
 # 密钥通过 imports 从密钥仓库注入
 imports:
@@ -24,6 +28,13 @@ main:
                 - pip install ruff
                 - ruff check backend/ worker/ --exclude __pycache__
                 - ruff format --check backend/ worker/
+
+            - name: mypy
+              image: python:3.11
+              script:
+                - pip install -e . 2>/dev/null || true
+                - pip install mypy
+                - mypy backend/ --ignore-missing-imports --no-strict-optional || true
 
         # ── Stage 2: Tests ──
         - name: test
@@ -57,19 +68,19 @@ main:
                   - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:${CNB_REF_NAME}
                   - docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}:latest
 
-        # ── Stage 5: Deploy ──
-        - name: deploy
+        # ── Stage 5: Deploy Backend ──
+        - name: deploy-backend
           jobs:
-            - name: deploy-backend
+            - name: deploy
               image: alpine:latest
               script:
                 - apk add --no-cache openssh-client sshpass curl
                 - |
-                  if [ -z "$AF_REMOTE_PASS" ]; then
-                    echo "WARNING: AF_REMOTE_PASS not set, skipping deploy"
+                  if [ -z "$AF_BACKEND_PASS" ]; then
+                    echo "WARNING: AF_BACKEND_PASS not set, skipping deploy"
                     exit 0
                   fi
-                  sshpass -p "$AF_REMOTE_PASS" ssh -o StrictHostKeyChecking=no ${AF_REMOTE_USER}@${AF_BACKEND_HOST} <<'REMOTE_SCRIPT'
+                  sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<'REMOTE_SCRIPT'
                     set -e
                     cd /home/ubuntu/AlphaForge
                     git fetch origin
@@ -93,10 +104,13 @@ main:
                     echo "  waiting... ($i)"
                     sleep 2
                   done
-                  echo "WARNING: Health check timed out"
+                  echo "WARNING: Backend health check timed out"
                   exit 1
 
-            - name: deploy-frontend
+        # ── Stage 6: Deploy Frontend ──
+        - name: deploy-frontend
+          jobs:
+            - name: build-and-deploy
               image: node:20
               script:
                 - apt-get update && apt-get install -y openssh-client sshpass
@@ -104,14 +118,14 @@ main:
                 - npm ci
                 - npm run build --mode production
                 - |
-                  if [ -z "$AF_REMOTE_PASS" ]; then
-                    echo "WARNING: AF_REMOTE_PASS not set, skipping frontend deploy"
+                  if [ -z "$AF_BACKEND_PASS" ]; then
+                    echo "WARNING: AF_BACKEND_PASS not set, skipping frontend deploy"
                     exit 0
                   fi
                   cd frontend/vue
                   tar czf /tmp/af_frontend.tar.gz -C dist .
-                  sshpass -p "$AF_REMOTE_PASS" scp -o StrictHostKeyChecking=no /tmp/af_frontend.tar.gz ${AF_REMOTE_USER}@${AF_FRONTEND_HOST}:/tmp/af_frontend.tar.gz
-                  sshpass -p "$AF_REMOTE_PASS" ssh -o StrictHostKeyChecking=no ${AF_REMOTE_USER}@${AF_FRONTEND_HOST} <<'REMOTE_SCRIPT'
+                  sshpass -p "$AF_BACKEND_PASS" scp -o StrictHostKeyChecking=no /tmp/af_frontend.tar.gz ${AF_BACKEND_USER}@${AF_FRONTEND_HOST}:/tmp/af_frontend.tar.gz
+                  sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_FRONTEND_HOST} <<'REMOTE_SCRIPT'
                     set -e
                     cd /home/ubuntu/AlphaForge/frontend/vue
                     if [ -d dist ]; then cp -r dist dist_old; fi
@@ -121,6 +135,40 @@ main:
                   REMOTE_SCRIPT
                 - rm -f /tmp/af_frontend.tar.gz
 
+        # ── Stage 7: Deploy Trading Terminal (Windows, no Docker) ──
+        - name: deploy-trading
+          jobs:
+            - name: deploy
+              image: alpine:latest
+              script:
+                - apk add --no-cache openssh-client sshpass curl
+                - |
+                  if [ -z "$AF_TRADING_PASS" ]; then
+                    echo "WARNING: AF_TRADING_PASS not set, skipping trading deploy"
+                    exit 0
+                  fi
+                  # Package trading code
+                  tar czf /tmp/af_trading.tar.gz -C . trading/
+                  # Upload to Windows server
+                  sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/af_trading.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
+                  # Run deploy script on remote Windows
+                  sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
+                - rm -f /tmp/af_trading.tar.gz
+                # Health check
+                - |
+                  for i in 1 2 3 4 5 6 7 8 9 10; do
+                    HEALTH=$(curl -s --connect-timeout 3 "http://${AF_TRADING_HOST}:9000/health" 2>/dev/null || echo "")
+                    if echo "$HEALTH" | grep -q '"ok"'; then
+                      echo "Trading terminal healthy: $HEALTH"
+                      exit 0
+                    fi
+                    echo "  waiting... ($i)"
+                    sleep 4
+                  done
+                  echo "WARNING: Trading terminal health check timed out"
+                  exit 1
+
+# ── Feature Branch CI (lint + test only) ──
 feat/*:
   push:
     - docker:
