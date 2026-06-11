@@ -1,6 +1,5 @@
-# AlphaForge CI/CD Pipeline — CNB (Cloud Native Build)
-# 按分支独立部署: deploy/backend → deploy/frontend → deploy/trading
-# Docs: https://docs.cnb.cool/zh/build/env.html
+# AlphaForge CI/CD Pipeline — CNB (原生部署)
+# 按分支独立部署
 
 env:
   AF_BACKEND_HOST: "162.14.115.79"
@@ -18,42 +17,40 @@ main:
     - stages:
         - name: ci
           script: |
-            pip install ruff 2>/dev/null
+            pip install ruff 2>/dev/null || true
             ruff check backend/ worker/ --exclude __pycache__ || true
 
-# ── deploy/backend 分支：构建 Docker 镜像并部署 ──
+# ── deploy/backend 分支：原生部署后端 ──
 deploy/backend:
   push:
-    - services:
-        - docker
-      stages:
-        - name: Docker build
-          script: docker build -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
-        - name: Docker push
-          script: docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
+    - stages:
         - name: deploy
           script: |
             apk add --no-cache openssh-client sshpass curl
             [ -z "$AF_BACKEND_PASS" ] && { echo "No password"; exit 0; }
             sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY_SCRIPT
               set -e
-              echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin 2>/dev/null || true
-              docker pull ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
-              docker stop alphaforge 2>/dev/null || true
-              docker rm alphaforge 2>/dev/null || true
-              docker run -d --name alphaforge --restart=unless-stopped -p 80:80 -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
+              cd /home/ubuntu/AlphaForge
+              git fetch origin && git checkout main && git pull origin main
+              if [ ! -d "venv-backend" ]; then
+                python3 -m venv venv-backend
+                venv-backend/bin/pip install -e .
+              else
+                venv-backend/bin/pip install -e . --quiet
+              fi
+              bash scripts/restart_backend.sh
             DEPLOY_SCRIPT
             for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
               HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:80/health" 2>/dev/null || echo "")
               if echo "$HEALTH" | grep -q '"ok"'; then
-                echo "✅ Docker deployed"
+                echo "✅ Backend deployed"
                 exit 0
               fi
               sleep 3
             done
             exit 1
 
-# ── deploy/frontend 分支：构建前端并部署 ──
+# ── deploy/frontend 分支：原生部署前端 ──
 deploy/frontend:
   push:
     - stages:
