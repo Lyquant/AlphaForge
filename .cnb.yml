@@ -52,7 +52,7 @@ deploy/backend:
 
             echo "Pulling image on remote..."
             sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
-              "echo \"$CNB_TOKEN\" | docker login docker.cnb.cool -u cnb --password-stdin && docker pull $IMAGE || docker pull $IMAGE"
+              "docker pull $IMAGE"
 
             echo "Stopping old container..."
             sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
@@ -115,7 +115,7 @@ deploy/frontend:
 
             echo "Pulling image on remote..."
             sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
-              "echo \"$CNB_TOKEN\" | docker login docker.cnb.cool -u cnb --password-stdin && docker pull $IMAGE || docker pull $IMAGE"
+              "docker pull $IMAGE"
 
             echo "Stopping old container..."
             sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
