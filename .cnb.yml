@@ -1,11 +1,10 @@
-# AlphaForge CI/CD Pipeline — CNB Docker 自动化部署
-# deploy/backend → 构建 Docker 镜像 → SSH 到服务器 → docker pull + run
-# deploy/frontend → 构建前端 → SSH 部署静态文件
-# deploy/trading → SSH 部署 Windows 交易端
+# AlphaForge CI/CD Pipeline — CNB
+# 架构:
+#   - 前后端同一台服务器 (162.14.115.79) → Docker 部署（一个镜像包含前后端）
+#   - Trading 独立 Windows 服务器 (47.108.150.173) → 原生部署（不使用 Docker）
 
 env:
   AF_BACKEND_HOST: "162.14.115.79"
-  AF_FRONTEND_HOST: "162.14.115.79"
   AF_BACKEND_USER: "ubuntu"
   AF_TRADING_HOST: "47.108.150.173"
   AF_TRADING_USER: "administrator"
@@ -29,77 +28,55 @@ main:
               ruff check backend/ worker/ --exclude __pycache__ || true
             fi
 
-# ── deploy/backend 分支：Docker 构建 + 远程部署 ──
+# ── deploy/backend 分支：Docker 构建 + 部署前后端 ──
 deploy/backend:
   push:
     - services:
         - docker
       stages:
-        # Step 1: 构建 Docker 镜像
         - name: docker-build
           script: |
-            echo "Building Docker image..."
+            echo "Building Docker image (backend + frontend)..."
             docker build -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
-            echo "Image built successfully"
+            echo "✅ Image built"
             docker images ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}
 
-        # Step 2: 推送到 CNB Registry
         - name: docker-push
           script: |
             echo "Pushing to CNB registry..."
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
-            echo "Push complete"
+            echo "✅ Push complete"
 
-        # Step 3: SSH 到服务器部署
         - name: remote-deploy
           script: |
-            # Install SSH tools
             if command -v apk &>/dev/null; then
               apk add --no-cache openssh-client sshpass curl 2>/dev/null
             else
               apt-get update -qq && apt-get install -y -qq openssh-client sshpass curl
             fi
-
             [ -z "$AF_BACKEND_PASS" ] && { echo "AF_BACKEND_PASS not set"; exit 1; }
             [ -z "$CNB_TOKEN" ] && { echo "CNB_TOKEN not set"; exit 1; }
-
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
-            echo "Deploying $IMAGE to $AF_BACKEND_HOST..."
-
-            # Remote: login to registry, pull, restart
+            echo "Deploying to $AF_BACKEND_HOST..."
             sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
               set -e
-              echo "Logging in to CNB registry..."
+              echo ">>> Logging in to CNB registry..."
               echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin 2>/dev/null || true
-
-              echo "Pulling image..."
+              echo ">>> Pulling image..."
               docker pull $IMAGE
-
-              echo "Stopping old container..."
+              echo ">>> Restarting container..."
               docker stop alphaforge 2>/dev/null || true
               docker rm alphaforge 2>/dev/null || true
-
-              echo "Starting new container..."
-              docker run -d --name alphaforge \
-                --restart=unless-stopped \
-                -p 80:80 -p 8200:8200 \
-                -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime \
-                -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge \
-                $IMAGE
-
-              echo "Container started"
+              docker run -d --name alphaforge --restart=unless-stopped -p 80:80 -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
+              echo ">>> Done"
               sleep 5
               docker ps --filter name=alphaforge
             DEPLOY
-
-            # Health check from CI runner
-            echo "Waiting for backend to come up..."
+            echo ">>> Waiting for services..."
             for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
               HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:80/health" 2>/dev/null || echo "")
               if echo "$HEALTH" | grep -q '"ok"'; then
-                echo "✅ Backend deployed successfully!"
-                echo "URL: http://${AF_BACKEND_HOST}:80/health"
-                echo "Response: $HEALTH"
+                echo "✅ Backend + Frontend deployed successfully!"
                 exit 0
               fi
               echo "  waiting... ($i/15)"
@@ -108,26 +85,7 @@ deploy/backend:
             echo "❌ Health check timed out"
             exit 1
 
-# ── deploy/frontend 分支：构建前端 → SSH 部署 ──
-deploy/frontend:
-  push:
-    - stages:
-        - name: deploy
-          script: |
-            if command -v apk &>/dev/null; then
-              apk add --no-cache openssh-client sshpass nodejs npm git 2>/dev/null
-            else
-              apt-get update -qq && apt-get install -y -qq openssh-client sshpass nodejs npm git
-            fi
-            [ -z "$AF_BACKEND_PASS" ] && { echo "No password"; exit 0; }
-            cd frontend/vue && npm ci && npm run build --mode production
-            cd frontend/vue && tar czf /tmp/f.tar.gz -C dist .
-            sshpass -p "$AF_BACKEND_PASS" scp -o StrictHostKeyChecking=no /tmp/f.tar.gz ${AF_BACKEND_USER}@${AF_FRONTEND_HOST}:/tmp/f.tar.gz
-            sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_FRONTEND_HOST} "cd /home/ubuntu/AlphaForge/frontend/vue && rm -rf dist && mkdir dist && tar xzf /tmp/f.tar.gz -C dist && rm /tmp/f.tar.gz"
-            rm -f /tmp/f.tar.gz
-            echo "✅ Frontend deployed"
-
-# ── deploy/trading 分支：SSH 部署 Windows 交易端 ──
+# ── deploy/trading 分支：原生部署 Windows 交易端（不使用 Docker） ──
 deploy/trading:
   push:
     - stages:
@@ -138,17 +96,23 @@ deploy/trading:
             else
               apt-get update -qq && apt-get install -y -qq openssh-client sshpass curl
             fi
-            [ -z "$AF_TRADING_PASS" ] && { echo "No password"; exit 0; }
+            [ -z "$AF_TRADING_PASS" ] && { echo "AF_TRADING_PASS not set"; exit 0; }
+            echo "Packaging trading code..."
             tar czf /tmp/t.tar.gz -C . trading/
+            echo "Uploading to $AF_TRADING_HOST..."
             sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
+            echo "Deploying..."
             sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
             rm -f /tmp/t.tar.gz
+            echo "Waiting for trading terminal..."
             for i in 1 2 3 4 5 6 7 8 9 10; do
               HEALTH=$(curl -s --connect-timeout 3 "http://${AF_TRADING_HOST}:9000/health" 2>/dev/null || echo "")
               if echo "$HEALTH" | grep -q '"ok"'; then
-                echo "✅ Trading deployed"
+                echo "✅ Trading deployed successfully!"
                 exit 0
               fi
+              echo "  waiting... ($i/10)"
               sleep 4
             done
+            echo "❌ Trading health check timed out"
             exit 1
