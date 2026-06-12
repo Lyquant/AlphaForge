@@ -41,7 +41,12 @@ deploy/backend:
         - name: deploy
           image: ubuntu:latest
           script: |
-            apt-get update -qq && apt-get install -y -qq sshpass curl
+            apt-get update -qq && apt-get install -y -qq sshpass curl openssh-client
+
+            # Sync the deploy scripts from CI to server (ensures latest version)
+            sshpass -p "$DEPLOY_PASS" scp -o StrictHostKeyChecking=no \
+              scripts/deploy_backend_native.sh \
+              "$DEPLOY_USER@$DEPLOY_HOST:/home/ubuntu/AlphaForge/scripts/deploy_backend_native.sh"
 
             sshpass -p "$DEPLOY_PASS" ssh -o StrictHostKeyChecking=no "$DEPLOY_USER@$DEPLOY_HOST" \
               "chmod +x /home/ubuntu/AlphaForge/scripts/deploy_backend_native.sh && bash /home/ubuntu/AlphaForge/scripts/deploy_backend_native.sh"
@@ -76,7 +81,12 @@ deploy/frontend:
         - name: deploy
           image: ubuntu:latest
           script: |
-            apt-get update -qq && apt-get install -y -qq sshpass curl
+            apt-get update -qq && apt-get install -y -qq sshpass curl openssh-client
+
+            # Sync the deploy script from CI to server (ensures latest version)
+            sshpass -p "$DEPLOY_PASS" scp -o StrictHostKeyChecking=no \
+              scripts/deploy_frontend_native.sh \
+              "$DEPLOY_USER@$DEPLOY_HOST:/home/ubuntu/AlphaForge/scripts/deploy_frontend_native.sh"
 
             sshpass -p "$DEPLOY_PASS" ssh -o StrictHostKeyChecking=no "$DEPLOY_USER@$DEPLOY_HOST" \
               "chmod +x /home/ubuntu/AlphaForge/scripts/deploy_frontend_native.sh && bash /home/ubuntu/AlphaForge/scripts/deploy_frontend_native.sh"
