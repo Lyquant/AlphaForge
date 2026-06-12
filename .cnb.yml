@@ -1,8 +1,9 @@
-# AlphaForge CI/CD Pipeline — CNB
-# 参考: cnb-cicd-deployment-guide.md (VMS 项目)
-# 架构:
-#   - 前后端同一台服务器 (162.14.115.79) → Docker 部署
-#   - Trading 独立 Windows 服务器 (47.108.150.173) → 原生部署
+env:
+  AF_BACKEND_HOST: "162.14.115.79"
+  AF_BACKEND_USER: "ubuntu"
+  AF_TRADING_HOST: "47.108.150.173"
+  AF_TRADING_USER: "administrator"
+  # DEPLOY_SSH_KEY — 在 CNB 项目设置中添加此环境变量（类型：Secret）
 
 # ── main 分支：仅 CI 检查 ──
 main:
@@ -18,40 +19,32 @@ main:
 # ── deploy/backend 分支：Docker 构建 + SSH 部署 ──
 deploy/backend:
   push:
-    - imports: https://cnb.cool/AlphaForge2026/deploy-secrets/-/blob/main/deploy-secrets.yml
-      services:
+    - services:
         - docker
       stages:
-        # Stage 1: 构建 Docker 镜像
         - name: docker-build
-          image: node:20-alpine
           script: |
-            cd frontend/vue && npm ci --ignore-scripts && npx vite build --mode production
-          endStage:
-            - name: build status
-              script: echo "Frontend build: $CNB_PIPELINE_STATUS"
-
-        - name: docker-build-backend
-          image: python:3.11-slim
-          script: |
-            apt-get update -qq && apt-get install -y -qq build-essential libpq-dev
-            pip install --no-cache-dir -e .
+            echo "Building Docker image..."
             docker build -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
+            echo "Pushing..."
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
+            echo "✅ Docker image pushed"
 
-        # Stage 2: SSH 部署到服务器
         - name: ssh-deploy
           image: ubuntu:latest
           script: |
             apt-get update -qq && apt-get install -y -qq openssh-client curl
 
-            # Setup SSH key
+            # Write SSH key
             echo "$DEPLOY_SSH_KEY" > /tmp/deploy_key
             chmod 600 /tmp/deploy_key
 
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
+            HOST="$AF_BACKEND_HOST"
+            USER="$AF_BACKEND_USER"
 
-            ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
+            echo "Deploying to $HOST..."
+            ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no $USER@$HOST <<DEPLOY
               set -e
               echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
               docker pull $IMAGE
@@ -61,32 +54,28 @@ deploy/backend:
             DEPLOY
 
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://${AF_BACKEND_HOST}:8200/health" > /dev/null; then
-                echo "✅ Deployed"
+              if curl -sf "http://$HOST:8200/health" > /dev/null; then
+                echo "✅ Backend deployed"
                 exit 0
               fi
               sleep 3
             done
             exit 1
 
-      # 无论成功/失败都执行的通知
       endStages:
-        - name: deploy notification
+        - name: notify
           image: ubuntu:latest
           script: |
-            apt-get update -qq && apt-get install -y -qq curl
-            STATUS="$CNB_PIPELINE_STATUS"
-            if [ "$STATUS" = "success" ]; then
-              echo "✅ Backend deployed successfully"
-            else
-              echo "❌ Backend deploy failed: $CNB_BUILD_FAILED_STAGE_NAME - $CNB_BUILD_FAILED_MSG"
+            echo "Status: $CNB_PIPELINE_STATUS"
+            if [ "$CNB_PIPELINE_STATUS" != "success" ]; then
+              echo "Failed at: $CNB_BUILD_FAILED_STAGE_NAME"
+              echo "Error: $CNB_BUILD_FAILED_MSG"
             fi
 
-# ── deploy/trading 分支：原生部署 Windows 交易端 ──
+# ── deploy/trading 分支：原生部署 Windows ──
 deploy/trading:
   push:
-    - imports: https://cnb.cool/AlphaForge2026/deploy-secrets/-/blob/main/deploy-secrets.yml
-      stages:
+    - stages:
         - name: deploy
           image: ubuntu:latest
           script: |
