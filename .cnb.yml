@@ -19,7 +19,7 @@ main:
 deploy/backend:
   push:
     - imports:
-        - https://cnb.cool/AlphaForge2026/AlphaForge/-/blob/main/deploy.yml
+        - https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml
       services:
         - docker
       stages:
@@ -82,7 +82,7 @@ deploy/backend:
 deploy/frontend:
   push:
     - imports:
-        - https://cnb.cool/AlphaForge2026/AlphaForge/-/blob/main/deploy.yml
+        - https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml
       services:
         - docker
       stages:
@@ -144,7 +144,7 @@ deploy/frontend:
 deploy/trading:
   push:
     - imports:
-        - https://cnb.cool/AlphaForge2026/AlphaForge/-/blob/main/deploy.yml
+        - https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml
       stages:
         - name: deploy
           image: ubuntu:latest
