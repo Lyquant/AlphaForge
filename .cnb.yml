@@ -33,6 +33,11 @@ deploy/backend:
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
 
+            echo "DEBUG: Checking deploy secrets..."
+            echo "HOST='${DEPLOY_HOST}'"
+            echo "USER='${DEPLOY_USER}'"
+            echo "PASS='***'"
+
             HOST="${DEPLOY_HOST}"
             USER="${DEPLOY_USER}"
             PASS="${DEPLOY_PASS}"
@@ -88,6 +93,11 @@ deploy/frontend:
           image: ubuntu:latest
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
+
+            echo "DEBUG: Checking deploy secrets..."
+            echo "HOST='${DEPLOY_HOST}'"
+            echo "USER='${DEPLOY_USER}'"
+            echo "PASS='***'"
 
             HOST="${DEPLOY_HOST}"
             USER="${DEPLOY_USER}"
