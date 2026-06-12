@@ -7,7 +7,7 @@ Set-Location "C:\AlphaForge"
 Write-Host "[1/4] Pulling latest code..."
 git fetch origin main
 # Only checkout trading-related files
-git sparse-checkout set trading/ scripts/ pyproject.toml .dockerignore .env.example
+git sparse-checkout set trading/ scripts/ pyproject.toml .env.example
 git checkout main 2>$null
 
 Write-Host "[2/4] Updating Python dependencies..."

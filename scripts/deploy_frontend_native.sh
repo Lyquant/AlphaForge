@@ -7,7 +7,7 @@ cd /home/ubuntu/AlphaForge
 echo "[1/4] Pulling latest code..."
 git fetch origin main
 # Only checkout frontend-related files
-git sparse-checkout set frontend/vue/ scripts/ .dockerignore
+git sparse-checkout set frontend/vue/ scripts/
 git checkout main 2>/dev/null || true
 
 echo "[2/4] Installing npm dependencies..."

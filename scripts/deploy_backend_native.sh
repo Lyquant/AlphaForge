@@ -7,7 +7,7 @@ cd /home/ubuntu/AlphaForge
 echo "[1/5] Pulling latest code..."
 git fetch origin main
 # Only checkout backend-related files
-git sparse-checkout set backend/ scripts/ pyproject.toml Makefile conftest.py .dockerignore .env.example
+git sparse-checkout set backend/ scripts/ pyproject.toml Makefile conftest.py .env.example
 git checkout main 2>/dev/null || true
 
 echo "[2/5] Installing dependencies..."
