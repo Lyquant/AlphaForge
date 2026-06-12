@@ -8,9 +8,9 @@
  * Usage:
  *   const { start, stop, isActive } = usePolling(loadData, 15000)
  *   onMounted(() => { loadData(); start() })
- *   onUnmounted(stop)
+ *   // onUnmounted(stop) is registered automatically — no need to call it
  */
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onUnmounted } from 'vue'
 
 function usePolling(
   fn: () => void | Promise<void>,
@@ -39,10 +39,15 @@ function usePolling(
     start()
   }
 
+  // Always register cleanup on unmount — prevents memory leaks even when
+  // start() is called manually (M5)
+  onUnmounted(stop)
+
   if (autoStart) {
-    onMounted(start)
-    onUnmounted(stop)
+    start()
   }
 
   return { isActive, start, stop, restart }
 }
+
+export { usePolling }

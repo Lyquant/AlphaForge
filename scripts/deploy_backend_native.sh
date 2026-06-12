@@ -15,17 +15,23 @@ venv-backend/bin/pip install -e . --quiet
 
 echo "[3/5] Restarting backend..."
 
-# Kill existing backend
+# Graceful shutdown: SIGTERM → wait → SIGKILL only if needed
 OLD_PID=$(pgrep -f "uvicorn backend.dashboard.app" 2>/dev/null || true)
 if [ -n "$OLD_PID" ]; then
+    echo "  Stopping existing backend (PID $OLD_PID)..."
     kill "$OLD_PID" 2>/dev/null || true
-    sleep 2
+    for i in 1 2 3 4 5; do
+        sleep 1
+        pgrep -f "uvicorn backend.dashboard.app" > /dev/null 2>&1 || break
+    done
+    if pgrep -f "uvicorn backend.dashboard.app" > /dev/null 2>&1; then
+        echo "  Process did not exit, force killing..."
+        pkill -9 -f "uvicorn backend.dashboard.app" 2>/dev/null || true
+    fi
 fi
-pkill -9 -f "uvicorn backend.dashboard.app" 2>/dev/null || true
-sleep 1
 
 # Start new backend
-export DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge
+export DATABASE_URL="${DATABASE_URL:-postgresql://alphaforge:alphaforge@localhost:5432/alphaforge}"
 export PYTHONPATH=/home/ubuntu/AlphaForge
 export DASHBOARD_HOST=0.0.0.0
 export DASHBOARD_PORT=8200

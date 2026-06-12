@@ -1190,7 +1190,7 @@ def execute_one(sql: str, params: tuple = ()):
             raise DBError(f"execute_one failed: {e}") from e
 
 
-def executeReturning(sql: str, params: tuple = ()):
+def execute_returning(sql: str, params: tuple = ()):
     """Execute INSERT/UPDATE/DELETE with RETURNING, return list of dicts. Thread-safe."""
     with _connection() as conn:
         if conn is None:
@@ -1213,8 +1213,8 @@ def executeReturning(sql: str, params: tuple = ()):
             return []
 
 
-# Snake_case alias (executeReturning breaks project convention)
-execute_returning = executeReturning
+# Backward-compat alias (deprecated, will be removed)
+executeReturning = execute_returning
 
 
 def execute_values(sql: str, rows: list[tuple], page_size: int = 10000):

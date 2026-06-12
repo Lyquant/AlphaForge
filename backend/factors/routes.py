@@ -351,11 +351,9 @@ def run_migrations() -> dict:
     return results
 
 
-# Backward compatibility: run migrations on import (will be removed in future)
-try:
-    _run_migrations()
-except Exception:
-    pass
+# Migrations are now called from the lifespan handler in dashboard/app.py.
+# The run_migrations() function remains public for explicit invocation via
+# POST /api/system/migrate.
 
 
 # ── Include sub-routers ──────────────────────────────────────────────
@@ -443,9 +441,13 @@ async def rate_limit_middleware(request: Request, call_next):
 # ── Optional Auth Dependency (for production) ─────────────────────
 
 def _get_auth_dependency():
-    """Get auth dependency — returns no-op in dev, real auth in prod."""
+    """Get auth dependency — returns no-op in dev, real auth in prod.
+
+    IMPORTANT: DEV_MODE defaults to "false" for safety. Setting it to "true"
+    bypasses authentication — never do this in production.
+    """
     import os
-    if os.getenv("DEV_MODE", "true").lower() == "true":
+    if os.getenv("DEV_MODE", "false").lower() == "true":
         return lambda: {"username": "dev", "role": "admin"}
     try:
         from backend.auth.routes import require_admin

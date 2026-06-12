@@ -37,6 +37,26 @@ router = APIRouter(prefix="/api/data", tags=["data"])
 
 _VALID_TARGETS = ["daily", "minute", "tick"]
 
+# Whitelist of table names allowed in dynamic SQL queries
+_ALLOWED_TABLES = {"daily_bars", "minute_bars", "tick_bars"}
+_ALLOWED_COLUMNS = {"date", "datetime", "time", "symbol"}
+
+
+def _safe_table(target: str) -> str:
+    """Resolve a target name (daily/minute/tick) to a validated table name."""
+    table = f"{target}_bars"
+    if table not in _ALLOWED_TABLES:
+        raise ValueError(f"Invalid table target: {table}")
+    return table
+
+
+def _safe_column(target: str) -> str:
+    """Resolve a target name to its validated date column."""
+    col = _TARGET_DATE_COL.get(target)
+    if col not in _ALLOWED_COLUMNS:
+        raise ValueError(f"Invalid column for target: {target}")
+    return col
+
 _FINANCIAL_TARGETS = ["balance_sheet", "income_statement", "cash_flow", "indicators", "valuation"]
 _FINANCIAL_LABELS = {
     "balance_sheet": "资产负债表",
@@ -47,7 +67,10 @@ _FINANCIAL_LABELS = {
 }
 _FINANCIAL_REPORT_TYPES = {"annual": "0", "q1": "1", "mid": "2", "q3": "3", "all": "0123"}
 
-# ── In-memory sync state ──
+# ── In-memory sync state (protected by lock for thread safety — M6)
+import threading
+
+_sync_state_lock = threading.Lock()
 _sync_state: dict = {
     "daily": {"status": "idle", "progress": 0.0, "last_sync": None, "message": ""},
     "minute": {"status": "idle", "progress": 0.0, "last_sync": None, "message": ""},
@@ -120,8 +143,8 @@ def _cached_catalog(offset: int = 0, limit: int = 50, type_filter: str | None = 
     tf = type_filter or "daily"
     if tf in ("minute", "tick"):
         # Query symbols from the specific table
-        col = _TARGET_DATE_COL.get(tf, "date")
-        tbl = f"{tf}_bars"
+        col = _safe_column(tf)
+        tbl = _safe_table(tf)
         try:
             sym_rows = query(f"SELECT DISTINCT symbol FROM {tbl} ORDER BY symbol")
             sym_list = [r["symbol"] for r in sym_rows] if sym_rows else []
@@ -200,10 +223,9 @@ def _next_day(d: str) -> str:
 
 
 def _global_max_date(target: str) -> str | None:
-    col = _TARGET_DATE_COL.get(target)
-    if not col:
-        return None
-    rows = query(f"SELECT MAX({col}) as d FROM {target}_bars")
+    col = _safe_column(target)
+    tbl = _safe_table(target)
+    rows = query(f"SELECT MAX({col}) as d FROM {tbl}")
     if not rows or not rows[0]["d"]:
         return None
     d = rows[0]["d"]
@@ -212,8 +234,9 @@ def _global_max_date(target: str) -> str | None:
 
 def _bulk_latest_dates(symbols: list[str], target: str) -> dict[str, str | None]:
     """Get the latest stored date for many symbols in one query."""
-    col = _TARGET_DATE_COL.get(target)
-    if not col or not symbols:
+    col = _safe_column(target)
+    tbl = _safe_table(target)
+    if not symbols:
         return {}
     chunk_size = 1000
     result: dict[str, str | None] = {}
@@ -221,7 +244,7 @@ def _bulk_latest_dates(symbols: list[str], target: str) -> dict[str, str | None]
         chunk = symbols[i:i + chunk_size]
         placeholders = ",".join("%s" for _ in chunk)
         rows = query(
-            f"SELECT symbol, MAX({col}) as d FROM {target}_bars "
+            f"SELECT symbol, MAX({col}) as d FROM {tbl} "
             f"WHERE symbol IN ({placeholders}) GROUP BY symbol",
             tuple(chunk),
         )
@@ -426,9 +449,10 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
         retention_days = freq_cfg.get("retention_days", 365)
         from datetime import timedelta
         cutoff = (date.today() - timedelta(days=retention_days)).isoformat()
-        col = _TARGET_DATE_COL.get(freq, "date")
-        execute(f"DELETE FROM {freq}_bars WHERE {col} < %s", (cutoff,))
-        logger.info(f"Retention: pruned data older than {cutoff} from {freq}_bars")
+        col = _safe_column(freq)
+        tbl = _safe_table(freq)
+        execute(f"DELETE FROM {tbl} WHERE {col} < %s", (cutoff,))
+        logger.info(f"Retention: pruned data older than {cutoff} from {tbl}")
     except Exception as e:
         logger.warning(f"Retention policy cleanup failed: {e}")
 

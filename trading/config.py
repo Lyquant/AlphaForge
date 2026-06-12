@@ -136,16 +136,3 @@ def _normalize_accounts(accounts: list[dict]) -> list[dict]:
 
 
 ALL_ACCOUNTS: list[dict] = _load_accounts()
-
-
-# Legacy compat constants (still exported for any code that imports them)
-ACCOUNT_TYPE = os.environ.get("ACCOUNT_TYPE", "live")
-ACCOUNT_ID = os.environ.get("ACCOUNT_ID", "")
-ACCOUNT_KEY = os.environ.get("ACCOUNT_KEY", "")
-LIVE_ACCOUNT_ID = os.environ.get("LIVE_ACCOUNT_ID", ACCOUNT_ID if ACCOUNT_TYPE == "live" else "")
-LIVE_QMT_PATH = os.environ.get("LIVE_QMT_PATH", os.environ.get("MINI_QMT_PATH", ""))
-PAPER_ENABLED = os.environ.get("PAPER_ENABLED", "false").lower() == "true"
-PAPER_ACCOUNT_ID = os.environ.get("PAPER_ACCOUNT_ID", "")
-PAPER_QMT_PATH = os.environ.get("PAPER_QMT_PATH", "")
-MINI_QMT_PATH = LIVE_QMT_PATH
-MINI_QMT_PAPER_PATH = PAPER_QMT_PATH

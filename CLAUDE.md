@@ -361,3 +361,12 @@ Deploy secrets are stored in `https://cnb.cool/AlphaForge2026/secrets/-/blob/mai
 - **Commits**: conventional commits (`feat:`, `fix:`, `docs:`)
 - **A-share**: T+1, lot size 100, price limits 10%
 - **No comments** unless WHY is non-obvious
+
+## CLI Design Principle
+
+**CLI 是前端功能的 100% 镜像** — 前端有的每一个功能，CLI 必须有对应的命令。
+
+- CLI 面向智能体使用，所有输出为 JSON，无交互式确认
+- 前端新增功能时，同步在 CLI 中实现对应命令
+- 前端修改功能时，同步更新 CLI 对应命令的输入/输出
+- CLI 命令设计以"一个命令完成一个操作"为原子粒度，不拆多步

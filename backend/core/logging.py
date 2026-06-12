@@ -81,6 +81,9 @@ def setup_structured_logging(level: str = "INFO", json_format: bool = False):
         level: Log level (DEBUG, INFO, WARNING, ERROR)
         json_format: If True, use JSON format; otherwise use readable text
     """
+    import os
+    from logging.handlers import RotatingFileHandler
+
     root_logger = logging.getLogger()
     root_logger.setLevel(getattr(logging, level.upper(), logging.INFO))
 
@@ -96,10 +99,23 @@ def setup_structured_logging(level: str = "INFO", json_format: bool = False):
             datefmt="%Y-%m-%d %H:%M:%S",
         )
 
+    # Console handler (stdout)
     handler = logging.StreamHandler(sys.stdout)
     handler.addFilter(RequestIDFilter())
     handler.setFormatter(formatter)
     root_logger.addHandler(handler)
+
+    # File handler with rotation — 10MB per file, keep 7 backups
+    log_dir = os.path.join(os.path.dirname(__file__), "..", "data", "runtime", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_file = os.path.join(log_dir, "backend.log")
+    file_handler = RotatingFileHandler(
+        log_file, maxBytes=10 * 1024 * 1024, backupCount=7, encoding="utf-8",
+    )
+    file_handler.addFilter(RequestIDFilter())
+    file_handler.setFormatter(formatter)
+    file_handler.setLevel(logging.INFO)
+    root_logger.addHandler(file_handler)
 
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)

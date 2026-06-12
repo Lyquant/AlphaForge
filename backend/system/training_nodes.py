@@ -414,3 +414,59 @@ async def report_result(node_id: str, body: NodeResult):
 
     logger.info("Task %s finished on node %s (status=%s)", body.task_id, node_id, body.status)
     return {"ok": True, "task_id": body.task_id}
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat timeout recovery — reclaim tasks from dead workers
+# ---------------------------------------------------------------------------
+
+_HEARTBEAT_TIMEOUT_SECONDS = 120
+
+
+def reclaim_stale_tasks() -> int:
+    """Find workers whose heartbeat exceeded timeout, mark their running
+    tasks as failed, and reset the worker to offline status.
+
+    Called periodically from the app lifespan background loop.
+    Returns the number of tasks reclaimed.
+    """
+    rows = query(
+        "SELECT id, current_task_id FROM training_nodes "
+        "WHERE status IN ('online', 'busy') "
+        "AND last_heartbeat < NOW() - INTERVAL '%s seconds'",
+        (_HEARTBEAT_TIMEOUT_SECONDS,),
+    )
+    if not rows:
+        return 0
+
+    reclaimed = 0
+    for node_row in rows:
+        node_id = node_row["id"]
+        task_id = node_row.get("current_task_id")
+
+        if task_id:
+            # Mark the task as failed due to worker loss
+            try:
+                execute(
+                    "UPDATE tasks SET status = 'failed', "
+                    "error = 'Worker heartbeat lost (timeout > %ss)', "
+                    "completed_at = NOW() "
+                    "WHERE id = %s AND status IN ('assigned', 'running')",
+                    (_HEARTBEAT_TIMEOUT_SECONDS, task_id),
+                )
+                logger.warning("Reclaimed stale task %s from dead worker %s", task_id, node_id)
+                reclaimed += 1
+            except Exception as e:
+                logger.error("Failed to reclaim task %s: %s", task_id, e)
+
+        # Mark worker offline and clear current task
+        try:
+            execute(
+                "UPDATE training_nodes SET status = 'offline', current_task_id = NULL "
+                "WHERE id = %s",
+                (node_id,),
+            )
+        except Exception as e:
+            logger.error("Failed to offline worker %s: %s", node_id, e)
+
+    return reclaimed

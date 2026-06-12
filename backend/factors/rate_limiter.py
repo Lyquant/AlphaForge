@@ -17,6 +17,41 @@ _lock = Lock()
 _DEFAULT_LIMIT = 100  # requests per window
 _DEFAULT_WINDOW = 60  # seconds
 
+# Memory cap — cleanup thresholds
+_MAX_IPS = 10_000  # Max unique IPs to track
+_CLEANUP_THRESHOLD = 12_000  # Trigger cleanup at this many IPs
+
+
+def _cleanup_store():
+    """Remove expired entries and cap total IP count."""
+    now = time.time()
+    with _lock:
+        # Remove IPs with no recent timestamps
+        empty_ips = []
+        for ip, endpoints in _rate_store.items():
+            for ep in list(endpoints.keys()):
+                cutoff = now - _DEFAULT_WINDOW
+                endpoints[ep] = [t for t in endpoints[ep] if t > cutoff]
+                if not endpoints[ep]:
+                    del endpoints[ep]
+            if not endpoints:
+                empty_ips.append(ip)
+        for ip in empty_ips:
+            del _rate_store[ip]
+
+        # If still too many, evict oldest
+        if len(_rate_store) > _MAX_IPS:
+            by_latest = sorted(
+                _rate_store.keys(),
+                key=lambda ip: max(
+                    (max(ts) for ts in _rate_store[ip].values() if ts),
+                    default=0,
+                ),
+            )
+            to_evict = len(_rate_store) - _MAX_IPS
+            for ip in by_latest[:to_evict]:
+                del _rate_store[ip]
+
 
 def check_rate_limit(ip: str, endpoint: str, limit: int = _DEFAULT_LIMIT, window: int = _DEFAULT_WINDOW) -> tuple[bool, dict]:
     """Check if a request is within rate limit.
@@ -24,9 +59,13 @@ def check_rate_limit(ip: str, endpoint: str, limit: int = _DEFAULT_LIMIT, window
     Returns:
         (allowed: bool, info: dict with remaining/limit/reset)
     """
+    # Trigger cleanup if IP count exceeds threshold
+    if len(_rate_store) >= _CLEANUP_THRESHOLD:
+        _cleanup_store()
+
     now = time.time()
     with _lock:
-        # Clean old entries
+        # Clean old entries for this IP/endpoint
         timestamps = _rate_store[ip][endpoint]
         cutoff = now - window
         _rate_store[ip][endpoint] = [t for t in timestamps if t > cutoff]

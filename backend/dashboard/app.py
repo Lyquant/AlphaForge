@@ -3,6 +3,7 @@
 Original project restored. Serves frontend + API routes.
 """
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -34,6 +35,36 @@ PROJECT_ROOT = env_path
 HOST = os.getenv("DASHBOARD_HOST", "0.0.0.0")
 PORT = int(os.getenv("DASHBOARD_PORT", "8200"))
 
+# ── Auth helpers ──
+
+_has_any_user_cache: bool | None = None
+_has_any_user_cache_ts: float = 0.0
+_HAS_ANY_USER_TTL = 5.0  # seconds
+
+
+def _has_any_user() -> bool:
+    """Check if any users exist, with short-lived cache to reduce DB load (M2)."""
+    import time
+    global _has_any_user_cache, _has_any_user_cache_ts
+    now = time.time()
+    if _has_any_user_cache is not None and (now - _has_any_user_cache_ts) < _HAS_ANY_USER_TTL:
+        return _has_any_user_cache
+    try:
+        from backend.auth import count_users
+        result = count_users() > 0
+    except Exception:
+        result = True  # fail closed: assume users exist to avoid auto-create
+    _has_any_user_cache = result
+    _has_any_user_cache_ts = now
+    return result
+
+
+def _invalidate_user_cache():
+    """Clear the user existence cache after admin creation."""
+    global _has_any_user_cache, _has_any_user_cache_ts
+    _has_any_user_cache = None
+    _has_any_user_cache_ts = 0.0
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -44,6 +75,14 @@ async def lifespan(app: FastAPI):
         logger.info("PostgreSQL initialized and ready")
     else:
         logger.warning("PostgreSQL not available")
+
+    # Run database migrations (moved from import-time to lifespan — M1)
+    try:
+        from backend.factors.routes import _run_migrations
+        _run_migrations()
+        logger.info("Factor migrations applied")
+    except Exception as e:
+        logger.warning(f"Factor migration skipped: {e}")
 
     from backend.system.health import start_health_monitor
     start_health_monitor()
@@ -59,8 +98,31 @@ async def lifespan(app: FastAPI):
         create_table_aliases()  # Create views for table name compatibility
     except Exception as e:
         logger.warning(f"Auto-sync/table-alias start failed: {e}")
+
+    # Start stale task reclaimer (background loop — checks every 60s)
+    _reclaimer_stop = asyncio.Event()
+
+    async def _reclaim_stale_tasks_bg():
+        while not _reclaimer_stop.is_set():
+            try:
+                from backend.system.training_nodes import reclaim_stale_tasks
+                from backend.factors.routes_compute import reclaim_stale_compute_jobs
+                reclaimed = reclaim_stale_tasks()
+                if reclaimed:
+                    logger.warning("Reclaimed %d stale task(s) from dead workers", reclaimed)
+                reclaimed_jobs = reclaim_stale_compute_jobs()
+                if reclaimed_jobs:
+                    logger.warning("Reclaimed %d stale compute job(s)", reclaimed_jobs)
+            except Exception as e:
+                logger.warning(f"Stale task reclaimer error: {e}")
+            await asyncio.sleep(60)
+
+    _reclaimer_task = asyncio.create_task(_reclaim_stale_tasks_bg())
+
     logger.info("AlphaForge Dashboard started")
     yield
+    _reclaimer_stop.set()
+    _reclaimer_task.cancel()
     logger.info("AlphaForge Dashboard shutdown")
     close()
 
@@ -76,6 +138,7 @@ app = FastAPI(
 
 # CORS — explicit origins (wildcard is incompatible with allow_credentials).
 # Dev frontend runs on 3001; production uses same-domain via nginx.
+# For production, set CORS_ORIGIN env var to the actual domain (e.g. https://alphaforge.example.com).
 _allowed_origins = [
     "http://localhost:3001",
     "http://127.0.0.1:3001",
@@ -117,12 +180,27 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     WRITE_LIMIT = 60
     READ_LIMIT = 300
     WINDOW = 60  # seconds
+    MAX_KEYS = 10_000  # Cap memory usage
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._requests: dict[str, list[float]] = {}
         import time
         self._time = time.time
+
+    def _cleanup(self):
+        """Remove expired keys to cap memory usage."""
+        now = self._time()
+        cutoff = now - self.WINDOW
+        expired = [k for k, v in self._requests.items() if not v or max(v) < cutoff]
+        for k in expired:
+            del self._requests[k]
+        # If still too many, evict oldest
+        if len(self._requests) > self.MAX_KEYS:
+            by_oldest = sorted(self._requests.keys(), key=lambda k: min(self._requests[k], default=now))
+            to_evict = len(self._requests) - self.MAX_KEYS
+            for k in by_oldest[:to_evict]:
+                del self._requests[k]
 
     async def dispatch(self, request: Request, call_next):
         ip = request.client.host if request.client else "unknown"
@@ -135,6 +213,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         key = f"{ip}:{method}:{path}"
         now = self._time()
+
+        # Periodic cleanup to cap memory usage
+        if len(self._requests) > self.MAX_KEYS // 2:
+            self._cleanup()
 
         # Clean old entries
         if key in self._requests:
@@ -202,7 +284,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         try:
-            from backend.auth import count_users, get_user, verify_token
+            from backend.auth import get_user, verify_token
         except ImportError:
             # Auth module unavailable — fail closed (deny all writes)
             logger.error("Auth module unavailable; denying write request")
@@ -210,7 +292,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # Auto-create admin on first run if no users exist.
         # Requires ALPHAFORGE_ADMIN_USER and ALPHAFORGE_ADMIN_PASSWORD env vars.
-        if count_users() == 0:
+        if not _has_any_user():
             from backend.auth import ROLE_ADMIN, create_user
             admin_user = os.environ.get("ALPHAFORGE_ADMIN_USER")
             admin_pass = os.environ.get("ALPHAFORGE_ADMIN_PASSWORD")
@@ -220,8 +302,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     "not set. Set these env vars and restart to create the initial admin."
                 )
                 return JSONResponse(status_code=503, content={"detail": "Admin account not configured"})
-            create_user(admin_user, admin_pass, ROLE_ADMIN)
-            logger.info(f"Auto-created admin user: {admin_user}")
+            try:
+                create_user(admin_user, admin_pass, ROLE_ADMIN)
+                logger.info(f"Auto-created admin user: {admin_user}")
+            except ValueError:
+                pass  # Another concurrent request already created the admin
+            _invalidate_user_cache()
             return await call_next(request)
 
         token = request.cookies.get("af_token")

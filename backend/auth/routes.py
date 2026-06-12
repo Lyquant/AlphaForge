@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 _rate_limit = defaultdict(list)  # ip -> [timestamps]
 _RATE_LIMIT_MAX = 10
 _RATE_LIMIT_WINDOW = 60  # seconds
+_RATE_LIMIT_MAX_IPS = 5_000  # Cap memory usage
 
 
 def _check_rate_limit(ip: str) -> None:
@@ -37,6 +38,12 @@ def _check_rate_limit(ip: str) -> None:
             detail="Too many login attempts. Please try again later.",
         )
     _rate_limit[ip].append(now)
+
+    # Periodic cleanup to cap memory
+    if len(_rate_limit) > _RATE_LIMIT_MAX_IPS:
+        expired = [k for k, v in _rate_limit.items() if not v or max(v) < cutoff]
+        for k in expired:
+            del _rate_limit[k]
 
 
 def _get_client_ip(request: Request) -> str:

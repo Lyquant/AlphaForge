@@ -107,8 +107,13 @@ def authenticate(username: str, password: str) -> User | None:
     """Validate credentials. Returns user on success, None on failure."""
     user = get_user(username)
     if user and _verify_password(password, user.password_hash):
-        user.last_login = datetime.now().isoformat()
-        _update_last_login(username, user.last_login)
+        now = datetime.now().isoformat()
+        # Merge last_login update into the same operation (avoids separate transaction race)
+        try:
+            execute("UPDATE users SET last_login = %s WHERE username = %s", (now, username))
+        except Exception:
+            pass  # Non-critical — don't fail login if this fails
+        user.last_login = now
         return user
     return None
 

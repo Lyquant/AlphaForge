@@ -57,6 +57,7 @@ LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 
 running = True
 _current_task_id: str | None = None  # tracked for graceful shutdown
+_task_id_lock = threading.Lock()
 
 
 def _handle_signal(signum, frame):
@@ -345,6 +346,12 @@ class LocalExecutor:
         thread.join(timeout=timeout)
 
         if thread.is_alive():
+            # Attempt GPU memory cleanup before abandoning the daemon thread
+            try:
+                import torch
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
             raise TimeoutError(f"Task {task_id} exceeded {timeout}s timeout — killed")
 
         if error_holder:
@@ -373,7 +380,8 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
     task_id = task["id"]
     env_name = task.get("env", "rl")
     params = task.get("params", {})
-    _current_task_id = task_id
+    with _task_id_lock:
+        _current_task_id = task_id
 
     logger.info("Starting task %s (env=%s, params=%s)", task_id, env_name, params)
 
@@ -413,7 +421,8 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
     finally:
         heartbeat_stop.set()
         hb_thread.join(timeout=5)
-        _current_task_id = None
+        with _task_id_lock:
+            _current_task_id = None
 
 
 def run():
@@ -442,6 +451,7 @@ def run():
         except Exception as e:
             if attempt == max_reg_retries - 1:
                 logger.error("Failed to register with server at %s after %d attempts: %s", SERVER_URL, max_reg_retries, e)
+                time.sleep(30)  # Prevent rapid restart loop (systemd RestartSec)
                 sys.exit(1)
             delay = 5 * (2 ** attempt)
             logger.warning("Registration failed (attempt %d/%d), retrying in %ds: %s", attempt + 1, max_reg_retries, delay, e)
@@ -495,10 +505,13 @@ def run():
 
     # Graceful shutdown — report in-progress task as failed
     global _current_task_id
-    if _current_task_id:
-        logger.warning("Worker shutting down — marking task %s as failed", _current_task_id)
+    with _task_id_lock:
+        failing_task = _current_task_id
+        _current_task_id = None
+    if failing_task:
+        logger.warning("Worker shutting down — marking task %s as failed", failing_task)
         try:
-            client.report_result(_current_task_id, "failed", {}, "Worker shut down", 0)
+            client.report_result(failing_task, "failed", {}, "Worker shut down", 0)
         except Exception:
             pass
 

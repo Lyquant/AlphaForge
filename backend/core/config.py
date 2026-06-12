@@ -6,9 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, date
 
 # Base directory for all data storage
-_DEFAULT_DATA = Path(__file__).parent.parent / "data" / "runtime"
-_SHARED_DATA = Path(__file__).parent.parent / "data" / "runtime"
-DATA_ROOT = Path(os.environ.get("DATA_ROOT", _SHARED_DATA if _SHARED_DATA.exists() else _DEFAULT_DATA))
+_DATA_ROOT = Path(__file__).parent.parent / "data" / "runtime"
+DATA_ROOT = Path(os.environ.get("DATA_ROOT", _DATA_ROOT))
 
 # Storage paths
 DAILY_DATA_DIR = DATA_ROOT / "daily"

@@ -423,3 +423,53 @@ def compute_progress():
         "4. Analysis Precompute": {"start": 80, "end": 100, "current": min(100, max(0, (p - 80) / 20 * 100)) if 80 < p <= 100 else (0 if p <= 80 else 100), "done": p >= 100},
     }
     return {**state, "phases": phases, "system": _get_system_metrics()}
+
+
+# ---------------------------------------------------------------------------
+# Stale job reclaimer — auto-fail jobs stuck in "running" too long
+# ---------------------------------------------------------------------------
+
+_COMPUTE_JOB_TIMEOUT_SECONDS = 1800  # 30 minutes
+
+
+def reclaim_stale_compute_jobs() -> int:
+    """Find compute jobs that have been running longer than the timeout
+    and mark them as failed.
+
+    Called periodically from the app lifespan background loop.
+    Returns the number of jobs reclaimed.
+    """
+    from backend.core.db import execute, query
+
+    rows = query(
+        "SELECT id FROM compute_jobs WHERE status = 'running' "
+        "AND started_at < NOW() - INTERVAL '%s seconds'",
+        (_COMPUTE_JOB_TIMEOUT_SECONDS,),
+    )
+    if not rows:
+        return 0
+
+    reclaimed = 0
+    for row in rows:
+        job_id = row["id"]
+        try:
+            execute(
+                "UPDATE compute_jobs SET status = 'failed', "
+                "error = 'Job exceeded timeout (%ss)', completed_at = NOW() "
+                "WHERE id = %s AND status = 'running'",
+                (_COMPUTE_JOB_TIMEOUT_SECONDS, job_id),
+            )
+            logger.warning("Reclaimed stale compute job %s (timeout > %ss)", job_id, _COMPUTE_JOB_TIMEOUT_SECONDS)
+            reclaimed += 1
+        except Exception as e:
+            logger.error("Failed to reclaim compute job %s: %s", job_id, e)
+
+    # Also reset the in-memory compute_state if it's stuck
+    if reclaimed > 0:
+        global _compute_state
+        with _compute_lock:
+            if _compute_state.get("status") == "running":
+                _compute_state.update(status="idle", error=None)
+                _save_compute_state()
+
+    return reclaimed
