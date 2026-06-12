@@ -70,8 +70,9 @@ NGINX
 # Supervisor — runs both backend and nginx
 RUN cat > /etc/supervisor/conf.d/alphaforge.conf <<'SUPERVISOR'
 [program:backend]
-command=python -m uvicorn backend.dashboard.app:app --host 127.0.0.1 --port 8200 --workers 2
+command=su-exec appuser python -m uvicorn backend.dashboard.app:app --host 127.0.0.1 --port 8200 --workers 2
 directory=/app
+user=appuser
 autostart=true
 autorestart=true
 stderr_logfile=/var/log/backend.err.log
@@ -85,17 +86,10 @@ stderr_logfile=/var/log/nginx.err.log
 stdout_logfile=/var/log/nginx.out.log
 SUPERVISOR
 
-RUN mkdir -p /app/backend/data/runtime/{logs,models,strategies,live,metadata,paper}
+RUN mkdir -p /app/backend/data/runtime/{logs,models,strategies,live,metadata,paper} \
+    && touch /var/log/backend.err.log /var/log/backend.out.log /var/log/nginx.err.log /var/log/nginx.out.log \
+    && chown -R appuser:appuser /app /var/log /var/lib/nginx /var/run /etc/nginx
 
-# Non-root user
-RUN useradd -m -r appuser && \
-    chown -R appuser:appuser /app /var/log
-USER appuser
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD curl -sf http://localhost:80/health || exit 1
-
-EXPOSE 80
-
+# Note: nginx needs root to bind port 80, so we run supervisord as root
+# but the backend app runs as appuser via su-exec
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
