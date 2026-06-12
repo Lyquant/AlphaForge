@@ -5,10 +5,14 @@ set -e
 cd /home/ubuntu/AlphaForge
 
 echo "[1/5] Pulling latest code..."
+# Clean any local modifications before pulling (prevents git merge conflicts)
+git reset --hard HEAD
+git checkout -- scripts/deploy_backend_native.sh scripts/deploy_frontend_native.sh 2>/dev/null || true
 git fetch origin main
 # Only checkout backend-related files
 git sparse-checkout set backend/ scripts/ pyproject.toml Makefile conftest.py .env.example
 git checkout main 2>/dev/null || true
+git pull origin main 2>/dev/null || git reset --hard origin/main
 
 echo "[2/5] Installing dependencies..."
 venv-backend/bin/pip install -e . --quiet
