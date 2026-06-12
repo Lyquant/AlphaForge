@@ -1,9 +1,15 @@
+# AlphaForge CI/CD Pipeline — CNB
+# 架构:
+#   - 前后端同一台服务器 (162.14.115.79) → Docker 部署
+#   - Trading 独立 Windows 服务器 (47.108.150.173) → 原生部署
+
 env:
   AF_BACKEND_HOST: "162.14.115.79"
   AF_BACKEND_USER: "ubuntu"
+  AF_BACKEND_PASS: "1+1=2alphaforge"
   AF_TRADING_HOST: "47.108.150.173"
   AF_TRADING_USER: "administrator"
-  # DEPLOY_SSH_KEY — 在 CNB 项目设置中添加此环境变量（类型：Secret）
+  AF_TRADING_PASS: "1+1=2Quant"
 
 # ── main 分支：仅 CI 检查 ──
 main:
@@ -16,35 +22,26 @@ main:
             pip3 install ruff 2>/dev/null || true
             ruff check backend/ worker/ --exclude __pycache__ || true
 
-# ── deploy/backend 分支：Docker 构建 + SSH 部署 ──
+# ── deploy/backend 分支：Docker 构建 + 部署 ──
 deploy/backend:
   push:
     - services:
         - docker
       stages:
-        - name: docker-build
+        - name: docker-build-push
           script: |
             echo "Building Docker image..."
             docker build -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
             echo "Pushing..."
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
-            echo "✅ Docker image pushed"
+            echo "✅ Done"
 
         - name: ssh-deploy
           image: ubuntu:latest
           script: |
-            apt-get update -qq && apt-get install -y -qq openssh-client curl
-
-            # Write SSH key
-            echo "$DEPLOY_SSH_KEY" > /tmp/deploy_key
-            chmod 600 /tmp/deploy_key
-
+            apt-get update -qq && apt-get install -y -qq sshpass curl
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
-            HOST="$AF_BACKEND_HOST"
-            USER="$AF_BACKEND_USER"
-
-            echo "Deploying to $HOST..."
-            ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no $USER@$HOST <<DEPLOY
+            sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
               set -e
               echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
               docker pull $IMAGE
@@ -52,25 +49,14 @@ deploy/backend:
               docker rm alphaforge 2>/dev/null || true
               docker run -d --name alphaforge --restart=unless-stopped -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
             DEPLOY
-
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://$HOST:8200/health" > /dev/null; then
+              if curl -sf "http://${AF_BACKEND_HOST}:8200/health" > /dev/null; then
                 echo "✅ Backend deployed"
                 exit 0
               fi
               sleep 3
             done
             exit 1
-
-      endStages:
-        - name: notify
-          image: ubuntu:latest
-          script: |
-            echo "Status: $CNB_PIPELINE_STATUS"
-            if [ "$CNB_PIPELINE_STATUS" != "success" ]; then
-              echo "Failed at: $CNB_BUILD_FAILED_STAGE_NAME"
-              echo "Error: $CNB_BUILD_FAILED_MSG"
-            fi
 
 # ── deploy/trading 分支：原生部署 Windows ──
 deploy/trading:
@@ -79,16 +65,11 @@ deploy/trading:
         - name: deploy
           image: ubuntu:latest
           script: |
-            apt-get update -qq && apt-get install -y -qq openssh-client curl
-
-            echo "$DEPLOY_SSH_KEY" > /tmp/deploy_key
-            chmod 600 /tmp/deploy_key
-
+            apt-get update -qq && apt-get install -y -qq sshpass curl
             tar czf /tmp/t.tar.gz -C . trading/
-            scp -i /tmp/deploy_key -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
-            ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
+            sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
+            sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
             rm -f /tmp/t.tar.gz
-
             for i in 1 2 3 4 5 6 7 8 9 10; do
               if curl -sf "http://${AF_TRADING_HOST}:9000/health" > /dev/null; then
                 echo "✅ Trading deployed"
