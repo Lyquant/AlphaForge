@@ -33,6 +33,11 @@ deploy/backend:
     - imports:
         - https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml
       stages:
+        # Clean CI environment before deploy (prevents git conflicts)
+        - name: cleanup
+          script: |
+            git reset --hard HEAD
+            git clean -fd
         - name: deploy
           image: ubuntu:latest
           script: |
@@ -63,6 +68,11 @@ deploy/frontend:
     - imports:
         - https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml
       stages:
+        # Clean CI environment before deploy (prevents git conflicts)
+        - name: cleanup
+          script: |
+            git reset --hard HEAD
+            git clean -fd
         - name: deploy
           image: ubuntu:latest
           script: |
