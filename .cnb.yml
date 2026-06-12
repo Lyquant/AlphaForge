@@ -2,14 +2,7 @@
 # 架构: 前后端分离 Docker 部署
 #   Backend:  docker.cnb.cool/.../alphaforge-backend:latest  (port 8200)
 #   Frontend: docker.cnb.cool/.../alphaforge-frontend:latest (port 80, reverse proxy)
-
-env:
-  AF_BACKEND_HOST: "162.14.115.79"
-  AF_BACKEND_USER: "ubuntu"
-  AF_BACKEND_PASS: "1+1=2alphaforge"
-  AF_TRADING_HOST: "47.108.150.173"
-  AF_TRADING_USER: "administrator"
-  AF_TRADING_PASS: "1+1=2Quant"
+#   Trading:  原生 SSH 部署 (Windows, port 9000)
 
 # ── main 分支：仅 CI 检查 ──
 main:
@@ -28,33 +21,38 @@ deploy/backend:
     - services:
         - docker
       stages:
-        - name: docker-build-backend
+        - name: docker-build
           script: |
-            echo "Building backend image..."
             docker build -f Dockerfile.backend -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest .
-            echo "Pushing..."
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest
             echo "✅ Backend image pushed"
 
-        - name: ssh-deploy-backend
+        - name: ssh-deploy
           image: ubuntu:latest
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
+
+            HOST="162.14.115.79"
+            USER="ubuntu"
+            PASS="1+1=2alphaforge"
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest"
-            sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
+
+            if [ -z "$HOST" ] || [ -z "$PASS" ]; then
+              echo "ERROR: credentials not set"
+              exit 1
+            fi
+
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no $USER@$HOST <<DEPLOY
               set -e
               echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
               docker pull $IMAGE
               docker stop alphaforge-backend 2>/dev/null || true
               docker rm alphaforge-backend 2>/dev/null || true
-              docker run -d --name alphaforge-backend --restart=unless-stopped \
-                -p 8200:8200 \
-                -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime \
-                -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge \
-                $IMAGE
+              docker run -d --name alphaforge-backend --restart=unless-stopped -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
             DEPLOY
+
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://${AF_BACKEND_HOST}:8200/health" > /dev/null; then
+              if curl -sf "http://$HOST:8200/health" > /dev/null; then
                 echo "✅ Backend deployed"
                 exit 0
               fi
@@ -68,20 +66,28 @@ deploy/frontend:
     - services:
         - docker
       stages:
-        - name: docker-build-frontend
+        - name: docker-build
           script: |
-            echo "Building frontend image..."
             docker build -f Dockerfile.frontend -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest .
-            echo "Pushing..."
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest
             echo "✅ Frontend image pushed"
 
-        - name: ssh-deploy-frontend
+        - name: ssh-deploy
           image: ubuntu:latest
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
+
+            HOST="162.14.115.79"
+            USER="ubuntu"
+            PASS="1+1=2alphaforge"
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest"
-            sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
+
+            if [ -z "$HOST" ] || [ -z "$PASS" ]; then
+              echo "ERROR: credentials not set"
+              exit 1
+            fi
+
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no $USER@$HOST <<DEPLOY
               set -e
               echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
               docker pull $IMAGE
@@ -89,8 +95,9 @@ deploy/frontend:
               docker rm alphaforge-frontend 2>/dev/null || true
               docker run -d --name alphaforge-frontend --restart=unless-stopped -p 80:80 $IMAGE
             DEPLOY
+
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://${AF_BACKEND_HOST}:80/health" > /dev/null; then
+              if curl -sf "http://$HOST:80/health" > /dev/null; then
                 echo "✅ Frontend deployed"
                 exit 0
               fi
@@ -106,12 +113,23 @@ deploy/trading:
           image: ubuntu:latest
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
+
+            HOST="47.108.150.173"
+            USER="administrator"
+            PASS="1+1=2Quant"
+
+            if [ -z "$HOST" ] || [ -z "$PASS" ]; then
+              echo "ERROR: credentials not set"
+              exit 1
+            fi
+
             tar czf /tmp/t.tar.gz -C . trading/
-            sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
-            sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
+            sshpass -p "$PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz $USER@$HOST:C:/AlphaForge/af_trading_update.tar.gz
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no $USER@$HOST "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
             rm -f /tmp/t.tar.gz
+
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://${AF_TRADING_HOST}:9000/health" > /dev/null; then
+              if curl -sf "http://$HOST:9000/health" > /dev/null; then
                 echo "✅ Trading deployed"
                 exit 0
               fi
