@@ -18,7 +18,9 @@ main:
 # ── deploy/backend 分支：构建后端 Docker 镜像 + SSH 部署 ──
 deploy/backend:
   push:
-    - services:
+    - imports:
+        - https://cnb.cool/AlphaForge2026/AlphaForge/-/blob/main/deploy.yml
+      services:
         - docker
       stages:
         - name: docker-build
@@ -79,7 +81,9 @@ deploy/backend:
 # ── deploy/frontend 分支：构建前端 Docker 镜像 + SSH 部署 ──
 deploy/frontend:
   push:
-    - services:
+    - imports:
+        - https://cnb.cool/AlphaForge2026/AlphaForge/-/blob/main/deploy.yml
+      services:
         - docker
       stages:
         - name: docker-build
@@ -139,7 +143,9 @@ deploy/frontend:
 # ── deploy/trading 分支：原生部署 Windows 交易端 ──
 deploy/trading:
   push:
-    - stages:
+    - imports:
+        - https://cnb.cool/AlphaForge2026/AlphaForge/-/blob/main/deploy.yml
+      stages:
         - name: deploy
           image: ubuntu:latest
           script: |
