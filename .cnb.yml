@@ -47,10 +47,10 @@ deploy/backend:
               docker pull $IMAGE
               docker stop alphaforge 2>/dev/null || true
               docker rm alphaforge 2>/dev/null || true
-              docker run -d --name alphaforge --restart=unless-stopped -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
+              docker run -d --name alphaforge --restart=unless-stopped -p 80:80 -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
             DEPLOY
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://${AF_BACKEND_HOST}:8200/health" > /dev/null; then
+              if curl -sf "http://${AF_BACKEND_HOST}:80/health" > /dev/null; then
                 echo "✅ Backend deployed"
                 exit 0
               fi
