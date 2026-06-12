@@ -1,7 +1,7 @@
 # AlphaForge CI/CD Pipeline — CNB
 # 架构: 前后端分离 Docker 部署
-#   Backend:  docker.cnb.cool/.../alphaforge-backend:latest  (port 8200)
-#   Frontend: docker.cnb.cool/.../alphaforge-frontend:latest (port 80, reverse proxy)
+#   Backend:  docker.cnb.cool/.../alphaforge-backend:latest  (port 8200, host network)
+#   Frontend: docker.cnb.cool/.../alphaforge-frontend:latest (port 80, host network)
 #   Trading:  原生 SSH 部署 (Windows, port 9000)
 
 # ── main 分支：仅 CI 检查 ──
@@ -15,7 +15,7 @@ main:
             pip3 install ruff 2>/dev/null || true
             ruff check backend/ worker/ --exclude __pycache__ || true
 
-# ── deploy/backend 分支：构建后端镜像 + SSH 部署 ──
+# ── deploy/backend 分支：构建后端 Docker 镜像 + SSH 部署 ──
 deploy/backend:
   push:
     - services:
@@ -23,7 +23,8 @@ deploy/backend:
       stages:
         - name: docker-build
           script: |
-            docker build -f Dockerfile.backend -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest .
+            docker build -f Dockerfile.backend \
+              -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest .
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest
             echo "✅ Backend image pushed"
 
@@ -32,35 +33,45 @@ deploy/backend:
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
 
-            HOST="162.14.115.79"
-            USER="ubuntu"
-            PASS="1+1=2alphaforge"
+            HOST="${DEPLOY_HOST}"
+            USER="${DEPLOY_USER}"
+            PASS="${DEPLOY_PASS}"
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest"
 
-            if [ -z "$HOST" ] || [ -z "$PASS" ]; then
-              echo "ERROR: credentials not set"
+            if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$PASS" ]; then
+              echo "ERROR: DEPLOY_HOST/DEPLOY_USER/DEPLOY_PASS not set in CNB secrets"
               exit 1
             fi
 
-            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no $USER@$HOST <<DEPLOY
-              set -e
-              echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
-              docker pull $IMAGE
-              docker stop alphaforge-backend 2>/dev/null || true
-              docker rm alphaforge-backend 2>/dev/null || true
-              docker run -d --name alphaforge-backend --restart=unless-stopped -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
-            DEPLOY
+            echo "Pulling image on remote..."
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker pull $IMAGE"
 
+            echo "Stopping old container..."
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker stop alphaforge-backend 2>/dev/null; docker rm alphaforge-backend 2>/dev/null; true"
+
+            echo "Starting new container..."
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker run -d --name alphaforge-backend --network host --restart=unless-stopped \
+                -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime \
+                -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge \
+                $IMAGE"
+
+            echo "Waiting for health check..."
             for i in 1 2 3 4 5 6 7 8 9 10; do
               if curl -sf "http://$HOST:8200/health" > /dev/null; then
-                echo "✅ Backend deployed"
+                echo "✅ Backend deployed successfully"
                 exit 0
               fi
               sleep 3
             done
+            echo "❌ Health check failed"
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker logs alphaforge-backend --tail 50" || true
             exit 1
 
-# ── deploy/frontend 分支：构建前端镜像 + SSH 部署 ──
+# ── deploy/frontend 分支：构建前端 Docker 镜像 + SSH 部署 ──
 deploy/frontend:
   push:
     - services:
@@ -68,7 +79,8 @@ deploy/frontend:
       stages:
         - name: docker-build
           script: |
-            docker build -f Dockerfile.frontend -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest .
+            docker build -f Dockerfile.frontend \
+              -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest .
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest
             echo "✅ Frontend image pushed"
 
@@ -77,32 +89,41 @@ deploy/frontend:
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
 
-            HOST="162.14.115.79"
-            USER="ubuntu"
-            PASS="1+1=2alphaforge"
+            HOST="${DEPLOY_HOST}"
+            USER="${DEPLOY_USER}"
+            PASS="${DEPLOY_PASS}"
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest"
 
-            if [ -z "$HOST" ] || [ -z "$PASS" ]; then
-              echo "ERROR: credentials not set"
+            if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$PASS" ]; then
+              echo "ERROR: DEPLOY_HOST/DEPLOY_USER/DEPLOY_PASS not set in CNB secrets"
               exit 1
             fi
 
-            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no $USER@$HOST <<DEPLOY
-              set -e
-              echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
-              docker pull $IMAGE
-              docker stop alphaforge-frontend 2>/dev/null || true
-              docker rm alphaforge-frontend 2>/dev/null || true
-              docker run -d --name alphaforge-frontend --restart=unless-stopped -p 80:80 $IMAGE
-            DEPLOY
+            echo "Pulling image on remote..."
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker pull $IMAGE"
 
+            echo "Stopping old container..."
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker stop alphaforge-frontend 2>/dev/null; docker rm alphaforge-frontend 2>/dev/null; true"
+
+            echo "Starting new container..."
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker run -d --name alphaforge-frontend --network host --restart=unless-stopped \
+                -e BACKEND_URL=http://127.0.0.1:8200 \
+                $IMAGE"
+
+            echo "Waiting for health check..."
             for i in 1 2 3 4 5 6 7 8 9 10; do
               if curl -sf "http://$HOST:80/health" > /dev/null; then
-                echo "✅ Frontend deployed"
+                echo "✅ Frontend deployed successfully"
                 exit 0
               fi
               sleep 3
             done
+            echo "❌ Health check failed"
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
+              "docker logs alphaforge-frontend --tail 50" || true
             exit 1
 
 # ── deploy/trading 分支：原生部署 Windows 交易端 ──
@@ -114,18 +135,18 @@ deploy/trading:
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
 
-            HOST="47.108.150.173"
-            USER="administrator"
-            PASS="1+1=2Quant"
+            HOST="${TRADING_HOST}"
+            USER="${TRADING_USER}"
+            PASS="${TRADING_PASS}"
 
-            if [ -z "$HOST" ] || [ -z "$PASS" ]; then
-              echo "ERROR: credentials not set"
+            if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$PASS" ]; then
+              echo "ERROR: TRADING_HOST/TRADING_USER/TRADING_PASS not set in CNB secrets"
               exit 1
             fi
 
             tar czf /tmp/t.tar.gz -C . trading/
-            sshpass -p "$PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz $USER@$HOST:C:/AlphaForge/af_trading_update.tar.gz
-            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no $USER@$HOST "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
+            sshpass -p "$PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz "$USER@$HOST:C:/AlphaForge/af_trading_update.tar.gz"
+            sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$USER@$HOST" "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
             rm -f /tmp/t.tar.gz
 
             for i in 1 2 3 4 5 6 7 8 9 10; do
