@@ -8,7 +8,7 @@ WORKDIR /app
 COPY frontend/vue/package.json frontend/vue/package-lock.json* ./
 RUN npm ci --ignore-scripts
 COPY frontend/vue/ .
-RUN npx vite build --mode production
+RUN npx vite build --mode production 2>&1 || (echo "=== VITE BUILD FAILED ===" && npx vite build --mode production --debug 2>&1; exit 1)
 
 # ── Stage 2: Build Backend ──
 FROM python:3.11-slim AS backend-builder
