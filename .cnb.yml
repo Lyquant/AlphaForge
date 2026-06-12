@@ -1,7 +1,7 @@
 # AlphaForge CI/CD Pipeline — CNB
-# 架构:
-#   - 前后端同一台服务器 (162.14.115.79) → Docker 部署
-#   - Trading 独立 Windows 服务器 (47.108.150.173) → 原生部署
+# 架构: 前后端分离 Docker 部署
+#   Backend:  docker.cnb.cool/.../alphaforge-backend:latest  (port 8200)
+#   Frontend: docker.cnb.cool/.../alphaforge-frontend:latest (port 80, reverse proxy)
 
 env:
   AF_BACKEND_HOST: "162.14.115.79"
@@ -22,35 +22,39 @@ main:
             pip3 install ruff 2>/dev/null || true
             ruff check backend/ worker/ --exclude __pycache__ || true
 
-# ── deploy/backend 分支：Docker 构建 + 部署 ──
+# ── deploy/backend 分支：构建后端镜像 + SSH 部署 ──
 deploy/backend:
   push:
     - services:
         - docker
       stages:
-        - name: docker-build-push
+        - name: docker-build-backend
           script: |
-            echo "Building Docker image..."
-            docker build -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
+            echo "Building backend image..."
+            docker build -f Dockerfile.backend -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest .
             echo "Pushing..."
-            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
-            echo "✅ Done"
+            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest
+            echo "✅ Backend image pushed"
 
-        - name: ssh-deploy
+        - name: ssh-deploy-backend
           image: ubuntu:latest
           script: |
             apt-get update -qq && apt-get install -y -qq sshpass curl
-            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
+            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest"
             sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
               set -e
               echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
               docker pull $IMAGE
-              docker stop alphaforge 2>/dev/null || true
-              docker rm alphaforge 2>/dev/null || true
-              docker run -d --name alphaforge --restart=unless-stopped -p 80:80 -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
+              docker stop alphaforge-backend 2>/dev/null || true
+              docker rm alphaforge-backend 2>/dev/null || true
+              docker run -d --name alphaforge-backend --restart=unless-stopped \
+                -p 8200:8200 \
+                -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime \
+                -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge \
+                $IMAGE
             DEPLOY
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              if curl -sf "http://${AF_BACKEND_HOST}:80/health" > /dev/null; then
+              if curl -sf "http://${AF_BACKEND_HOST}:8200/health" > /dev/null; then
                 echo "✅ Backend deployed"
                 exit 0
               fi
@@ -58,7 +62,43 @@ deploy/backend:
             done
             exit 1
 
-# ── deploy/trading 分支：原生部署 Windows ──
+# ── deploy/frontend 分支：构建前端镜像 + SSH 部署 ──
+deploy/frontend:
+  push:
+    - services:
+        - docker
+      stages:
+        - name: docker-build-frontend
+          script: |
+            echo "Building frontend image..."
+            docker build -f Dockerfile.frontend -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest .
+            echo "Pushing..."
+            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest
+            echo "✅ Frontend image pushed"
+
+        - name: ssh-deploy-frontend
+          image: ubuntu:latest
+          script: |
+            apt-get update -qq && apt-get install -y -qq sshpass curl
+            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest"
+            sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
+              set -e
+              echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
+              docker pull $IMAGE
+              docker stop alphaforge-frontend 2>/dev/null || true
+              docker rm alphaforge-frontend 2>/dev/null || true
+              docker run -d --name alphaforge-frontend --restart=unless-stopped -p 80:80 $IMAGE
+            DEPLOY
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -sf "http://${AF_BACKEND_HOST}:80/health" > /dev/null; then
+                echo "✅ Frontend deployed"
+                exit 0
+              fi
+              sleep 3
+            done
+            exit 1
+
+# ── deploy/trading 分支：原生部署 Windows 交易端 ──
 deploy/trading:
   push:
     - stages:
