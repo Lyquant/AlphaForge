@@ -5,7 +5,7 @@
 #   Trading:  Windows 47.108.150.173 — miniconda + server.py (port 9000)
 #   Worker:   GPU 机器独立部署（不走 CNB 流水线）
 
-# ── main 分支：仅 CI 检查 ──
+# ── main 分支：CI 检查 + Issue 自动联动 ──
 main:
   push:
     - stages:
@@ -15,6 +15,17 @@ main:
             apt-get update -qq && apt-get install -y -qq python3-pip
             pip3 install ruff 2>/dev/null || true
             ruff check backend/ worker/ --exclude __pycache__ || true
+
+        # commit message 含 fix #N / close #N 时自动关闭 Issue
+        - name: update-issue
+          type: git:issue-update
+          options:
+            labels:
+              remove:
+                - "In Progress"
+              add:
+                - "Merged"
+            status: close
 
 # ── deploy/backend 分支：SSH 原生部署后端 ──
 deploy/backend:
@@ -33,6 +44,18 @@ deploy/backend:
             curl -sf "http://$DEPLOY_HOST:8200/health" > /dev/null && \
               echo "✅ Backend deployed" || \
               (echo "❌ Backend deploy failed" && exit 1)
+
+        # 部署成功时更新 Issue 标签
+        - name: update-issue-deploy
+          type: git:issue-update
+          options:
+            labels:
+              remove:
+                - "In Progress"
+              add:
+                - "Deployed"
+                - "backend"
+            status: close
 
 # ── deploy/frontend 分支：SSH 原生部署前端 ──
 deploy/frontend:

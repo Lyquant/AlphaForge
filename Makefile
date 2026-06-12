@@ -73,22 +73,18 @@ clean:
 	find . -type f -name '*.pyc' -delete 2>/dev/null || true
 	rm -rf .coverage htmlcov/
 
-# ── Deployment ──
+# ── Deployment (CNB push-based)
 
 deploy-backend:
-	bash scripts/deploy_backend.sh
+	git push cnb main:deploy/backend --force
 
 deploy-frontend:
-	bash scripts/deploy_frontend.sh
-
-deploy-all:
-	bash scripts/deploy_all.sh
-
-deploy-worker:
-	bash scripts/deploy_worker.sh
+	git push cnb main:deploy/frontend --force
 
 deploy-trading:
-	bash scripts/deploy_trading.sh
+	git push cnb main:deploy/trading --force
+
+deploy-all: deploy-backend deploy-frontend deploy-trading
 
 # ── Factor Pipeline ──
 
