@@ -78,14 +78,14 @@ const allFactors = computed(() => {
 })
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { pools.value = [] }
 }
 
 async function loadFactorList() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
 }
 
 async function resolveSymbols() {
@@ -136,7 +136,7 @@ async function compute() {
     result.value = resp
     await nextTick()
     setTimeout(renderChart, 50)
-  } catch (e: any) {
+  } catch {
     error.value = e?.response?.data?.detail || e?.message || 'Computation failed'
   } finally {
     loading.value = false
@@ -185,7 +185,7 @@ async function saveAndRegister() {
     result.value.saved = true
     result.value.factor_name = resp.factor_name
     result.value.factor_id = resp.factor_id
-  } catch (e: any) {
+  } catch {
     error.value = 'Save failed: ' + (e?.response?.data?.detail || e.message)
   } finally { saving.value = false }
 }

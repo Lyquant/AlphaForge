@@ -26,7 +26,7 @@ export interface UseListDataOptions<T> {
   computeStats?: (items: T[]) => Record<string, unknown>
 }
 
-export function useListData<T>(
+function useListData<T>(
   loadFn: () => Promise<unknown>,
   extractItems: (response: unknown) => T[],
   options: UseListDataOptions<T> = {},

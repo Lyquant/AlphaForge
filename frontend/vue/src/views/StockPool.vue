@@ -48,7 +48,7 @@ async function doCreate() {
     await poolsApi.create({ name: form.value.name, description: form.value.description, pool_type: form.value.pool_type, symbols })
     showCreate.value = false
     await loadPools()
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Failed to create pool')
   }
 }
@@ -58,7 +58,7 @@ async function doDelete(pool: Pool) {
   try {
     await poolsApi.delete(pool.id)
     await loadPools()
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Failed to delete pool')
   }
 }

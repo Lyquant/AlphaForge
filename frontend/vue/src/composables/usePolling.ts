@@ -12,7 +12,7 @@
  */
 import { ref, onMounted, onUnmounted } from 'vue'
 
-export function usePolling(
+function usePolling(
   fn: () => void | Promise<void>,
   intervalMs: number,
   autoStart = false,

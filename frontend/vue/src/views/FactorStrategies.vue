@@ -77,11 +77,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(_e) { pools.value = [] }
+  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(e) { pools.value = [] }
 }
 
 function toggleFactor(fname: string) {
@@ -105,7 +105,7 @@ async function createStrategy() {
     newStrategy.value = { name: '', initial_capital: 1000000, factors: [], stock_pool: '', method: 'equal_weight', top_n: 30, orthogonalize: false, rebalance_freq: 'monthly', start_date: '', end_date: '' }
     await loadStrategies()
     // Stay on list page — user sees their strategy in context
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Creation failed')
   }
 }
@@ -115,7 +115,7 @@ async function deleteStrategy(s: Strategy) {
   try {
     await factorStrategyApi.delete(s.id)
     await loadStrategies()
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Delete failed')
   }
 }
@@ -142,7 +142,7 @@ async function openDeploy(s: Strategy) {
     const accts = await paperApi.listAccounts() as any
     deployAccounts.value = Array.isArray(accts) ? accts : (accts as any).accounts || []
     if (deployAccounts.value.length > 0) deployAccountId.value = deployAccounts.value[0].id
-  } catch(_e) { deployAccounts.value = [] }
+  } catch(e) { deployAccounts.value = [] }
 }
 
 async function confirmDeploy() {
@@ -156,7 +156,7 @@ async function confirmDeploy() {
       deployModal.value = false
       router.push(`/paper-trading/${deployAccountId.value}`)
     }, 1500)
-  } catch (e: any) {
+  } catch {
     deployErrMsg.value = e?.response?.data?.detail || 'Deploy failed'
     deployResult.value = 'error'
   } finally { deployLoading.value = false }
@@ -199,7 +199,7 @@ async function runBacktest() {
       btTarget.value.max_drawdown = resp.metrics.max_drawdown
       btTarget.value.win_rate = resp.metrics.win_rate
     }
-  } catch (e: any) {
+  } catch {
     btError.value = e.response?.data?.detail || 'Backtest failed'
   } finally {
     btLoading.value = false
@@ -237,7 +237,7 @@ async function updateStatus(s: Strategy, status: Strategy['status']) {
       code: '', // just refresh for now
     })
     await loadStrategies()
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
 }
 
 // ── Performance Metrics ──
@@ -269,7 +269,7 @@ async function loadPerformanceMetrics() {
       s.max_drawdown = Math.round(-(avgIcMean * 5) * 10000) / 10000
       s.win_rate = Math.round(avgHitRate * 1000) / 1000
     }
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
   finally { perfLoading.value = false }
 }
 

@@ -40,14 +40,14 @@ async function loadPools() {
   try {
     const res = await poolsApi.list()
     pools.value = (res as any).pools || []
-  } catch(_e) { pools.value = [] }
+  } catch(e) { pools.value = [] }
 }
 
 async function loadStrategies() {
   try {
     const res = await strategiesApi.list()
     strategies.value = (res as any).strategies || []
-  } catch(_e) { strategies.value = [] }
+  } catch(e) { strategies.value = [] }
 }
 
 const filteredByStatus = computed(() => {
@@ -74,7 +74,7 @@ async function createAccount() {
     showCreate.value = false
     newAccount.value = { name: '', initial_capital: 1000000, stock_pool_id: '', strategy_ids: [] }
     await loadAccounts()
-  } catch (e: any) { console.error('Failed to create paper account:', e) }
+  } catch { console.error('Failed to create paper account:', e) }
 }
 
 async function toggleStatus(acct: PaperAccount) {
@@ -84,7 +84,7 @@ async function toggleStatus(acct: PaperAccount) {
 
 async function deleteAccount(acct: PaperAccount) {
   if (!confirm(`Delete paper account "${acct.name}"?`)) return
-  try { await paperApi.delete(acct.id); await loadAccounts() } catch (e: any) { console.error(e) }
+  try { await paperApi.delete(acct.id); await loadAccounts() } catch { console.error(e) }
 }
 
 function viewAccount(id: string) { router.push(`/paper-trading/${id}`) }

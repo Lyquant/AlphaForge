@@ -14,7 +14,7 @@ const marketBars = ref<any[]>([])
 const marketLoading = ref(false)
 
 onMounted(async () => {
-  try { stockInfo.value = await financialApi.stockInfo(symbol) } catch(_e) { /* ignore */ }
+  try { stockInfo.value = await financialApi.stockInfo(symbol) } catch(e) { /* ignore */ }
   loadMarket()
 })
 
@@ -23,7 +23,7 @@ async function loadMarket() {
   try {
     const bars = await financialApi.dailyHistory(symbol, 500)
     marketBars.value = bars || []
-  } catch(_e) { marketBars.value = [] }
+  } catch(e) { marketBars.value = [] }
   finally { marketLoading.value = false }
 }
 

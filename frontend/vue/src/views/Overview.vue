@@ -37,7 +37,7 @@ async function loadData() {
     recentTasks.value = ((tasksResp as any)?.tasks || (tasksResp as any)?.data || []).slice(0, 5)
     paperAccounts.value = Array.isArray(paperResp) ? paperResp : (paperResp as any)?.accounts || (paperResp as any)?.data || []
     factorCount.value = ((factorResp as any)?.factors || (factorResp as any)?.data || []).length
-  } catch(_e) { /* ignore */ } finally { loading.value = false }
+  } catch(e) { /* ignore */ } finally { loading.value = false }
 }
 
 const { start: startPolling, stop: stopPolling } = usePolling(loadData, 15000)

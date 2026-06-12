@@ -58,7 +58,7 @@ async function loadJobs() {
         error: j.error,
       }
     })
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -88,14 +88,14 @@ function viewJob(id: string) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this analysis?')) return
-  try { await analysisJobsApi.delete(id); await loadJobs() } catch(_e) { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch(e) { /* ignored */ }
 }
 
 async function rerunJob(job: AttrJob) {
   try {
     const resp = await analysisJobsApi.rerun(job.id) as any
     loadJobDetail(resp.id)
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 // ── Create / Detail ──
@@ -128,11 +128,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { /* ignored */ }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { /* ignored */ }
 }
 
 async function runAttribution() {
@@ -158,7 +158,7 @@ async function runAttribution() {
 
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch (e: any) {
+  } catch {
     error.value = e?.response?.data?.detail || 'Attribution failed'
   } finally { loading.value = false }
 }
@@ -172,7 +172,7 @@ async function loadJobDetail(id: string) {
     loading.value = false
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 function renderChart() {

@@ -30,7 +30,7 @@ export interface UseCRUDOptions<T, C = unknown, U = unknown> {
   confirmDelete?: (item: T) => string | false
 }
 
-export function useCRUD<T extends { id: string }, C = unknown, U = unknown>(
+function useCRUD<T extends { id: string }, C = unknown, U = unknown>(
   options: UseCRUDOptions<T, C, U>,
 ) {
   const items = ref<T[]>([])
@@ -44,7 +44,7 @@ export function useCRUD<T extends { id: string }, C = unknown, U = unknown>(
     loading.value = true
     try {
       items.value = await options.load()
-    } catch(_e) {
+    } catch(e) {
       items.value = []
     } finally {
       loading.value = false

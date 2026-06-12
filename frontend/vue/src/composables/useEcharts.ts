@@ -14,7 +14,7 @@
 import { ref, onBeforeUnmount, nextTick } from 'vue'
 import * as echarts from 'echarts'
 
-export function useEcharts() {
+function useEcharts() {
   const chartRef = ref<HTMLElement>()
   let chart: echarts.ECharts | null = null
   let resizeObserver: ResizeObserver | null = null

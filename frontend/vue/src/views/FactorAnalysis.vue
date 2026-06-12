@@ -32,7 +32,7 @@ async function loadFactorList() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
 }
 
 function openSwitcher() {
@@ -89,7 +89,7 @@ async function generatePoolFromFactor() {
     // Simple approach: create pool name and navigate to Stock Pools with suggestion
     alert(`To create a pool from ${factorName.value}:\n1. Go to Data → Stock Pools\n2. Click "+ New Pool"\n3. Filter by ${factorName.value} conditions`)
     router.push('/data-pools')
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 function runBacktest() {
@@ -110,7 +110,7 @@ async function loadNotes() {
     notes.value = (resp.notes || []).filter((n: any) =>
       n.factors?.includes(factorName.value)
     )
-  } catch(_e) { notes.value = [] }
+  } catch(e) { notes.value = [] }
 }
 
 async function saveNote() {
@@ -133,7 +133,7 @@ async function saveNote() {
     newNoteText.value = ''
     newNoteTags.value = ''
     await loadNotes()
-  } catch (e: any) {
+  } catch {
     alert('Failed to save note: ' + (e?.response?.data?.detail || 'Unknown'))
   } finally { noteSubmitting.value = false }
 }
@@ -142,7 +142,7 @@ async function deleteNote(noteId: string) {
   try {
     await notesApi.delete(noteId)
     await loadNotes()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 // Load notes when result loads
@@ -181,7 +181,7 @@ async function loadIndustryIc() {
     // Also load breakdown
     const bd = await industryIcApi.breakdown(factorName.value) as any
     industryBreakdown.value = bd
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
   finally { industryIcLoading.value = false }
 }
 
@@ -243,7 +243,7 @@ async function loadRollingIC() {
     rollingIC.value = resp
     await nextTick()
     renderRollingICChart()
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
   finally { rollingLoading.value = false }
 }
 
@@ -273,7 +273,7 @@ async function loadRegime() {
     regimeData.value = resp
     await nextTick()
     renderRegimeChart()
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
   finally { regimeLoading.value = false }
 }
 
@@ -306,7 +306,7 @@ async function loadStress() {
     stressData.value = resp
     await nextTick()
     renderStressChart()
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
   finally { stressLoading.value = false }
 }
 
@@ -345,7 +345,7 @@ async function loadDecayTrend() {
     decayTrend.value = resp.trend || ''
     await nextTick()
     setTimeout(renderDecayTrendChart, 50)
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
   finally { decayLoading.value = false }
 }
 
@@ -417,7 +417,7 @@ async function loadTopFactors() {
     // Sort by |IC| descending
     factors.sort((a: any, b: any) => Math.abs(b.ic_mean || 0) - Math.abs(a.ic_mean || 0))
     topFactors.value = factors.slice(0, 10)
-  } catch(_e) { topFactors.value = [] }
+  } catch(e) { topFactors.value = [] }
 }
 
 function getParams() {
@@ -447,7 +447,7 @@ async function runAnalysis() {
     await nextTick()
     setTimeout(renderAllCharts, 50)
     loadTopFactors()
-  } catch (e: any) {
+  } catch {
     error.value = e.response?.data?.detail || 'Analysis failed'
   } finally {
     loading.value = false
@@ -493,10 +493,10 @@ async function reAnalyze() {
       try {
         const status = await api.get(`/factor/analysis/${encodeURIComponent(factorName.value)}/compute/progress`) as any
         if (status.status === 'completed' || status.status === 'failed') break
-      } catch(_e) { /* progress endpoint may not be ready yet */ }
+      } catch(e) { /* progress endpoint may not be ready yet */ }
     }
     await runAnalysis()
-  } catch (e: any) {
+  } catch {
     error.value = e?.response?.data?.detail || 'Re-analysis failed'
   } finally { analyzing.value = false }
 }

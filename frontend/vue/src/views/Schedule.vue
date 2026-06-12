@@ -57,7 +57,7 @@ async function loadTasks() {
       result: t.metrics,
       logs: [],
     }))
-  } catch(_e) {
+  } catch(e) {
     tasks.value = []
   }
 }
@@ -145,7 +145,7 @@ async function createTask() {
     showNewTraining.value = false
     newTask.value = { name: '', algorithm: 'ppo', env_type: 'selection', timesteps: 50000, priority: 0 }
     loadTasks()
-  } catch (e: any) {
+  } catch {
     createError.value = e?.response?.data?.detail || String(e)
   } finally {
     creating.value = false

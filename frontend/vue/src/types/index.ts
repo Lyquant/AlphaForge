@@ -68,9 +68,9 @@ export interface Signal {
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
 
-export type TaskType = 'training' | 'backtest' | 'hpo' | 'factor_mining' | 'factor_testing' | 'factor_compute'
-export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
-export type TaskPriority = 'high' | 'medium' | 'low'
+interface TaskType = 'training' | 'backtest' | 'hpo' | 'factor_mining' | 'factor_testing' | 'factor_compute'
+interface TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+interface TaskPriority = 'high' | 'medium' | 'low'
 
 export interface Task {
   id: string
@@ -297,7 +297,7 @@ export interface StudioBacktestResponse {
 
 // ── UI Helpers ─────────────────────────────────────────────────────────────
 
-export type StatusColor = 'green' | 'red' | 'amber' | 'blue' | 'purple' | 'cyan' | 'orange'
+interface StatusColor = 'green' | 'red' | 'amber' | 'blue' | 'purple' | 'cyan' | 'orange'
 
 export interface BadgeProps {
   text: string

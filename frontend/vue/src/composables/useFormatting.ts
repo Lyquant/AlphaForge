@@ -72,7 +72,7 @@ function statusLabel(status: string): string {
   return map[status] || status.charAt(0).toUpperCase() + status.slice(1)
 }
 
-export function useFormatting() {
+function useFormatting() {
   return { fmtShort, fmtFull, fmtDate, fmtCurrency, fmtNumber, fmtDuration, fmtUptime, timeSince, statusLabel }
 }
 

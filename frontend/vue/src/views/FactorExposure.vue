@@ -15,7 +15,7 @@ onMounted(async () => {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
 })
 
 async function runExposure() {
@@ -28,7 +28,7 @@ async function runExposure() {
       stock_pool: stockPool.value || undefined,
     }) as any
     result.value = resp
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Failed to compute exposures')
   } finally {
     loading.value = false

@@ -88,7 +88,7 @@ async function loadMonitoring() {
         f.health_checked_at = m.check_date || null
       }
     }
-  } catch(_e) { /* monitoring not critical */ }
+  } catch(e) { /* monitoring not critical */ }
 }
 
 async function checkAllHealth() {
@@ -109,7 +109,7 @@ async function checkAllHealth() {
       }
     }
     healthSummary.value = resp.summary || null
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Batch health check failed')
   } finally {
     healthChecking.value = false
@@ -150,7 +150,7 @@ async function checkComputeStatus() {
       isComputing.value = false
       taskRef.value = null
     }
-  } catch(_e) { /* no running compute */ }
+  } catch(e) { /* no running compute */ }
 }
 
 const { start: startPolling, stop: stopPolling } = usePolling(async () => {
@@ -162,7 +162,7 @@ const { start: startPolling, stop: stopPolling } = usePolling(async () => {
       isComputing.value = false
       if (p.status === 'completed') await loadFactors()
     }
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
 }, 2000)
 
 async function startComputeAll() {
@@ -173,7 +173,7 @@ async function startComputeAll() {
       taskRef.value = resp.task_id || null
       startPolling()
     }
-  } catch (e: any) {
+  } catch {
     alert('Failed to start compute: ' + (e?.response?.data?.detail || e.message))
   }
 }
@@ -278,7 +278,7 @@ async function advanceStage(f: Factor) {
   try {
     await factorsApi.updateWorkflowStage(f.factor, ns)
     f.workflow_stage = ns
-  } catch (e: any) { console.error('advance stage failed:', e) }
+  } catch { console.error('advance stage failed:', e) }
 }
 
 // ── Confirm Dialog ──
@@ -297,7 +297,7 @@ async function deleteFactor(factor: Factor) {
     try {
       await factorsApi.delete(factor.factor)
       factors.value = factors.value.filter(f => f.factor !== factor.factor)
-    } catch (e: any) {
+    } catch {
       alert('Delete failed: ' + (e?.response?.data?.detail || 'Unknown error'))
     }
   }, { confirmText: 'Delete', danger: true })
@@ -310,7 +310,7 @@ async function cancelCompute() {
       stopPolling()
       isComputing.value = false
       taskRef.value = null
-    } catch (e: any) {
+    } catch {
       alert('Cancel failed: ' + (e?.response?.data?.detail || 'Unknown error'))
     }
   }, { confirmText: 'Cancel', danger: true })
@@ -321,7 +321,7 @@ async function deleteJob(job: ComputeJob) {
     try {
       await factorsApi.deleteComputeJob(job.id)
       computeJobs.value = computeJobs.value.filter(j => j.id !== job.id)
-    } catch (e: any) { alert('Delete failed: ' + (e?.response?.data?.detail || e.message)) }
+    } catch { alert('Delete failed: ' + (e?.response?.data?.detail || e.message)) }
   }, { confirmText: 'Delete', danger: true })
 }
 
@@ -371,13 +371,13 @@ async function loadFavorites() {
   try {
     const resp = await favoritesApi.list() as any
     favorites.value = new Set((resp.favorites || []).map((f: any) => f.factor_name))
-  } catch(_e) { favorites.value = new Set() }
+  } catch(e) { favorites.value = new Set() }
 }
 
 async function toggleFavorite(name: string) {
   const favs = new Set(favorites.value)
-  if (favs.has(name)) { favs.delete(name); try { await favoritesApi.remove(name) } catch(_e) { /* ignore */ } }
-  else { favs.add(name); try { await favoritesApi.add(name) } catch(_e) { /* ignore */ } }
+  if (favs.has(name)) { favs.delete(name); try { await favoritesApi.remove(name) } catch(e) { /* ignore */ } }
+  else { favs.add(name); try { await favoritesApi.add(name) } catch(e) { /* ignore */ } }
   favorites.value = favs
 }
 
@@ -393,7 +393,7 @@ async function loadPresets() {
   try {
     const resp = await filterPresetsApi.list() as any
     presets.value = (resp.presets || []).map((p: any) => ({ id: p.id, name: p.name, filters: JSON.parse(p.filters || '{}') }))
-  } catch(_e) { presets.value = [] }
+  } catch(e) { presets.value = [] }
 }
 
 function saveCurrentAsPreset() {
@@ -414,7 +414,7 @@ async function confirmSavePreset() {
     await filterPresetsApi.create({ name: presetName.value.trim(), filters })
     showSavePreset.value = false
     await loadPresets()
-  } catch (e: any) {
+  } catch {
     presetError.value = e?.response?.data?.detail || 'Failed to save preset'
   } finally { presetSubmitting.value = false }
 }
@@ -430,7 +430,7 @@ function applyPreset(preset: Preset) {
 }
 
 async function deletePreset(id: string) {
-  try { await filterPresetsApi.delete(id); await loadPresets() } catch(_e) { /* ignore */ }
+  try { await filterPresetsApi.delete(id); await loadPresets() } catch(e) { /* ignore */ }
 }
 // ── Family grouping (same logic as FactorVersions) ──
 const familyMap = computed(() => {
@@ -542,7 +542,7 @@ async function previewCustomExpression() {
     }) as any
     customExprPreview.value = resp
     if (!customExpr.value.factor_name) customExpr.value.factor_name = resp.factor_name
-  } catch (e: any) {
+  } catch {
     customExprError.value = e.response?.data?.detail || 'Expression evaluation failed'
   } finally {
     customExprLoading.value = false
@@ -565,7 +565,7 @@ async function saveCustomFactor() {
       resetCustomExpr()
       await loadFactors()
     }, 1200)
-  } catch (e: any) {
+  } catch {
     customExprError.value = e.response?.data?.detail || 'Failed to save factor'
   } finally {
     customExprSaving.value = false
@@ -596,7 +596,7 @@ async function registerFactor() {
     showNewFactor.value = false
     newFactor.value = { name: '', category: 'other', description: '', formula: '' }
     await loadFactors()
-  } catch (e: any) {
+  } catch {
     newFactorError.value = e?.response?.data?.detail || 'Registration failed'
   } finally { newFactorSubmitting.value = false }
 }
@@ -622,7 +622,7 @@ async function loadComputeHistory() {
       created_at: j.created_at, completed_at: j.completed_at,
       duration_seconds: j.duration_seconds || 0,
     }))
-  } catch(_e) { computeJobs.value = [] }
+  } catch(e) { computeJobs.value = [] }
 }
 
 // ── Log Viewer ──
@@ -637,7 +637,7 @@ async function viewLogs(job: ComputeJob) {
   try {
     const resp = await factorsApi.getComputeJob(job.id, 1000) as any
     modalLogs.value = resp.logs || []
-  } catch(_e) { modalLogs.value = [] }
+  } catch(e) { modalLogs.value = [] }
 }
 
 function logClass(msg: string) {
@@ -664,7 +664,7 @@ async function viewChangeHistory(factorName: string) {
   try {
     const resp = await factorsApi.changeLog(factorName, 50) as any
     changeHistory.value = resp.changes || []
-  } catch(_e) { changeHistory.value = [] }
+  } catch(e) { changeHistory.value = [] }
   finally { changeHistoryLoading.value = false }
 }
 
@@ -729,7 +729,7 @@ async function loadTrash() {
   try {
     const resp = await factorsApi.listDeleted() as any
     deletedFactors.value = (resp.factors || []).filter((f: any) => f.deleted_at || f.status === 'inactive')
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { trashLoading.value = false }
 }
 
@@ -738,7 +738,7 @@ async function restoreFactor(factorName: string) {
     await factorsApi.undoDelete(factorName)
     await loadTrash()
     await loadFactors()
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Failed to restore')
   }
 }
@@ -748,7 +748,7 @@ async function permanentlyDelete(factorName: string) {
   try {
     await factorsApi.delete(factorName, true) // hard delete
     await loadTrash()
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Failed to delete')
   }
 }

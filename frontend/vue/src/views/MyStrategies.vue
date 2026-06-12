@@ -64,7 +64,7 @@ async function loadData() {
   try {
     const resp = await paperApi.listStrategies?.() as any
     strategies.value = resp?.strategies || []
-  } catch(_e) { strategies.value = [] }
+  } catch(e) { strategies.value = [] }
   finally { loading.value = false }
 }
 
@@ -73,14 +73,14 @@ async function loadFactors() {
     const { factorsApi } = await import('@/services/factors')
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
   try {
     const resp = await poolsApi.list()
     pools.value = (resp as any).pools || []
-  } catch(_e) { pools.value = [] }
+  } catch(e) { pools.value = [] }
 }
 
 async function toggleStrategy(s: FactorStrategy) {
@@ -92,7 +92,7 @@ async function executeToday(s: FactorStrategy) {
   try {
     await paperApi.execute(s.account_id)
     await loadData()
-  } catch (e: any) { alert(e?.response?.data?.detail || 'Execute failed') }
+  } catch { alert(e?.response?.data?.detail || 'Execute failed') }
 }
 
 async function backfill(s: FactorStrategy) {
@@ -100,7 +100,7 @@ async function backfill(s: FactorStrategy) {
   try {
     await paperApi.backfill(s.account_id)
     await loadData()
-  } catch (e: any) { alert(e?.response?.data?.detail || 'Backfill failed') }
+  } catch { alert(e?.response?.data?.detail || 'Backfill failed') }
 }
 
 async function deleteStrategy(s: FactorStrategy) {
@@ -109,7 +109,7 @@ async function deleteStrategy(s: FactorStrategy) {
     await paperApi.stop(s.account_id)
     await paperApi.delete(s.account_id)
     await loadData()
-  } catch (e: any) { alert(e?.response?.data?.detail || 'Delete failed') }
+  } catch { alert(e?.response?.data?.detail || 'Delete failed') }
 }
 
 function toggleFactor(fname: string) {
@@ -135,7 +135,7 @@ async function createStrategy() {
     showCreate.value = false
     newStrategy.value = { name: '', initial_capital: 1000000, factors: [], stock_pool: '', method: 'equal_weight', top_n: 3 }
     await loadData()
-  } catch (e: any) { alert(e?.response?.data?.detail || 'Create failed') }
+  } catch { alert(e?.response?.data?.detail || 'Create failed') }
 }
 
 const { start, stop } = usePolling(loadData, 15000)

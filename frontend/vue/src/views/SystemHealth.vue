@@ -33,11 +33,11 @@ async function fetchHealth() {
   try {
     const resp = await systemApi.health()
     health.value = (resp as any).data || (resp as any)
-  } catch(_e) { health.value = { components: {}, last_refresh: null } } finally { loading.value = false }
+  } catch(e) { health.value = { components: {}, last_refresh: null } } finally { loading.value = false }
 }
 
 async function refresh() {
-  try { await systemApi.refresh(); await fetchHealth() } catch(_e) { await fetchHealth() }
+  try { await systemApi.refresh(); await fetchHealth() } catch(e) { await fetchHealth() }
 }
 
 function toggleAutoRefresh() { autoRefresh.value ? startPolling() : stopPolling() }

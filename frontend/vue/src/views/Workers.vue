@@ -17,7 +17,7 @@ async function loadHealth() {
   try {
     const resp: any = await api.get('/tasks/health')
     health.value = resp
-  } catch(_e) { health.value = null }
+  } catch(e) { health.value = null }
   finally { loading.value = false }
 }
 

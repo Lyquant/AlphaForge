@@ -63,18 +63,18 @@ async function loadAccounts() {
   try {
     const resp = await paperApi.listAccounts() as any
     paperAccounts.value = Array.isArray(resp) ? resp : resp.accounts || []
-  } catch(_e) { paperAccounts.value = [] }
+  } catch(e) { paperAccounts.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(_e) { pools.value = [] }
+  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(e) { pools.value = [] }
 }
 
 async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 function toggleFactor(name: string) {
@@ -121,7 +121,7 @@ async function createAndDeploy() {
     }
     await loadStrategies()
     router.push(`/paper-trading/${acctId}`)
-  } catch (e: any) {
+  } catch {
     alert('Deploy failed: ' + (e?.response?.data?.detail || e.message))
   }
 }
@@ -130,7 +130,7 @@ async function executeToday(accountId: string) {
   try {
     await paperApi.execute(accountId)
     await loadStrategies()
-  } catch (e: any) { alert('Execute failed: ' + (e?.response?.data?.detail || e.message)) }
+  } catch { alert('Execute failed: ' + (e?.response?.data?.detail || e.message)) }
 }
 
 async function runBackfill(accountId: string) {
@@ -138,7 +138,7 @@ async function runBackfill(accountId: string) {
   try {
     await paperApi.backfill(accountId)
     await loadStrategies()
-  } catch (e: any) { alert('Backfill failed: ' + (e?.response?.data?.detail || e.message)) }
+  } catch { alert('Backfill failed: ' + (e?.response?.data?.detail || e.message)) }
 }
 
 function viewAccount(id: string) { router.push(`/paper-trading/${id}`) }

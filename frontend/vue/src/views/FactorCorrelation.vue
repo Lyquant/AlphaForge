@@ -51,7 +51,7 @@ async function loadJobs() {
       completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
       error: j.error,
     }))
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -81,7 +81,7 @@ async function deleteJob(id: string) {
   try {
     await analysisJobsApi.delete(id)
     await loadJobs()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 async function rerunJob(job: CorrelationJob) {
@@ -89,7 +89,7 @@ async function rerunJob(job: CorrelationJob) {
     const resp = await analysisJobsApi.rerun(job.id) as any
     // Load the new job
     loadJobDetail(resp.id)
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -157,11 +157,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { pools.value = [] }
 }
 
 async function computeCorrelation() {
@@ -205,7 +205,7 @@ async function computeCorrelation() {
 
     await nextTick()
     setTimeout(renderHeatmap, 50)
-  } catch (e: any) {
+  } catch {
     error.value = e?.response?.data?.detail || 'Failed to compute correlation matrix'
   } finally { loading.value = false }
 }
@@ -220,7 +220,7 @@ async function loadJobDetail(id: string) {
     selectedFactors.value = resp.params?.factors || []
     await nextTick()
     setTimeout(renderHeatmap, 100)
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 // Charts
@@ -336,7 +336,7 @@ async function checkDataHealth() {
     }
     if (issues.length) alert('Data Health Issues:\n' + issues.join('\n') + '\n\n' + (resp.recommendations || []).join('\n'))
     else alert('All data checks passed ✓')
-  } catch(_e) { alert('Failed to fetch diagnostics') }
+  } catch(e) { alert('Failed to fetch diagnostics') }
 }
 
 function backToList() {

@@ -29,7 +29,7 @@ const STATUS_LABELS: Record<string, string> = {
   online: 'Online', offline: 'Offline', active: 'Active', inactive: 'Inactive',
 }
 
-export function useStatusColor() {
+function useStatusColor() {
   function statusColor(status: string | undefined | null): string {
     if (!status) return 'purple'
     return STATUS_MAP[status.toLowerCase()] || 'purple'

@@ -63,7 +63,7 @@ async function loadModels() {
   try {
     const res = await studioApi.models()
     models.value = (res as any).models || []
-  } catch(_e) {
+  } catch(e) {
     models.value = []
   }
 }
@@ -72,7 +72,7 @@ async function loadFactors() {
   try {
     const res = await studioApi.factors()
     factors.value = (res as any).factors || []
-  } catch(_e) {
+  } catch(e) {
     factors.value = []
   }
 }
@@ -81,7 +81,7 @@ async function loadPools() {
   try {
     const res = await poolsApi.list()
     pools.value = (res as any).pools || []
-  } catch(_e) {
+  } catch(e) {
     pools.value = []
   }
 }
@@ -92,7 +92,7 @@ async function loadAccounts() {
     const accounts = res.accounts || []
     paperAccounts.value = accounts.filter((a: AccountInfo) => a.account_type === 'paper')
     liveAccounts.value = accounts.filter((a: AccountInfo) => a.account_type === 'live')
-  } catch(_e) {
+  } catch(e) {
     paperAccounts.value = []
     liveAccounts.value = []
   }
@@ -134,7 +134,7 @@ async function runBacktest() {
     activeTab.value = 2
     await nextTick()
     renderChart()
-  } catch (e: any) {
+  } catch {
     error.value = e.response?.data?.detail || e.message || 'Backtest failed'
   } finally {
     loading.value = false
@@ -199,7 +199,7 @@ async function proceedToDeploy() {
     createdStrategyId.value = (res as any).strategy_id || (res as any).data?.strategy_id
     activeTab.value = 3
     await loadAccounts()
-  } catch (e: any) {
+  } catch {
     error.value = e.response?.data?.detail || e.message || 'Failed to create strategy'
   } finally {
     loading.value = false
@@ -223,7 +223,7 @@ async function deploy() {
       execution_mode: executionMode.value,
     })
     deployResult.value = res
-  } catch (e: any) {
+  } catch {
     error.value = e.response?.data?.detail || e.message || 'Deploy failed'
   } finally {
     loading.value = false

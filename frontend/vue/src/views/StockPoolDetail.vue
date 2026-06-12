@@ -35,7 +35,7 @@ async function fetchData() {
   try {
     const res = await poolsApi.get(poolId.value)
     pool.value = res as any
-  } catch(_e) {
+  } catch(e) {
     pool.value = null
   } finally {
     loading.value = false
@@ -49,7 +49,7 @@ async function addSymbols() {
     await poolsApi.addSymbols(pool.value.id, symbols)
     newSymbolInput.value = ''
     await fetchData()
-  } catch (e: any) { alert(e.response?.data?.detail || 'Failed to add symbols') }
+  } catch { alert(e.response?.data?.detail || 'Failed to add symbols') }
 }
 
 async function removeSymbol(symbol: string) {
@@ -57,7 +57,7 @@ async function removeSymbol(symbol: string) {
   try {
     await poolsApi.removeSymbol(pool.value.id, symbol)
     await fetchData()
-  } catch (e: any) { alert(e.response?.data?.detail || 'Failed to remove symbol') }
+  } catch { alert(e.response?.data?.detail || 'Failed to remove symbol') }
 }
 
 function goToPage(p: number) {

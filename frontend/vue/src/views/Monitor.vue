@@ -100,7 +100,7 @@ async function loadMonitor() {
       disk: { used: r.disk_used_gb || 0, total: r.disk_total_gb || 0, read: '—', write: '—' },
       network: { rx: '—', tx: '—' },
     }
-  } catch(_e) {
+  } catch(e) {
     runningTasks.value = []
     queuedTasks.value = []
   }
@@ -117,7 +117,7 @@ async function loadMonitor() {
       temp: g.temperature_c || 35,
       tasks: g.task_id ? [g.task_id] : [],
     }))
-  } catch(_e) {
+  } catch(e) {
     gpus.value = []
   }
 }
@@ -153,7 +153,7 @@ async function loadComputeHealth() {
   try {
     const resp: any = await api.get('/tasks/health')
     computeHealth.value = resp
-  } catch(_e) { computeHealth.value = null }
+  } catch(e) { computeHealth.value = null }
 }
 
 const { statusColor } = useStatusColor()

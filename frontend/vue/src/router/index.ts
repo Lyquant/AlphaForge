@@ -138,7 +138,7 @@ router.afterEach((to) => {
     // Trim
     if (list.length > MAX_VISITS) list.length = MAX_VISITS
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
-  } catch(_e) { /* ignore */ }
+  } catch(e) { /* ignore */ }
 })
 
 export { getTopMenu }

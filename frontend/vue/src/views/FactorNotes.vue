@@ -83,7 +83,7 @@ async function loadNotes() {
   try {
     const resp = await notesApi.list({ limit: 200 }) as any
     notes.value = resp.notes || resp || []
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { loading.value = false }
 }
 
@@ -91,11 +91,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { /* ignored */ }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { /* ignored */ }
 }
 
 function toggleFactor(name: string) {
@@ -124,12 +124,12 @@ async function createNote() {
     noteContext.value = null
     currentView.value = 'list'
     await loadNotes()
-  } catch (e: any) { alert(e?.response?.data?.detail || 'Failed to create note') }
+  } catch { alert(e?.response?.data?.detail || 'Failed to create note') }
 }
 
 async function deleteNote(id: string) {
   if (!confirm('Delete this note?')) return
-  try { await notesApi.delete(id); await loadNotes() } catch(_e) { /* ignored */ }
+  try { await notesApi.delete(id); await loadNotes() } catch(e) { /* ignored */ }
 }
 
 function viewNote(note: Note) {
@@ -157,7 +157,7 @@ async function saveEditedNote() {
     editingNote.value = null
     currentView.value = 'list'
     await loadNotes()
-  } catch (e: any) { alert(e?.response?.data?.detail || 'Failed to update note') }
+  } catch { alert(e?.response?.data?.detail || 'Failed to update note') }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }

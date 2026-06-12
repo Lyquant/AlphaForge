@@ -59,7 +59,7 @@ async function loadJobs() {
         error: j.error,
       }
     })
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -86,7 +86,7 @@ function viewJob(id: string) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this monitoring check?')) return
-  try { await analysisJobsApi.delete(id); await loadJobs() } catch(_e) { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch(e) { /* ignored */ }
 }
 
 async function loadJobDetail(id: string) {
@@ -95,7 +95,7 @@ async function loadJobDetail(id: string) {
     jobDetail.value = resp.result || null
     jobParams.value = resp.params || {}
     await nextTick()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 // ── Detail ──
@@ -119,7 +119,7 @@ async function loadSchedules() {
   try {
     const resp = await advancedAnalysisApi.listSchedules() as any
     schedules.value = (resp.schedules || []).filter((s: any) => s.active)
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 async function saveSchedule() {
@@ -128,7 +128,7 @@ async function saveSchedule() {
     await advancedAnalysisApi.scheduleMonitoring(scheduleForm.value)
     await loadSchedules()
     showScheduleForm.value = false
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Failed to schedule')
   } finally { scheduleLoading.value = false }
 }
@@ -137,7 +137,7 @@ async function deleteSchedule(id: string) {
   try {
     await advancedAnalysisApi.deleteSchedule(id)
     await loadSchedules()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 // ── Alerts ──
@@ -148,18 +148,18 @@ async function loadAlerts() {
   try {
     const resp = await advancedAnalysisApi.listAlerts({ status: 'active', limit: 20 }) as any
     alerts.value = resp.alerts || []
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 async function acknowledgeAlert(factorName: string) {
   try {
     await advancedAnalysisApi.acknowledgeAlert(factorName)
     await loadAlerts()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { /* ignored */ }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { /* ignored */ }
 }
 
 async function loadMonitoring() {
@@ -167,7 +167,7 @@ async function loadMonitoring() {
   try {
     const resp = await advancedAnalysisApi.listMonitoring(stockPool.value || '', 500) as any
     factors.value = (resp.factors || []).sort((a: any, b: any) => (a.factor_name || '').localeCompare(b.factor_name || ''))
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { loading.value = false }
 }
 
@@ -186,7 +186,7 @@ async function checkAll() {
     })
     await loadJobs()
     await loadMonitoring()
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Batch check failed')
   }
   finally { checkAllLoading.value = false }
@@ -196,7 +196,7 @@ async function checkOne(factor: any) {
   try {
     await advancedAnalysisApi.checkMonitoring(factor.factor_name, { stock_pool: stockPool.value || '', lookback: 60 })
     await loadMonitoring()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -286,7 +286,7 @@ async function loadICTimeline() {
     icTimeline.value = Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)).slice(-30)
     await nextTick()
     renderICTimeline()
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { icTimelineLoading.value = false }
 }
 

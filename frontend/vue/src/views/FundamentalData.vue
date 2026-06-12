@@ -24,7 +24,7 @@ async function loadData() {
     anomalyList.value = resp.anomalies || []
     industryCoverage.value = resp.industry || {}
     await renderCharts()
-  } catch (e: any) {
+  } catch {
     error.value = e?.response?.data?.detail || 'Failed to load fundamental data'
   } finally {
     loading.value = false

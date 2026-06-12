@@ -38,7 +38,7 @@ async function loadModels() {
   try {
     const res = await modelsApi.list()
     models.value = res.models || []
-  } catch(_e) {
+  } catch(e) {
     models.value = []
   }
 }
@@ -47,7 +47,7 @@ async function loadStrategies() {
   try {
     const res = await strategiesApi.list('deployed')
     strategies.value = (res as any).strategies || []
-  } catch(_e) {
+  } catch(e) {
     strategies.value = []
   }
 }
@@ -56,7 +56,7 @@ async function loadPools() {
   try {
     const res = await poolsApi.list()
     pools.value = (res as any).pools || []
-  } catch(_e) {
+  } catch(e) {
     pools.value = []
   }
 }
@@ -91,7 +91,7 @@ async function deploy() {
     })
     showForm.value = false
     await loadStrategies()
-  } catch (e: any) {
+  } catch {
     console.error('Deploy failed:', e)
   } finally {
     loading.value = false
@@ -102,7 +102,7 @@ async function triggerStrategy(name: string) {
   try {
     await strategiesApi.run(name)
     await loadStrategies()
-  } catch (e: any) {
+  } catch {
     console.error('Trigger failed:', e)
   }
 }
@@ -112,7 +112,7 @@ async function toggleMode(s: any) {
   try {
     await strategiesApi.update(s.name || s.strategy_id, { execution_mode: newMode })
     await loadStrategies()
-  } catch (e: any) {
+  } catch {
     console.error('Mode switch failed:', e)
   }
 }

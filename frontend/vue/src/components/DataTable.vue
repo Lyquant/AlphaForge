@@ -111,7 +111,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 
-export interface TableColumn {
+interface TableColumn {
   key: string
   label: string
   width?: number | string
@@ -124,7 +124,7 @@ export interface TableColumn {
   formatterFn?: (row: any, column: any, cellValue: any, index: number) => string
 }
 
-export interface TableAction {
+interface TableAction {
   label: string
   type?: 'primary' | 'success' | 'warning' | 'danger' | 'info'
   handler: (row: any) => void

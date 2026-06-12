@@ -42,7 +42,7 @@ async function load() {
   try {
     const resp = await settingsApi.get() as DataSettings
     settings.value = resp
-  } catch(_e) { /* use defaults */ }
+  } catch(e) { /* use defaults */ }
   finally { loading.value = false }
 }
 
@@ -53,7 +53,7 @@ async function save() {
     await settingsApi.update(settings.value)
     saved.value = true
     setTimeout(() => { saved.value = false }, 2000)
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Failed to save settings')
   } finally {
     saving.value = false
@@ -64,13 +64,13 @@ async function triggerSync(freq: string) {
   syncingFreq.value = freq
   try {
     await syncApi.trigger(freq)
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Failed to start sync')
   }
 }
 
 async function loadFinSyncStatus() {
-  try { finSync.value = await financialApi.syncStatus() } catch(_e) { /* ignore */ }
+  try { finSync.value = await financialApi.syncStatus() } catch(e) { /* ignore */ }
 }
 
 async function triggerFinSync() {
@@ -86,7 +86,7 @@ async function triggerFinSync() {
         syncingFin.value = false
       }
     }, 3000)
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Failed to start financial sync')
     syncingFin.value = false
   }

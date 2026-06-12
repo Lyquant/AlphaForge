@@ -130,7 +130,7 @@ async function fetchCurves() {
         steps: curves.step || curves.steps || [],
       }
     }
-  } catch(_e) {
+  } catch(e) {
     // Fall back to using task metrics if available
     if (training.value) {
       const metrics = (training.value as any)._rawMetrics || {}

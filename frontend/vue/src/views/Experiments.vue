@@ -120,7 +120,7 @@ async function createTraining() {
   try {
     const task = await tasksApi.create({ name: 'Training Run', type: 'training', params: { algorithm: 'ppo', env_type: 'selection', timesteps: 10000 }, priority: 0 }) as any
     router.push(`/task/${task.id}`)
-  } catch (e: any) { console.error('Failed to create training task:', e) }
+  } catch { console.error('Failed to create training task:', e) }
 }
 
 onMounted(loadData)

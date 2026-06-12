@@ -72,7 +72,7 @@ const stats = computed(() => {
 })
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { pools.value = [] }
 }
 
 async function startMining() {
@@ -87,13 +87,13 @@ async function startMining() {
     showCreate.value = false
     newJob.value = { name: '', stock_pool: '', min_abs_ic: 0.02, min_ir: 0.15, min_symbols: 50 }
     await loadJobs()
-  } catch (e: any) {
+  } catch {
     submitError.value = e?.response?.data?.detail || e?.message || 'Failed to start mining job'
   } finally { submitting.value = false }
 }
 
 async function cancelJob(job: MiningJob) {
-  try { await miningApi.cancelJob(job.id); await loadJobs() } catch(_e) { /* ignored */ }
+  try { await miningApi.cancelJob(job.id); await loadJobs() } catch(e) { /* ignored */ }
 }
 
 async function retryJob(job: MiningJob) {
@@ -104,7 +104,7 @@ async function retryJob(job: MiningJob) {
       min_symbols: job.min_symbols,
     })
     await loadJobs()
-  } catch (e: any) {
+  } catch {
     alert('Retry failed: ' + (e?.response?.data?.detail || 'Unknown error'))
   }
 }
@@ -132,7 +132,7 @@ async function runCSMining() {
       min_symbols: csConfig.value.min_symbols,
     }) as any
     csResult.value = resp
-  } catch (e: any) {
+  } catch {
     csError.value = e?.response?.data?.detail || 'Cross-sectional mining failed'
   } finally {
     csLoading.value = false

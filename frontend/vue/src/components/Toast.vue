@@ -14,7 +14,7 @@ interface Toast {
 const toasts = ref<Toast[]>([])
 let nextId = 1
 
-export function showToast(message: string, type: 'success' | 'error' | 'info' = 'info') {
+function showToast(message: string, type: 'success' | 'error' | 'info' = 'info') {
   const id = nextId++
   toasts.value.push({ id, message, type })
   setTimeout(() => {

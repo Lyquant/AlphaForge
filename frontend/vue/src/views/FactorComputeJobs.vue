@@ -41,7 +41,7 @@ async function loadJobs() {
       started_at: j.started_at?.slice(0, 19).replace('T', ' ') || null,
       completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
     }))
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { loading.value = false }
 }
 
@@ -72,13 +72,13 @@ async function viewJob(job: ComputeJob) {
   try {
     const resp = await factorsApi.getComputeJob(job.id, 200) as any
     jobLogs.value = resp.logs || []
-  } catch(_e) { jobLogs.value = [] }
+  } catch(e) { jobLogs.value = [] }
   finally { logsLoading.value = false }
 }
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this compute job?')) return
-  try { await factorsApi.deleteComputeJob(id); await loadJobs(); selectedJob.value = null } catch(_e) { /* ignored */ }
+  try { await factorsApi.deleteComputeJob(id); await loadJobs(); selectedJob.value = null } catch(e) { /* ignored */ }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }

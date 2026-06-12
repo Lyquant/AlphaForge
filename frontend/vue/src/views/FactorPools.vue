@@ -60,7 +60,7 @@ async function loadAllFactors() {
   try {
     const resp = await factorsApi.list(200)
     allFactorNames.value = ((resp as any).factors || []).map((f: any) => f.factor)
-  } catch(_e) { allFactorNames.value = [] }
+  } catch(e) { allFactorNames.value = [] }
 }
 
 function openCreate() {
@@ -101,7 +101,7 @@ async function savePool() {
     }
     showCreate.value = false
     await loadPools()
-  } catch (e: any) {
+  } catch {
     alert('Failed to save: ' + (e?.response?.data?.detail || e.message))
   }
 }
@@ -111,7 +111,7 @@ async function deletePool(pool: FactorPool) {
   try {
     await factorPoolsApi.delete(pool.id)
     await loadPools()
-  } catch (e: any) {
+  } catch {
     alert('Failed to delete: ' + (e?.response?.data?.detail || e.message))
   }
 }

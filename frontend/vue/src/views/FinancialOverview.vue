@@ -86,7 +86,7 @@ async function loadFinancial() {
       indicators: financialApi.indicators,
     }
     finData.value = await api[finTab.value](searchedCode.value, reportType.value, 10)
-  } catch(_e) { finData.value = [] }
+  } catch(e) { finData.value = [] }
   finally { finLoading.value = false }
 }
 

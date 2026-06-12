@@ -56,7 +56,7 @@ async function load() {
   try {
     const resp = await trainingApi.listEnvs()
     envs.value = (resp as any).data || (resp as any) || []
-  } catch(_e) {
+  } catch(e) {
     envs.value = []
   } finally {
     loading.value = false
@@ -106,7 +106,7 @@ function onTypeChange() {
 async function submit() {
   if (!form.value.name || !form.value.class_path) return
   let parsedSchema: Record<string, any> = {}
-  try { parsedSchema = JSON.parse(form.value.params_schema) } catch(_e) { /* keep empty */ }
+  try { parsedSchema = JSON.parse(form.value.params_schema) } catch(e) { /* keep empty */ }
   const data = {
     name: form.value.name,
     env_type: form.value.env_type,
@@ -125,7 +125,7 @@ async function submit() {
     }
     showCreate.value = false
     await load()
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Save failed')
   }
 }
@@ -138,7 +138,7 @@ async function toggleEnable(env: EnvConfig) {
       await trainingApi.enableEnv(env.name)
     }
     await load()
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Toggle failed')
   }
 }
@@ -148,7 +148,7 @@ async function remove(env: EnvConfig) {
   try {
     await trainingApi.deleteEnv(env.name)
     await load()
-  } catch (e: any) {
+  } catch {
     alert(e.response?.data?.detail || 'Delete failed')
   }
 }
@@ -160,7 +160,7 @@ async function test(env: EnvConfig) {
   testing.value = true
   try {
     testResult.value = await trainingApi.testEnv(env.name)
-  } catch (e: any) {
+  } catch {
     testResult.value = {
       status: 'error',
       error: e.response?.data?.detail || 'Test failed',

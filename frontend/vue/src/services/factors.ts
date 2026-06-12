@@ -182,7 +182,7 @@ export const factorStrategyApi = {
 }
 
 // ── Create strategy from research session/portfolio result ──
-export function createStrategyFromResult(
+function createStrategyFromResult(
   name: string,
   factors: string[],
   config: { method?: string; top_n?: number; stock_pool?: string; initial_capital?: number },

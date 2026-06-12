@@ -57,7 +57,7 @@ async function loadJobs() {
       error: j.error,
     }))
     jobs.value = [...sigJobs, ...mtJobs].sort((a, b) => b.created_at.localeCompare(a.created_at))
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -86,7 +86,7 @@ function viewJob(job: TestJob) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this test?')) return
-  try { await analysisJobsApi.delete(id); await loadJobs() } catch(_e) { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch(e) { /* ignored */ }
 }
 
 async function loadJobDetail(id: string) {
@@ -94,7 +94,7 @@ async function loadJobDetail(id: string) {
     const resp = await analysisJobsApi.get(id) as any
     jobResult.value = resp.result || null
     jobType.value = resp.result?.all_factor_p_values ? 'significance' : 'multiple'
-  } catch(_e) { /* ignored */ }
+  } catch(e) { /* ignored */ }
 }
 
 const currentView = ref<'list' | 'create' | 'detail'>('list')
@@ -122,7 +122,7 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { availableFactors.value = [] }
+  } catch(e) { availableFactors.value = [] }
 }
 
 async function runSignificanceTest() {
@@ -144,7 +144,7 @@ async function runSignificanceTest() {
       result,
     })
     await loadJobs()
-  } catch (e: any) {
+  } catch {
     sigError.value = e?.response?.data?.detail || 'Test failed'
   } finally { sigLoading.value = false }
 }
@@ -175,7 +175,7 @@ async function loadMtFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     mtFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(_e) { mtFactors.value = [] }
+  } catch(e) { mtFactors.value = [] }
 }
 
 async function runMultipleTesting() {
@@ -197,7 +197,7 @@ async function runMultipleTesting() {
       result,
     })
     await loadJobs()
-  } catch (e: any) {
+  } catch {
     mtError.value = e?.response?.data?.detail || 'Correction failed'
   } finally { mtLoading.value = false }
 }

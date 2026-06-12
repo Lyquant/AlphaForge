@@ -88,7 +88,7 @@ async function fetchData() {
     try {
       const pnlRes = await liveApi.pnl(accountId.value).catch(() => ({ pnl: [] }))
       pnlHistory.value = (pnlRes as any).pnl || []
-    } catch(_e) {
+    } catch(e) {
       pnlHistory.value = []
     }
     renderChart()

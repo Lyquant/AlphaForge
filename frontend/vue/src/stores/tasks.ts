@@ -29,7 +29,7 @@ export const useTaskStore = defineStore('tasks', () => {
     try {
       const resp: TasksListResponse = await tasksApi.list()
       tasks.value = resp.tasks || []
-    } catch(_e) {
+    } catch(e) {
       tasks.value = []
     } finally {
       loading.value = false
@@ -40,7 +40,7 @@ export const useTaskStore = defineStore('tasks', () => {
     try {
       await tasksApi.cancel(id)
       await refresh()
-    } catch(_e) {
+    } catch(e) {
       /* ignored */
     }
   }

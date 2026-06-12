@@ -70,7 +70,7 @@ async function saveNote() {
     })
     noteSaved.value = true
     setTimeout(() => { showNoteForm.value = false }, 1500)
-  } catch (e: any) {
+  } catch {
     alert(e?.response?.data?.detail || 'Failed to save note')
   } finally { noteSubmitting.value = false }
 }
