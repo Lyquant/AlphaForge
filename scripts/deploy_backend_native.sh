@@ -5,7 +5,10 @@ set -e
 cd /home/ubuntu/AlphaForge
 
 echo "[1/5] Pulling latest code..."
-git pull origin main
+git fetch origin main
+# Only checkout backend-related files
+git sparse-checkout set backend/ scripts/ pyproject.toml Makefile conftest.py .dockerignore .env.example
+git checkout main 2>/dev/null || true
 
 echo "[2/5] Installing dependencies..."
 venv-backend/bin/pip install -e . --quiet

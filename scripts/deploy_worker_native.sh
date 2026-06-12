@@ -5,7 +5,10 @@ set -e
 cd /home/ubuntu/AlphaForge
 
 echo "[1/5] Pulling latest code..."
-git pull origin main
+git fetch origin main
+# Only checkout worker-related files
+git sparse-checkout set worker/ scripts/ pyproject.toml Makefile conftest.py .dockerignore .env.example
+git checkout main 2>/dev/null || true
 
 echo "[2/5] Updating worker venv..."
 # Create venv if not exists
