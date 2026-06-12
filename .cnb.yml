@@ -1,118 +1,110 @@
 # AlphaForge CI/CD Pipeline — CNB
+# 参考: cnb-cicd-deployment-guide.md (VMS 项目)
 # 架构:
-#   - 前后端同一台服务器 (162.14.115.79) → Docker 部署（一个镜像包含前后端）
-#   - Trading 独立 Windows 服务器 (47.108.150.173) → 原生部署（不使用 Docker）
-
-env:
-  AF_BACKEND_HOST: "162.14.115.79"
-  AF_BACKEND_USER: "ubuntu"
-  AF_TRADING_HOST: "47.108.150.173"
-  AF_TRADING_USER: "administrator"
-
-imports:
-  - "AlphaForge2026/secrets/deploy.yml@main"
+#   - 前后端同一台服务器 (162.14.115.79) → Docker 部署
+#   - Trading 独立 Windows 服务器 (47.108.150.173) → 原生部署
 
 # ── main 分支：仅 CI 检查 ──
 main:
   push:
     - stages:
         - name: ci
+          image: ubuntu:latest
           script: |
-            if command -v apk &>/dev/null; then
-              apk add --no-cache python3 py3-pip 2>/dev/null
-              pip3 install ruff 2>/dev/null || true
-              ruff check backend/ worker/ --exclude __pycache__ || true
-            else
-              apt-get update -qq && apt-get install -y -qq python3-pip
-              pip3 install ruff 2>/dev/null || true
-              ruff check backend/ worker/ --exclude __pycache__ || true
-            fi
+            apt-get update -qq && apt-get install -y -qq python3-pip
+            pip3 install ruff 2>/dev/null || true
+            ruff check backend/ worker/ --exclude __pycache__ || true
 
-# ── deploy/backend 分支：Docker 构建 + 部署前后端 ──
+# ── deploy/backend 分支：Docker 构建 + SSH 部署 ──
 deploy/backend:
   push:
-    - services:
+    - imports: https://cnb.cool/AlphaForge2026/deploy-secrets/-/blob/main/deploy-secrets.yml
+      services:
         - docker
       stages:
+        # Stage 1: 构建 Docker 镜像
         - name: docker-build
+          image: node:20-alpine
           script: |
-            echo "Building Docker image (backend + frontend)..."
+            cd frontend/vue && npm ci --ignore-scripts && npx vite build --mode production
+          endStage:
+            - name: build status
+              script: echo "Frontend build: $CNB_PIPELINE_STATUS"
+
+        - name: docker-build-backend
+          image: python:3.11-slim
+          script: |
+            apt-get update -qq && apt-get install -y -qq build-essential libpq-dev
+            pip install --no-cache-dir -e .
             docker build -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
-            echo "✅ Image built"
-            docker images ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}
-
-        - name: docker-push
-          script: |
-            echo "Pushing to CNB registry..."
             docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
-            echo "✅ Push complete"
 
-        - name: remote-deploy
+        # Stage 2: SSH 部署到服务器
+        - name: ssh-deploy
+          image: ubuntu:latest
           script: |
-            if command -v apk &>/dev/null; then
-              apk add --no-cache openssh-client sshpass curl 2>/dev/null
-            else
-              apt-get update -qq && apt-get install -y -qq openssh-client sshpass curl
-            fi
-            [ -z "$AF_BACKEND_PASS" ] && { echo "AF_BACKEND_PASS not set"; exit 1; }
-            [ -z "$CNB_TOKEN" ] && { echo "CNB_TOKEN not set"; exit 1; }
+            apt-get update -qq && apt-get install -y -qq openssh-client curl
+
+            # Setup SSH key
+            echo "$DEPLOY_SSH_KEY" > /tmp/deploy_key
+            chmod 600 /tmp/deploy_key
+
             IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
-            echo "Deploying to $AF_BACKEND_HOST..."
-            sshpass -p "$AF_BACKEND_PASS" ssh -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
+
+            ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no ${AF_BACKEND_USER}@${AF_BACKEND_HOST} <<DEPLOY
               set -e
-              echo ">>> Logging in to CNB registry..."
-              echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin 2>/dev/null || true
-              echo ">>> Pulling image..."
+              echo "$CNB_TOKEN" | docker login docker.cnb.cool -u "$CNB_TOKEN_USER_NAME" --password-stdin
               docker pull $IMAGE
-              echo ">>> Restarting container..."
               docker stop alphaforge 2>/dev/null || true
               docker rm alphaforge 2>/dev/null || true
               docker run -d --name alphaforge --restart=unless-stopped -p 8200:8200 -v /home/ubuntu/AlphaForge/backend/data/runtime:/app/backend/data/runtime -e DATABASE_URL=postgresql://alphaforge:alphaforge@localhost:5432/alphaforge $IMAGE
-              echo ">>> Done"
-              sleep 5
-              docker ps --filter name=alphaforge
             DEPLOY
-            echo ">>> Waiting for services..."
-            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-              HEALTH=$(curl -s --connect-timeout 3 "http://${AF_BACKEND_HOST}:8200/health" 2>/dev/null || echo "")
-              if echo "$HEALTH" | grep -q '"ok"'; then
-                echo "✅ Backend + Frontend deployed successfully!"
+
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -sf "http://${AF_BACKEND_HOST}:8200/health" > /dev/null; then
+                echo "✅ Deployed"
                 exit 0
               fi
-              echo "  waiting... ($i/15)"
               sleep 3
             done
-            echo "❌ Health check timed out"
             exit 1
 
-# ── deploy/trading 分支：原生部署 Windows 交易端（不使用 Docker） ──
+      # 无论成功/失败都执行的通知
+      endStages:
+        - name: deploy notification
+          image: ubuntu:latest
+          script: |
+            apt-get update -qq && apt-get install -y -qq curl
+            STATUS="$CNB_PIPELINE_STATUS"
+            if [ "$STATUS" = "success" ]; then
+              echo "✅ Backend deployed successfully"
+            else
+              echo "❌ Backend deploy failed: $CNB_BUILD_FAILED_STAGE_NAME - $CNB_BUILD_FAILED_MSG"
+            fi
+
+# ── deploy/trading 分支：原生部署 Windows 交易端 ──
 deploy/trading:
   push:
-    - stages:
+    - imports: https://cnb.cool/AlphaForge2026/deploy-secrets/-/blob/main/deploy-secrets.yml
+      stages:
         - name: deploy
+          image: ubuntu:latest
           script: |
-            if command -v apk &>/dev/null; then
-              apk add --no-cache openssh-client sshpass curl 2>/dev/null
-            else
-              apt-get update -qq && apt-get install -y -qq openssh-client sshpass curl
-            fi
-            [ -z "$AF_TRADING_PASS" ] && { echo "AF_TRADING_PASS not set"; exit 0; }
-            echo "Packaging trading code..."
+            apt-get update -qq && apt-get install -y -qq openssh-client curl
+
+            echo "$DEPLOY_SSH_KEY" > /tmp/deploy_key
+            chmod 600 /tmp/deploy_key
+
             tar czf /tmp/t.tar.gz -C . trading/
-            echo "Uploading to $AF_TRADING_HOST..."
-            sshpass -p "$AF_TRADING_PASS" scp -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
-            echo "Deploying..."
-            sshpass -p "$AF_TRADING_PASS" ssh -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
+            scp -i /tmp/deploy_key -o StrictHostKeyChecking=no /tmp/t.tar.gz ${AF_TRADING_USER}@${AF_TRADING_HOST}:C:/AlphaForge/af_trading_update.tar.gz
+            ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no ${AF_TRADING_USER}@${AF_TRADING_HOST} "C:\\ProgramData\\miniconda3\\python.exe" C:/AlphaForge/scripts/deploy_remote.py
             rm -f /tmp/t.tar.gz
-            echo "Waiting for trading terminal..."
+
             for i in 1 2 3 4 5 6 7 8 9 10; do
-              HEALTH=$(curl -s --connect-timeout 3 "http://${AF_TRADING_HOST}:9000/health" 2>/dev/null || echo "")
-              if echo "$HEALTH" | grep -q '"ok"'; then
-                echo "✅ Trading deployed successfully!"
+              if curl -sf "http://${AF_TRADING_HOST}:9000/health" > /dev/null; then
+                echo "✅ Trading deployed"
                 exit 0
               fi
-              echo "  waiting... ($i/10)"
               sleep 4
             done
-            echo "❌ Trading health check timed out"
             exit 1
