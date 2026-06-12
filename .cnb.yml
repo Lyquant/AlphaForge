@@ -23,10 +23,9 @@ deploy/backend:
       stages:
         - name: docker-build
           script: |
-            echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
             docker build -f Dockerfile.backend \
-              -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest .
-            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest
+              -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
+            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
             echo "✅ Backend image pushed"
 
         - name: ssh-deploy
@@ -37,7 +36,7 @@ deploy/backend:
             HOST="${DEPLOY_HOST}"
             USER="${DEPLOY_USER}"
             PASS="${DEPLOY_PASS}"
-            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-backend:latest"
+            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
 
             if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$PASS" ]; then
               echo "ERROR: DEPLOY_HOST/DEPLOY_USER/DEPLOY_PASS not set in CNB secrets"
@@ -80,10 +79,9 @@ deploy/frontend:
       stages:
         - name: docker-build
           script: |
-            echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
             docker build -f Dockerfile.frontend \
-              -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest .
-            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest
+              -t ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest .
+            docker push ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest
             echo "✅ Frontend image pushed"
 
         - name: ssh-deploy
@@ -94,7 +92,7 @@ deploy/frontend:
             HOST="${DEPLOY_HOST}"
             USER="${DEPLOY_USER}"
             PASS="${DEPLOY_PASS}"
-            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}-frontend:latest"
+            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
 
             if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$PASS" ]; then
               echo "ERROR: DEPLOY_HOST/DEPLOY_USER/DEPLOY_PASS not set in CNB secrets"
