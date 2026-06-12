@@ -18,7 +18,7 @@ AlphaForge v2.0 is an ML-driven quantitative strategy research platform for A-sh
                  │ REST API
                  ▼
 ┌────────────────────────────────────────────┐
-│       AlphaForge 服务端 (Linux/Mac)         │
+│       AlphaForge 服务端 (Linux)             │
 │  backend/  (标准 Python 包结构)           │
 │  职责：API 网关、任务调度、数据存储            │
 │  训练任务由独立 training worker 执行         │
@@ -30,6 +30,13 @@ AlphaForge v2.0 is an ML-driven quantitative strategy research platform for A-sh
 │  trading/  (独立部署)              │
 │  独立部署，提供历史数据+接收结果推送   │
 └────────────────────────────────────┘
+                 │
+                 ▼
+┌────────────────────────────────────┐
+│      Training Worker (GPU 机器)     │
+│  worker/  (独立部署到 GPU 机器)     │
+│  HTTP 轮询 backend 拉取训练任务      │
+└────────────────────────────────────┘
 ```
 
 ### 关键设计原则
@@ -40,6 +47,7 @@ AlphaForge v2.0 is an ML-driven quantitative strategy research platform for A-sh
 4. **服务端专注研究** — 因子挖掘、ML 训练、回测都用 PostgreSQL 数据
 5. **训练独立进程执行** — 训练任务由 `worker/worker.py` 独立进程执行，与后端解耦
 6. **松耦合** — 任一端挂掉不影响其他端独立运行
+7. **原生部署** — 所有端均通过原生进程运行，不使用 Docker
 
 ## Commands
 
@@ -54,12 +62,10 @@ make setup-venvs
 
 # Terminal 1 — Backend (port 8200)
 make dev-backend
-# or: bash scripts/start_backend.sh
 # or: conda activate af-backend && PYTHONPATH=. DEV_MODE=true uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
 
 # Terminal 2 — Training Worker (polls backend for tasks)
 make dev-worker
-# or: bash scripts/start_worker.sh
 # or: cd worker && conda activate af-worker && cp -n .env.example .env && SERVER_URL=http://127.0.0.1:8200 python worker.py
 
 # Or start both at once:
@@ -100,7 +106,7 @@ AlphaForge/
 ├── backend/                      # 服务端 (标准 Python 包)
 │   ├── __init__.py
 │   ├── core/                    # 配置 + 数据库连接
-│   ├── data_sources/              # 数据管理 (采集/ETL/存储/质量)
+│   ├── data_sources/            # 数据管理 (采集/ETL/存储/质量)
 │   │   ├── routes.py            # 数据 API 路由
 │   │   ├── quality_routes.py    # 数据质量 API
 │   │   ├── sources/             # 数据源适配 (AkShare, BaoStock, QMT)
@@ -148,7 +154,7 @@ AlphaForge/
 │   ├── dashboard/               # FastAPI 应用入口
 │   └── scripts/                 # 运维脚本
 │
-├── worker/                        # 训练 Worker (独立部署到 GPU 机器)
+├── worker/                      # 训练 Worker (独立部署到 GPU 机器)
 │   ├── pyproject.toml           # 独立依赖 (torch, sb3, optuna)
 │   ├── worker.py                # 入口点 (HTTP 轮询 backend 拉取任务)
 │   ├── envs/                    # 训练环境实现
@@ -174,9 +180,16 @@ AlphaForge/
 │           ├── composables/     # useListData, usePolling 等
 │           └── router/          # 路由配置
 │
+├── scripts/                     # CNB 原生部署脚本
+│   ├── deploy_backend_native.sh   # 后端部署
+│   ├── deploy_frontend_native.sh  # 前端部署
+│   ├── deploy_worker_native.sh    # Worker 部署 (GPU 机器)
+│   └── deploy_trading_native.ps1  # 交易端部署 (Windows)
+│
 ├── docs/                        # 设计文档 + UI 规范
 ├── pyproject.toml               # 服务端 (backend)
 ├── Makefile
+└── .cnb.yml                     # CNB CI/CD 流水线配置
 ```
 
 ### Data Directory (runtime)
@@ -199,7 +212,7 @@ backend/data/runtime/
 - **QMT as primary data source**: Historical data batch-pulled from QMT trading terminal. AkShare/BaoStock as fallbacks.
 - **交易端 result-only sync**: Only P&L/position/order pushed from trading terminal. No raw market data transfer.
 - **Task dispatch**: 训练任务通过 `POST /api/tasks` 创建，写入 PostgreSQL 队列。训练 worker 主动轮询拉取任务并执行。无本地 fallback 执行器。
-- **Training worker**: 独立进程 `worker/worker.py`，使用独立 conda env `af-worker`，通过 HTTP 轮询 backend 拉取任务，执行后回报结果。无需公网 IP，通信由 worker 主动发起
+- **Training worker**: 独立进程 `worker/worker.py`，通过 HTTP 轮询 backend 拉取任务，执行后回报结果。无需公网 IP，通信由 worker 主动发起
 - **Environment management**: 环境通过 `backend/env_registry/registry.py` 注册管理，支持 CRUD、启用/禁用、依赖检查、加载测试。启动时自动注册默认环境，后续可通过 `POST /api/training/envs` 动态添加
 - **Training environments**: 训练环境实现放在 `worker/envs/`，新增环境需实现 `run(params, data_path)` → `(metrics: dict, artifacts: list[str])` 接口，然后在注册表添加配置即可
 - **Dual trading mode**: Live + paper trading both on trading terminal side. Backend monitors results only.
@@ -253,7 +266,7 @@ In `backend/factors/routes.py`, specific routes MUST be included before `routes_
 
 ## Production Environments
 
-All ends are independently deployable. No code dependency between them.
+All ends are independently deployable via CNB CI/CD pipelines (`.cnb.yml`). Native deployment, no Docker.
 
 ### Backend
 
@@ -263,11 +276,10 @@ All ends are independently deployable. No code dependency between them.
 | **Path** | `/home/ubuntu/AlphaForge/` |
 | **Python** | venv `venv-backend/` (system python3) |
 | **Database** | PostgreSQL local, `alphaforge:alphaforge@localhost:5432/alphaforge` |
-| **Process** | `uvicorn backend.dashboard.app:app --host 127.0.0.1 --port 8200` |
-| **Reverse proxy** | nginx on port 80, serves `/health` and frontend static files |
-| **Deploy** | `bash scripts/deploy_backend.sh [branch]` from dev machine |
-| **Restart** | `bash scripts/restart_backend.sh` on remote (via ssh) |
-| **Health check** | `curl http://<host>:80/health` |
+| **Process** | `uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200` |
+| **Deploy** | `git push cnb main:deploy/backend --force` |
+| **Script** | `scripts/deploy_backend_native.sh` (via SSH) |
+| **Health check** | `curl http://<host>:8200/health` |
 | **Logs** | `/home/ubuntu/AlphaForge/backend.log` |
 
 ### Frontend
@@ -276,7 +288,8 @@ All ends are independently deployable. No code dependency between them.
 |------|-------|
 | **Build** | `cd frontend/vue && npx vite build --mode production` |
 | **Deploy path** | `/home/ubuntu/AlphaForge/frontend/vue/dist/` (served by nginx) |
-| **Deploy** | `bash scripts/deploy_frontend.sh` from dev machine |
+| **Deploy** | `git push cnb main:deploy/frontend --force` |
+| **Script** | `scripts/deploy_frontend_native.sh` (via SSH) |
 | **Reverse proxy** | nginx serves `dist/` as static files, proxies `/api/*` to backend:8200 |
 
 ### Trading Terminal
@@ -286,9 +299,10 @@ All ends are independently deployable. No code dependency between them.
 | **OS** | Windows |
 | **Path** | `C:\AlphaForge\` |
 | **Python** | Miniconda (`C:\ProgramData\miniconda3\python.exe`) |
-| **Process** | `python server.py` (via `start_server.py` wrapper) |
+| **Process** | `python server.py` |
 | **Port** | 9000 |
-| **Deploy** | `bash scripts/deploy_trading.sh` from dev machine (scp + remote deploy) |
+| **Deploy** | `git push cnb main:deploy/trading --force` |
+| **Script** | `scripts/deploy_trading_native.ps1` (via SSH) |
 | **Health check** | `curl http://<host>:9000/health` |
 
 ### Training Worker
@@ -296,41 +310,48 @@ All ends are independently deployable. No code dependency between them.
 | Item | Value |
 |------|-------|
 | **OS** | Linux (GPU machine, independently deployed) |
-| **Python** | conda env `af-worker` |
-| **Process** | `python worker.py` (polls backend via HTTP) |
-| **Config** | `worker/.env` — set `SERVER_URL` to backend address |
-| **Deploy** | Manual: copy `worker/` to GPU machine, install requirements, run `./run.sh` |
+| **Python** | venv `venv-worker/` (system python3) |
+| **Process** | `venv-worker/bin/python worker.py` |
+| **Config** | env vars: `SERVER_URL=http://<backend>:8200`, `WORKER_SECRET=<secret>` |
+| **Deploy** | Manual on GPU machine: `bash scripts/deploy_worker_native.sh` |
 | **Communication** | Worker → Backend HTTP only (no inbound ports needed) |
 
-### Deploy Commands
+### CNB Pipeline
 
 ```bash
 # Deploy backend only
-make deploy-backend        # scripts/deploy_backend.sh [branch]
+git push cnb main:deploy/backend --force
 
 # Deploy frontend only
-make deploy-frontend       # scripts/deploy_frontend.sh
-
-# Deploy both backend + frontend (same Linux server)
-make deploy-all            # scripts/deploy_all.sh [branch]
-
-# Deploy training worker (GPU machine)
-make deploy-worker         # scripts/deploy_worker.sh [branch]
+git push cnb main:deploy/frontend --force
 
 # Deploy trading terminal (Windows)
-make deploy-trading        # scripts/deploy_trading.sh
+git push cnb main:deploy/trading --force
+
+# Worker: manually on GPU machine (not via CNB)
+bash scripts/deploy_worker_native.sh
 ```
+
+Each pipeline uses `git sparse-checkout` to pull only its own code:
+- **Backend**: `backend/`, `scripts/`, `pyproject.toml`, etc.
+- **Frontend**: `frontend/vue/`, `scripts/`
+- **Trading**: `trading/`, `scripts/`, `pyproject.toml`
+
+### CNB Secrets (密钥仓库)
+
+Deploy secrets are stored in `https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml`, imported via `.cnb.yml` `imports` directive.
 
 ## Tech Stack
 
 | Layer | Technology |
 |-------|------------|
 | **Backend** | Python 3.11+, FastAPI, uvicorn, Pydantic — conda: `af-backend` (dev) / venv (prod) |
-| **Training** | stable-baselines3, gymnasium, torch, optuna — conda: `af-worker` |
+| **Training** | stable-baselines3, gymnasium, torch, optuna — conda: `af-worker` (dev) / venv (prod) |
 | **QMT** | Python 3.10+, xtquant SDK, FastAPI — Windows miniconda |
 | **Storage** | PostgreSQL, SQLite |
 | **Frontend** | Vue 3 + TypeScript + Vite, ECharts — npm |
 | **Auth** | bcrypt + itsdangerous JWT cookies |
+| **CI/CD** | CNB (cnb.cool) native deployment, no Docker |
 | **Code Quality** | ruff, mypy (permissive), pytest |
 
 ## Conventions
