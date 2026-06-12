@@ -1,5 +1,5 @@
 #!/bin/bash
-# AlphaForge Worker — native deploy script (run on remote GPU server via SSH)
+# AlphaForge Worker — native deploy script (run on remote server via SSH)
 set -e
 
 cd /home/ubuntu/AlphaForge
@@ -7,9 +7,12 @@ cd /home/ubuntu/AlphaForge
 echo "[1/5] Pulling latest code..."
 git pull origin main
 
-echo "[2/5] Updating conda environment..."
-# Install/update dependencies in af-worker conda env
-conda run -n af-worker pip install -e . --quiet 2>/dev/null || true
+echo "[2/5] Updating worker venv..."
+# Create venv if not exists
+[ -d venv-worker ] || python3 -m venv venv-worker
+venv-worker/bin/pip install -e . --quiet
+cd worker
+../venv-worker/bin/pip install -e . --quiet
 
 echo "[3/5] Restarting worker..."
 
@@ -18,23 +21,25 @@ pkill -f "python.*worker.py" 2>/dev/null || true
 sleep 2
 
 # Start new worker
+export SERVER_URL=http://127.0.0.1:8200
+export WORKER_SECRET=alphaforge2026-worker-key
 cd /home/ubuntu/AlphaForge/worker
-nohup conda run -n af-worker python worker.py >> worker.log 2>&1 &
+nohup ../venv-worker/bin/python worker.py >> worker.log 2>&1 &
 disown
 
 echo "[4/5] Waiting for worker registration..."
 sleep 5
 
-# Health check - query backend for worker status
-WORKER_HEALTHY=false
+# Health check - verify worker is running
 for i in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -sf http://127.0.0.1:8200/api/training/nodes > /dev/null 2>&1; then
-        WORKER_HEALTHY=true
-        break
+    if pgrep -f "worker.py" > /dev/null 2>&1; then
+        echo "[5/5] ✅ Worker deployed successfully"
+        tail -5 /home/ubuntu/AlphaForge/worker/worker.log 2>/dev/null || true
+        exit 0
     fi
-    sleep 3
+    sleep 2
 done
 
-echo "[5/5] ✅ Worker deployed successfully"
-echo "Check backend /api/training/nodes for worker registration"
-exit 0
+echo "[5/5] ❌ Worker failed to start"
+tail -20 /home/ubuntu/AlphaForge/worker/worker.log 2>/dev/null || true
+exit 1
