@@ -63,7 +63,7 @@ export const useFactorStore = defineStore('factors', () => {
     try {
       const resp: any = await factorsApi.list(200)
       factors.value = resp.factors || []
-    } catch {
+    } catch(_e) {
       factors.value = []
     } finally {
       loading.value = false
@@ -75,7 +75,7 @@ export const useFactorStore = defineStore('factors', () => {
     try {
       const resp: any = await factorsApi.listFactorsWithIC(pool)
       factorsWithIC.value = resp.factors || []
-    } catch {
+    } catch(_e) {
       factorsWithIC.value = []
     } finally {
       loading.value = false
@@ -89,7 +89,7 @@ export const useFactorStore = defineStore('factors', () => {
     try {
       await factorsApi.updateStatus(factorName, next)
       f.status = next
-    } catch { /* ignored */ }
+    } catch(_e) { /* ignored */ }
   }
 
   // Compute actions
@@ -105,7 +105,7 @@ export const useFactorStore = defineStore('factors', () => {
     try {
       const resp: any = await factorsApi.computeProgress()
       computeState.value = resp as ComputeState
-    } catch { /* ignored */ }
+    } catch(_e) { /* ignored */ }
   }
 
   // Mining actions
@@ -113,7 +113,7 @@ export const useFactorStore = defineStore('factors', () => {
     try {
       const resp: any = await miningApi.listJobs(status)
       miningJobs.value = resp.jobs || []
-    } catch {
+    } catch(_e) {
       miningJobs.value = []
     }
   }

@@ -57,7 +57,7 @@ async function loadJobs() {
         error: j.error,
       }
     })
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -84,14 +84,14 @@ function viewJob(id: string) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this analysis?')) return
-  try { await analysisJobsApi.delete(id); await loadJobs() } catch { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch(_e) { /* ignored */ }
 }
 
 async function rerunJob(job: GroupBacktestJob) {
   try {
     const resp = await analysisJobsApi.rerun(job.id) as any
     loadJobDetail(resp.id)
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -125,8 +125,8 @@ const sortDir = ref<'asc' | 'desc'>('desc')
 const filterMinScore = ref(0)
 
 async function loadPools() {
-  try { pools.value = (await poolsApi.list() as any).pools || [] } catch { pools.value = [] }
-  try { factorPools.value = (await factorPoolsApi.list() as any).pools || [] } catch { factorPools.value = [] }
+  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(_e) { pools.value = [] }
+  try { factorPools.value = (await factorPoolsApi.list() as any).pools || [] } catch(_e) { factorPools.value = [] }
 }
 
 async function runBatch() {
@@ -165,7 +165,7 @@ async function loadJobDetail(id: string) {
     selectedStockPool.value = resp.params?.stock_pool || ''
     startDate.value = resp.params?.start_date || ''
     endDate.value = resp.params?.end_date || ''
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 function fmtPct(v: number) { return (v * 100).toFixed(2) + '%' }

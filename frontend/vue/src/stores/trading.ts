@@ -26,7 +26,7 @@ export const useTradingStore = defineStore('trading', () => {
     try {
       const resp: AccountsListResponse = await liveApi.accounts()
       accounts.value = resp.accounts || []
-    } catch {
+    } catch(_e) {
       accounts.value = []
     } finally {
       loading.value = false
@@ -37,7 +37,7 @@ export const useTradingStore = defineStore('trading', () => {
     try {
       const resp = await liveApi.positions(accountId)
       positions.value = (resp as any).positions || []
-    } catch {
+    } catch(_e) {
       positions.value = []
     }
   }
@@ -46,7 +46,7 @@ export const useTradingStore = defineStore('trading', () => {
     try {
       const resp = await liveApi.orders(accountId)
       orders.value = (resp as any).orders || []
-    } catch {
+    } catch(_e) {
       orders.value = []
     }
   }

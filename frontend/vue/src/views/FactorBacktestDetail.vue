@@ -36,7 +36,7 @@ function loadPresets() {
   try {
     const raw = localStorage.getItem('af-bt-presets')
     presets.value = raw ? JSON.parse(raw) : []
-  } catch { presets.value = [] }
+  } catch(_e) { presets.value = [] }
 }
 
 function savePresets() {
@@ -261,7 +261,7 @@ async function runBacktest() {
     try {
       const aResp = await factorsApi.analysis(factorName.value)
       analysisResult.value = aResp as any
-    } catch { /* ignore */ }
+    } catch(_e) { /* ignore */ }
 
     await nextTick()
     setTimeout(renderCharts, 100)
@@ -271,7 +271,7 @@ async function runBacktest() {
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
@@ -293,7 +293,7 @@ onMounted(async () => {
     try {
       const aResp = await factorsApi.analysis(factorName.value)
       analysisResult.value = aResp as any
-    } catch { /* ignore */ }
+    } catch(_e) { /* ignore */ }
 
     // Auto-run backtest when navigated from Registry/Analysis BT button
     await runBacktest()

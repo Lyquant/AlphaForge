@@ -35,7 +35,7 @@ async function fetchData() {
   try {
     const res = await poolsApi.get(poolId.value)
     pool.value = res as any
-  } catch {
+  } catch(_e) {
     pool.value = null
   } finally {
     loading.value = false

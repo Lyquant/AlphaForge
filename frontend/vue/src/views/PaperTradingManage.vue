@@ -63,18 +63,18 @@ async function loadAccounts() {
   try {
     const resp = await paperApi.listAccounts() as any
     paperAccounts.value = Array.isArray(resp) ? resp : resp.accounts || []
-  } catch { paperAccounts.value = [] }
+  } catch(_e) { paperAccounts.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await poolsApi.list() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 function toggleFactor(name: string) {

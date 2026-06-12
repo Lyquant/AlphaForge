@@ -45,7 +45,7 @@ async function loadRuns() {
   try {
     const resp: any = await runsApi.list()
     runs.value = resp.runs || []
-  } catch {
+  } catch(_e) {
     runs.value = []
   } finally {
     loading.value = false
@@ -75,7 +75,7 @@ async function loadRanking() {
   try {
     const resp: any = await api.get(`/ml/ranking/${rankingModelType.value}/${rankingMetric.value}`)
     ranking.value = resp
-  } catch {
+  } catch(_e) {
     ranking.value = null
   }
 }

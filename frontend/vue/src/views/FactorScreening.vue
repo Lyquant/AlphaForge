@@ -82,7 +82,7 @@ async function loadPresets() {
   try {
     const resp = await filterPresetsApi.list() as any
     presets.value = (resp.presets || []).map((p: any) => ({ id: p.id, name: p.name, filters: JSON.parse(p.filters || '{}') }))
-  } catch { presets.value = [] }
+  } catch(_e) { presets.value = [] }
 }
 
 function saveCurrentAsPreset() {
@@ -120,7 +120,7 @@ function applyPreset(preset: typeof presets.value[0]) {
 }
 
 async function deletePreset(id: string) {
-  try { await filterPresetsApi.delete(id); await loadPresets() } catch { /* ignore */ }
+  try { await filterPresetsApi.delete(id); await loadPresets() } catch(_e) { /* ignore */ }
 }
 
 // ── Confirm Dialog ──
@@ -146,27 +146,27 @@ async function loadFavorites() {
       favorites.value = new Set(favs)
       return
     }
-  } catch { /* backend not ready, fallback */ }
+  } catch(_e) { /* backend not ready, fallback */ }
   // Fallback to localStorage
   try {
     const raw = localStorage.getItem('af-factor-favorites')
     if (raw) favorites.value = new Set(JSON.parse(raw))
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 async function saveFavorites() {
   // Keep localStorage as local cache
-  try { localStorage.setItem('af-factor-favorites', JSON.stringify([...favorites.value])) } catch { /* ignore */ }
+  try { localStorage.setItem('af-factor-favorites', JSON.stringify([...favorites.value])) } catch(_e) { /* ignore */ }
 }
 
 async function toggleFavorite(name: string) {
   const isFav = favorites.value.has(name)
   if (isFav) {
     favorites.value.delete(name)
-    try { await favoritesApi.remove(name) } catch { /* ignore */ }
+    try { await favoritesApi.remove(name) } catch(_e) { /* ignore */ }
   } else {
     favorites.value.add(name)
-    try { await favoritesApi.add(name) } catch { /* ignore */ }
+    try { await favoritesApi.add(name) } catch(_e) { /* ignore */ }
   }
   saveFavorites()
 }
@@ -195,7 +195,7 @@ function loadBtCache() {
         showBacktestCols.value = true
       }
     }
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 async function runBatchBacktest() {
@@ -310,7 +310,7 @@ function confirmDeleteSelected() {
   showConfirm('Delete Selected', `Delete ${selectedFactors.value.size} selected factors?\nThis will remove all factor values, IC metrics, and cache data.`, async () => {
     let count = 0
     for (const fname of [...selectedFactors.value]) {
-      try { await factorsApi.delete(fname); count++ } catch { /* continue */ }
+      try { await factorsApi.delete(fname); count++ } catch(_e) { /* continue */ }
     }
     selectedFactors.value.clear()
     await loadFactors()
@@ -373,7 +373,7 @@ async function loadFactors() {
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 // ── Factor Sets (unified pools)
@@ -383,7 +383,7 @@ async function loadFactorSets() {
   try {
     const resp = await factorPoolsApi.list() as any
     factorSets.value = (resp.pools || []).slice(0, 20)
-  } catch { factorSets.value = [] }
+  } catch(_e) { factorSets.value = [] }
 }
 
 async function loadFactorSet(set: any) {
@@ -393,7 +393,7 @@ async function loadFactorSet(set: any) {
     if (names.length > 0) {
       selectedFactors.value = new Set(names)
     }
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 async function deleteFactorSet(id: string) {
@@ -401,7 +401,7 @@ async function deleteFactorSet(id: string) {
   try {
     await factorPoolsApi.delete(id)
     await loadFactorSets()
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 onMounted(async () => {

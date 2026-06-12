@@ -72,7 +72,7 @@ const stats = computed(() => {
 })
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 async function startMining() {
@@ -93,7 +93,7 @@ async function startMining() {
 }
 
 async function cancelJob(job: MiningJob) {
-  try { await miningApi.cancelJob(job.id); await loadJobs() } catch { /* ignored */ }
+  try { await miningApi.cancelJob(job.id); await loadJobs() } catch(_e) { /* ignored */ }
 }
 
 async function retryJob(job: MiningJob) {

@@ -28,7 +28,7 @@ async function loadHistory() {
   loading.value = true
   try {
     historyEntries.value = await syncApi.history(freqFilter.value || undefined) as SyncHistoryEntry[]
-  } catch { historyEntries.value = [] }
+  } catch(_e) { historyEntries.value = [] }
   finally { loading.value = false }
 }
 

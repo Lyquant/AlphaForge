@@ -64,7 +64,7 @@ async function loadData() {
   try {
     const resp = await paperApi.listStrategies?.() as any
     strategies.value = resp?.strategies || []
-  } catch { strategies.value = [] }
+  } catch(_e) { strategies.value = [] }
   finally { loading.value = false }
 }
 
@@ -73,14 +73,14 @@ async function loadFactors() {
     const { factorsApi } = await import('@/services/factors')
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
   try {
     const resp = await poolsApi.list()
     pools.value = (resp as any).pools || []
-  } catch { pools.value = [] }
+  } catch(_e) { pools.value = [] }
 }
 
 async function toggleStrategy(s: FactorStrategy) {

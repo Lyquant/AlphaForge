@@ -80,7 +80,7 @@ async function loadCatalog() {
     assets.value = res.assets || []
     totalSymbols.value = res.total || 0
     if (res.summary) summary.value = res.summary
-  } catch {
+  } catch(_e) {
     assets.value = []
     totalSymbols.value = 0
   } finally {

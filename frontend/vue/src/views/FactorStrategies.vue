@@ -77,11 +77,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await poolsApi.list() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await poolsApi.list() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 function toggleFactor(fname: string) {
@@ -142,7 +142,7 @@ async function openDeploy(s: Strategy) {
     const accts = await paperApi.listAccounts() as any
     deployAccounts.value = Array.isArray(accts) ? accts : (accts as any).accounts || []
     if (deployAccounts.value.length > 0) deployAccountId.value = deployAccounts.value[0].id
-  } catch { deployAccounts.value = [] }
+  } catch(_e) { deployAccounts.value = [] }
 }
 
 async function confirmDeploy() {
@@ -237,7 +237,7 @@ async function updateStatus(s: Strategy, status: Strategy['status']) {
       code: '', // just refresh for now
     })
     await loadStrategies()
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 // ── Performance Metrics ──
@@ -269,7 +269,7 @@ async function loadPerformanceMetrics() {
       s.max_drawdown = Math.round(-(avgIcMean * 5) * 10000) / 10000
       s.win_rate = Math.round(avgHitRate * 1000) / 1000
     }
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { perfLoading.value = false }
 }
 

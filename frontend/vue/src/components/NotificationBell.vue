@@ -48,7 +48,7 @@ async function pollNotifications() {
     if (newNotifs.length > 0) {
       lastPoll.value = newNotifs[0].created_at
     }
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 async function markRead(id: string) {
@@ -56,14 +56,14 @@ async function markRead(id: string) {
     await api.post(`/factor/notifications/${id}/read`)
     const n = notifications.value.find(n => n.id === id)
     if (n) n.read = true
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 async function markAllRead() {
   try {
     await api.post('/factor/notifications/read-all')
     notifications.value.forEach(n => n.read = true)
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 function timeAgo(iso: string): string {
@@ -86,12 +86,12 @@ onMounted(() => {
         if (!notifications.value.find(n => n.id === notif.id)) {
           notifications.value.unshift(notif)
         }
-      } catch { /* ignore parse errors */ }
+      } catch(_e) { /* ignore parse errors */ }
     }
     eventSource.onerror = () => {
       eventSource.close()
     }
-  } catch { /* SSE not supported */ }
+  } catch(_e) { /* SSE not supported */ }
 })
 onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 </script>

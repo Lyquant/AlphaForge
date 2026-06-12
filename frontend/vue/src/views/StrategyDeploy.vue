@@ -38,7 +38,7 @@ async function loadModels() {
   try {
     const res = await modelsApi.list()
     models.value = res.models || []
-  } catch {
+  } catch(_e) {
     models.value = []
   }
 }
@@ -47,7 +47,7 @@ async function loadStrategies() {
   try {
     const res = await strategiesApi.list('deployed')
     strategies.value = (res as any).strategies || []
-  } catch {
+  } catch(_e) {
     strategies.value = []
   }
 }
@@ -56,7 +56,7 @@ async function loadPools() {
   try {
     const res = await poolsApi.list()
     pools.value = (res as any).pools || []
-  } catch {
+  } catch(_e) {
     pools.value = []
   }
 }

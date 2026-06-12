@@ -50,7 +50,7 @@ async function loadJobs() {
         completed_at: j.completed_at?.slice(0, 19).replace('T', ' ') || null,
       }
     })
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { loading.value = false }
 }
 
@@ -101,11 +101,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { /* ignored */ }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { /* ignored */ }
 }
 
 async function runTest() {
@@ -142,7 +142,7 @@ async function pollJobResult(jobId: string) {
         error.value = resp.error || 'Test failed'
         return
       }
-    } catch { /* continue polling */ }
+    } catch(_e) { /* continue polling */ }
   }
   error.value = 'Test timed out — check back later'
 }
@@ -153,7 +153,7 @@ async function viewJob(job: TestJob) {
     const resp = await factorTestingApi.get(job.id) as any
     result.value = resp.metrics || []
     resultJob.value = resp
-  } catch { error.value = 'Failed to load result' }
+  } catch(_e) { error.value = 'Failed to load result' }
 }
 
 async function deleteJob(id: string) {
@@ -163,7 +163,7 @@ async function deleteJob(id: string) {
     // Try backend delete in case it exists
     const api = (await import('@/services/client')).default
     await api.delete(`/factor/testing/${id}`)
-  } catch { /* backend may not support delete yet */ }
+  } catch(_e) { /* backend may not support delete yet */ }
   // Always remove from local list
   jobs.value = jobs.value.filter(j => j.id !== id)
 }

@@ -23,7 +23,7 @@ export const useMLStore = defineStore('ml', () => {
     try {
       const resp: any = await experimentsApi.list()
       experiments.value = resp.experiments || []
-    } catch {
+    } catch(_e) {
       experiments.value = []
     } finally {
       loading.value = false
@@ -40,7 +40,7 @@ export const useMLStore = defineStore('ml', () => {
     try {
       const resp = await runsApi.list()
       runs.value = resp.runs || []
-    } catch {
+    } catch(_e) {
       runs.value = []
     } finally {
       loading.value = false
@@ -63,7 +63,7 @@ export const useMLStore = defineStore('ml', () => {
     try {
       const resp = await modelsApi.list()
       models.value = resp.models || []
-    } catch {
+    } catch(_e) {
       models.value = []
     } finally {
       loading.value = false
@@ -74,7 +74,7 @@ export const useMLStore = defineStore('ml', () => {
     try {
       const resp: any = await modelsApi.active()
       activeModel.value = resp.model || null
-    } catch {
+    } catch(_e) {
       activeModel.value = null
     }
   }
@@ -98,7 +98,7 @@ export const useMLStore = defineStore('ml', () => {
     try {
       const resp: any = await pipelineApi.listRuns()
       pipelineRuns.value = resp.runs || []
-    } catch {
+    } catch(_e) {
       pipelineRuns.value = []
     }
   }

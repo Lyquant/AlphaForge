@@ -14,7 +14,7 @@ onMounted(async () => {
   loading.value = true
   try {
     task.value = await tasksApi.get(route.params.id as string)
-  } catch {
+  } catch(_e) {
     task.value = null
   } finally {
     loading.value = false

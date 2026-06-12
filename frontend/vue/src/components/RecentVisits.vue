@@ -23,13 +23,13 @@ function load() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     visits.value = raw ? JSON.parse(raw) : []
-  } catch { visits.value = [] }
+  } catch(_e) { visits.value = [] }
 }
 
 function save() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(visits.value))
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 // Called from router guard or page onMounted
@@ -45,7 +45,7 @@ export function recordVisit(path: string, label: string, type: 'page' | 'factor'
     // Trim
     if (list.length > MAX_VISITS) list.length = MAX_VISITS
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 function goTo(path: string) {

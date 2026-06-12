@@ -56,7 +56,7 @@ async function load() {
   try {
     const resp = await trainingApi.listEnvs()
     envs.value = (resp as any).data || (resp as any) || []
-  } catch {
+  } catch(_e) {
     envs.value = []
   } finally {
     loading.value = false
@@ -106,7 +106,7 @@ function onTypeChange() {
 async function submit() {
   if (!form.value.name || !form.value.class_path) return
   let parsedSchema: Record<string, any> = {}
-  try { parsedSchema = JSON.parse(form.value.params_schema) } catch { /* keep empty */ }
+  try { parsedSchema = JSON.parse(form.value.params_schema) } catch(_e) { /* keep empty */ }
   const data = {
     name: form.value.name,
     env_type: form.value.env_type,

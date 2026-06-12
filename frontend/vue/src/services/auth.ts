@@ -10,7 +10,7 @@ export async function login(username: string, password: string): Promise<{ ok: b
 export async function logout(): Promise<void> {
   try {
     await api.post('/auth/logout', null, { withCredentials: true })
-  } catch {
+  } catch(_e) {
     // ignore network errors
   }
 }
@@ -18,7 +18,7 @@ export async function logout(): Promise<void> {
 export async function fetchCurrentUser(): Promise<{ username: string; role: string } | null> {
   try {
     return await api.get('/auth/me', { withCredentials: true }) as any
-  } catch {
+  } catch(_e) {
     return null
   }
 }

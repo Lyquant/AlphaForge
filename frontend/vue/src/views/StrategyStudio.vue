@@ -63,7 +63,7 @@ async function loadModels() {
   try {
     const res = await studioApi.models()
     models.value = (res as any).models || []
-  } catch {
+  } catch(_e) {
     models.value = []
   }
 }
@@ -72,7 +72,7 @@ async function loadFactors() {
   try {
     const res = await studioApi.factors()
     factors.value = (res as any).factors || []
-  } catch {
+  } catch(_e) {
     factors.value = []
   }
 }
@@ -81,7 +81,7 @@ async function loadPools() {
   try {
     const res = await poolsApi.list()
     pools.value = (res as any).pools || []
-  } catch {
+  } catch(_e) {
     pools.value = []
   }
 }
@@ -92,7 +92,7 @@ async function loadAccounts() {
     const accounts = res.accounts || []
     paperAccounts.value = accounts.filter((a: AccountInfo) => a.account_type === 'paper')
     liveAccounts.value = accounts.filter((a: AccountInfo) => a.account_type === 'live')
-  } catch {
+  } catch(_e) {
     paperAccounts.value = []
     liveAccounts.value = []
   }

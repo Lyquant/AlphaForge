@@ -40,14 +40,14 @@ async function loadPools() {
   try {
     const res = await poolsApi.list()
     pools.value = (res as any).pools || []
-  } catch { pools.value = [] }
+  } catch(_e) { pools.value = [] }
 }
 
 async function loadStrategies() {
   try {
     const res = await strategiesApi.list()
     strategies.value = (res as any).strategies || []
-  } catch { strategies.value = [] }
+  } catch(_e) { strategies.value = [] }
 }
 
 const filteredByStatus = computed(() => {

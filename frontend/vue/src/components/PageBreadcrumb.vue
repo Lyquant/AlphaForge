@@ -44,7 +44,7 @@ const currentInfo = computed(() => {
 const sourcePage = computed(() => {
   try {
     return sessionStorage.getItem('af-nav-source')
-  } catch { return null }
+  } catch(_e) { return null }
 })
 
 function goBack() {
@@ -61,7 +61,7 @@ function goBack() {
 function trackNavigation() {
   try {
     sessionStorage.setItem('af-nav-source', route.fullPath)
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 // Track navigation on every route change

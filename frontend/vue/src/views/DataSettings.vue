@@ -42,7 +42,7 @@ async function load() {
   try {
     const resp = await settingsApi.get() as DataSettings
     settings.value = resp
-  } catch { /* use defaults */ }
+  } catch(_e) { /* use defaults */ }
   finally { loading.value = false }
 }
 
@@ -70,7 +70,7 @@ async function triggerSync(freq: string) {
 }
 
 async function loadFinSyncStatus() {
-  try { finSync.value = await financialApi.syncStatus() } catch { /* ignore */ }
+  try { finSync.value = await financialApi.syncStatus() } catch(_e) { /* ignore */ }
 }
 
 async function triggerFinSync() {

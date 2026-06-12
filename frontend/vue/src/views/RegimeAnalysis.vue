@@ -61,7 +61,7 @@ async function loadJobs() {
         error: j.error,
       }
     })
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -88,7 +88,7 @@ function viewJob(id: string) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this analysis?')) return
-  try { await analysisJobsApi.delete(id); await loadJobs() } catch { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch(_e) { /* ignored */ }
 }
 
 async function rerunJob(job: RegimeJob) {
@@ -97,7 +97,7 @@ async function rerunJob(job: RegimeJob) {
     benchmark.value = job.benchmark
     currentView.value = 'create'
     runRegimeAnalysis()
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }
@@ -139,11 +139,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 async function runRegimeAnalysis() {
@@ -184,7 +184,7 @@ async function loadJobDetail(id: string) {
     loading.value = false
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 function renderChart() {

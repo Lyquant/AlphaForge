@@ -59,7 +59,7 @@ async function loadJobs() {
         error: j.error,
       }
     })
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { jobsLoading.value = false }
 }
 
@@ -89,7 +89,7 @@ function viewJob(id: string) {
 
 async function deleteJob(id: string) {
   if (!confirm('Delete this combination?')) return
-  try { await analysisJobsApi.delete(id); await loadJobs() } catch { /* ignored */ }
+  try { await analysisJobsApi.delete(id); await loadJobs() } catch(_e) { /* ignored */ }
 }
 
 async function rerunJob(job: CombinationJob) {
@@ -99,7 +99,7 @@ async function rerunJob(job: CombinationJob) {
     selectedFactors.value = [...job.factors]
     config.value.method = job.method
     config.value.top_n = job.top_n
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 // ── Combination Compare ──
@@ -268,7 +268,7 @@ async function runPortfolio() {
         result: { error: error.value },
       })
       await loadJobs()
-    } catch { /* ignore secondary error */ }
+    } catch(_e) { /* ignore secondary error */ }
   }
   finally { loading.value = false }
 }
@@ -294,7 +294,7 @@ async function saveCombination() {
     saved.value = true
     await loadJobs()
     setTimeout(() => { currentView.value = 'list' }, 1000)
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { saving.value = false }
 }
 
@@ -311,7 +311,7 @@ async function loadJobDetail(id: string) {
     result.value = { metrics: resp.result?.metrics || {}, factors_used: resp.params?.factors, portfolio_value: [], recent_signals: [] }
     await nextTick()
     setTimeout(renderCharts, 100)
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 // Charts
@@ -357,7 +357,7 @@ function disposeCharts() { equityChart?.dispose(); equityChart = null; drawdownC
 function handleResize() { equityChart?.resize(); drawdownChart?.resize() }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 function goBack() {
@@ -413,7 +413,7 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.status === 'active' && f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 function fmtPct(v: number) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
@@ -429,7 +429,7 @@ async function createStrategy() {
       { total_return: m.total_return ?? 0, annual_return: m.annual_return ?? 0, sharpe_ratio: m.sharpe_ratio ?? 0, max_drawdown: m.max_drawdown ?? 0, win_rate: m.win_rate ?? 0, total_trades: m.total_trades ?? 0 },
     ) as any
     setTimeout(() => router.push('/factor-strategies'), 1200)
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 </script>
 

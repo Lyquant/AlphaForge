@@ -83,7 +83,7 @@ async function loadNotes() {
   try {
     const resp = await notesApi.list({ limit: 200 }) as any
     notes.value = resp.notes || resp || []
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { loading.value = false }
 }
 
@@ -91,11 +91,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { /* ignored */ }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { /* ignored */ }
 }
 
 function toggleFactor(name: string) {
@@ -129,7 +129,7 @@ async function createNote() {
 
 async function deleteNote(id: string) {
   if (!confirm('Delete this note?')) return
-  try { await notesApi.delete(id); await loadNotes() } catch { /* ignored */ }
+  try { await notesApi.delete(id); await loadNotes() } catch(_e) { /* ignored */ }
 }
 
 function viewNote(note: Note) {

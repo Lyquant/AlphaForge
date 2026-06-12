@@ -60,7 +60,7 @@ async function loadAllFactors() {
   try {
     const resp = await factorsApi.list(200)
     allFactorNames.value = ((resp as any).factors || []).map((f: any) => f.factor)
-  } catch { allFactorNames.value = [] }
+  } catch(_e) { allFactorNames.value = [] }
 }
 
 function openCreate() {

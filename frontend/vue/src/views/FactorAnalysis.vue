@@ -32,7 +32,7 @@ async function loadFactorList() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 function openSwitcher() {
@@ -89,7 +89,7 @@ async function generatePoolFromFactor() {
     // Simple approach: create pool name and navigate to Stock Pools with suggestion
     alert(`To create a pool from ${factorName.value}:\n1. Go to Data → Stock Pools\n2. Click "+ New Pool"\n3. Filter by ${factorName.value} conditions`)
     router.push('/data-pools')
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 function runBacktest() {
@@ -110,7 +110,7 @@ async function loadNotes() {
     notes.value = (resp.notes || []).filter((n: any) =>
       n.factors?.includes(factorName.value)
     )
-  } catch { notes.value = [] }
+  } catch(_e) { notes.value = [] }
 }
 
 async function saveNote() {
@@ -142,7 +142,7 @@ async function deleteNote(noteId: string) {
   try {
     await notesApi.delete(noteId)
     await loadNotes()
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
 }
 
 // Load notes when result loads
@@ -181,7 +181,7 @@ async function loadIndustryIc() {
     // Also load breakdown
     const bd = await industryIcApi.breakdown(factorName.value) as any
     industryBreakdown.value = bd
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { industryIcLoading.value = false }
 }
 
@@ -243,7 +243,7 @@ async function loadRollingIC() {
     rollingIC.value = resp
     await nextTick()
     renderRollingICChart()
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { rollingLoading.value = false }
 }
 
@@ -273,7 +273,7 @@ async function loadRegime() {
     regimeData.value = resp
     await nextTick()
     renderRegimeChart()
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { regimeLoading.value = false }
 }
 
@@ -306,7 +306,7 @@ async function loadStress() {
     stressData.value = resp
     await nextTick()
     renderStressChart()
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { stressLoading.value = false }
 }
 
@@ -345,7 +345,7 @@ async function loadDecayTrend() {
     decayTrend.value = resp.trend || ''
     await nextTick()
     setTimeout(renderDecayTrendChart, 50)
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { decayLoading.value = false }
 }
 
@@ -417,7 +417,7 @@ async function loadTopFactors() {
     // Sort by |IC| descending
     factors.sort((a: any, b: any) => Math.abs(b.ic_mean || 0) - Math.abs(a.ic_mean || 0))
     topFactors.value = factors.slice(0, 10)
-  } catch { topFactors.value = [] }
+  } catch(_e) { topFactors.value = [] }
 }
 
 function getParams() {
@@ -493,7 +493,7 @@ async function reAnalyze() {
       try {
         const status = await api.get(`/factor/analysis/${encodeURIComponent(factorName.value)}/compute/progress`) as any
         if (status.status === 'completed' || status.status === 'failed') break
-      } catch { /* progress endpoint may not be ready yet */ }
+      } catch(_e) { /* progress endpoint may not be ready yet */ }
     }
     await runAnalysis()
   } catch (e: any) {

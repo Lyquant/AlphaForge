@@ -28,11 +28,11 @@ async function loadFactors() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     availableFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { availableFactors.value = [] }
+  } catch(_e) { availableFactors.value = [] }
 }
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { /* */ }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { /* */ }
 }
 
 async function runStressTest() {

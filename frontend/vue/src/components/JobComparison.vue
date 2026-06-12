@@ -20,7 +20,7 @@ async function loadJobs() {
   try {
     const resp = await analysisJobsApi.list(props.type, 'completed') as any
     availableJobs.value = (resp.jobs || []).slice(0, 20)
-  } catch { availableJobs.value = [] }
+  } catch(_e) { availableJobs.value = [] }
 }
 
 function openComparison() {
@@ -42,7 +42,7 @@ async function runComparison() {
   try {
     const resp = await analysisJobsApi.compare(selectedJobs.value) as any
     comparisonResults.value = resp.jobs || []
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { comparisonLoading.value = false }
 }
 

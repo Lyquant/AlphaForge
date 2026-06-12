@@ -15,7 +15,7 @@ onMounted(async () => {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 })
 
 async function runExposure() {

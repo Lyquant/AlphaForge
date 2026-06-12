@@ -44,11 +44,11 @@ const stats = computed(() => {
 })
 
 async function cancelTask(task: Task) {
-  try { await tasksApi.cancel(task.id); await loadTasks() } catch { /* ignored */ }
+  try { await tasksApi.cancel(task.id); await loadTasks() } catch(_e) { /* ignored */ }
 }
 
 async function retryTask(task: Task) {
-  try { await tasksApi.retry(task.id); await loadTasks() } catch { /* ignored */ }
+  try { await tasksApi.retry(task.id); await loadTasks() } catch(_e) { /* ignored */ }
 }
 
 function viewTask(id: string) { router.push(`/task/${id}`) }

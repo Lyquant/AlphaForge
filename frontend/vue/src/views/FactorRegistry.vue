@@ -88,7 +88,7 @@ async function loadMonitoring() {
         f.health_checked_at = m.check_date || null
       }
     }
-  } catch { /* monitoring not critical */ }
+  } catch(_e) { /* monitoring not critical */ }
 }
 
 async function checkAllHealth() {
@@ -150,7 +150,7 @@ async function checkComputeStatus() {
       isComputing.value = false
       taskRef.value = null
     }
-  } catch { /* no running compute */ }
+  } catch(_e) { /* no running compute */ }
 }
 
 const { start: startPolling, stop: stopPolling } = usePolling(async () => {
@@ -162,7 +162,7 @@ const { start: startPolling, stop: stopPolling } = usePolling(async () => {
       isComputing.value = false
       if (p.status === 'completed') await loadFactors()
     }
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }, 2000)
 
 async function startComputeAll() {
@@ -371,13 +371,13 @@ async function loadFavorites() {
   try {
     const resp = await favoritesApi.list() as any
     favorites.value = new Set((resp.favorites || []).map((f: any) => f.factor_name))
-  } catch { favorites.value = new Set() }
+  } catch(_e) { favorites.value = new Set() }
 }
 
 async function toggleFavorite(name: string) {
   const favs = new Set(favorites.value)
-  if (favs.has(name)) { favs.delete(name); try { await favoritesApi.remove(name) } catch { /* ignore */ } }
-  else { favs.add(name); try { await favoritesApi.add(name) } catch { /* ignore */ } }
+  if (favs.has(name)) { favs.delete(name); try { await favoritesApi.remove(name) } catch(_e) { /* ignore */ } }
+  else { favs.add(name); try { await favoritesApi.add(name) } catch(_e) { /* ignore */ } }
   favorites.value = favs
 }
 
@@ -393,7 +393,7 @@ async function loadPresets() {
   try {
     const resp = await filterPresetsApi.list() as any
     presets.value = (resp.presets || []).map((p: any) => ({ id: p.id, name: p.name, filters: JSON.parse(p.filters || '{}') }))
-  } catch { presets.value = [] }
+  } catch(_e) { presets.value = [] }
 }
 
 function saveCurrentAsPreset() {
@@ -430,7 +430,7 @@ function applyPreset(preset: Preset) {
 }
 
 async function deletePreset(id: string) {
-  try { await filterPresetsApi.delete(id); await loadPresets() } catch { /* ignore */ }
+  try { await filterPresetsApi.delete(id); await loadPresets() } catch(_e) { /* ignore */ }
 }
 // ── Family grouping (same logic as FactorVersions) ──
 const familyMap = computed(() => {
@@ -622,7 +622,7 @@ async function loadComputeHistory() {
       created_at: j.created_at, completed_at: j.completed_at,
       duration_seconds: j.duration_seconds || 0,
     }))
-  } catch { computeJobs.value = [] }
+  } catch(_e) { computeJobs.value = [] }
 }
 
 // ── Log Viewer ──
@@ -637,7 +637,7 @@ async function viewLogs(job: ComputeJob) {
   try {
     const resp = await factorsApi.getComputeJob(job.id, 1000) as any
     modalLogs.value = resp.logs || []
-  } catch { modalLogs.value = [] }
+  } catch(_e) { modalLogs.value = [] }
 }
 
 function logClass(msg: string) {
@@ -664,7 +664,7 @@ async function viewChangeHistory(factorName: string) {
   try {
     const resp = await factorsApi.changeLog(factorName, 50) as any
     changeHistory.value = resp.changes || []
-  } catch { changeHistory.value = [] }
+  } catch(_e) { changeHistory.value = [] }
   finally { changeHistoryLoading.value = false }
 }
 
@@ -729,7 +729,7 @@ async function loadTrash() {
   try {
     const resp = await factorsApi.listDeleted() as any
     deletedFactors.value = (resp.factors || []).filter((f: any) => f.deleted_at || f.status === 'inactive')
-  } catch { /* ignored */ }
+  } catch(_e) { /* ignored */ }
   finally { trashLoading.value = false }
 }
 

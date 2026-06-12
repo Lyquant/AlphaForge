@@ -87,7 +87,7 @@ async function loadPerformance() {
 
     await nextTick()
     renderEquityCurve()
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
   finally { perfLoading.value = false }
 }
 
@@ -135,7 +135,7 @@ async function loadAccounts() {
     const accts = await paperApi.listAccounts() as any
     accounts.value = Array.isArray(accts) ? accts : (accts as any).accounts || []
     if (accounts.value.length > 0) deployTarget.value = accounts.value[0].id
-  } catch { accounts.value = [] }
+  } catch(_e) { accounts.value = [] }
 }
 
 async function deploy() {

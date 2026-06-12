@@ -58,13 +58,13 @@ async function loadData() {
       min_ir: params.min_ir ?? 0.15,
       min_symbols: params.min_symbols ?? 50,
     }
-  } catch { job.value = null }
+  } catch(_e) { job.value = null }
   finally { loading.value = false }
 }
 
 async function cancelJob() {
   if (!job.value) return
-  try { await miningApi.cancelJob(job.value.id); await loadData() } catch { /* ignored */ }
+  try { await miningApi.cancelJob(job.value.id); await loadData() } catch(_e) { /* ignored */ }
 }
 
 async function retryJob() {
@@ -96,7 +96,7 @@ async function deployPassedFactors() {
     const accounts = Array.isArray(accts) ? accts : (accts as any).accounts || []
     if (accounts.length === 0) { alert('No paper accounts. Create one first.'); return }
     router.push({ path: '/factor-combination', query: { factors: factors.slice(0, 10).join(','), deploy: accounts[0].id } })
-  } catch { alert('Failed to load paper accounts') }
+  } catch(_e) { alert('Failed to load paper accounts') }
 }
 
 function goToPortfolio() {

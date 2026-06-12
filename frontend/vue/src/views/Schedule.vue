@@ -57,7 +57,7 @@ async function loadTasks() {
       result: t.metrics,
       logs: [],
     }))
-  } catch {
+  } catch(_e) {
     tasks.value = []
   }
 }

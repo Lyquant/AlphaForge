@@ -14,7 +14,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const data = await api.get('/auth/me', { withCredentials: true })
       user.value = data as any
-    } catch {
+    } catch(_e) {
       user.value = null
     } finally {
       initialized.value = true
@@ -35,7 +35,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout() {
     try {
       await api.post('/auth/logout', null, { withCredentials: true })
-    } catch { /* ignore */ }
+    } catch(_e) { /* ignore */ }
     user.value = null
   }
 

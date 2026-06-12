@@ -78,14 +78,14 @@ const allFactors = computed(() => {
 })
 
 async function loadPools() {
-  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch { pools.value = [] }
+  try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(_e) { pools.value = [] }
 }
 
 async function loadFactorList() {
   try {
     const resp = await factorsApi.listFactorsWithIC() as any
     factorList.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch { /* ignore */ }
+  } catch(_e) { /* ignore */ }
 }
 
 async function resolveSymbols() {
