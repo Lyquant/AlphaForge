@@ -5,6 +5,7 @@ Original project restored. Serves frontend + API routes.
 
 import asyncio
 import logging
+import hmac
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -241,8 +242,9 @@ logger.info("Rate limiting enabled (write: 60/min, read: 300/min)")
 
 
 # ── Auth Middleware ──
-# Design: GET = public, POST/PUT/DELETE/PATCH = admin required.
-# Public exceptions: /api/auth/login, /api/auth/health, /health
+# Design: GET/HEAD = public (read). POST/PUT/DELETE/PATCH = module-level access permission.
+# Admin role = all permissions. Module permissions embedded in token.
+# Public exceptions: /api/auth/login, /api/auth/health, /api/system/endpoints/register
 
 _WRITE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
@@ -250,6 +252,12 @@ _PUBLIC_WRITE_PATHS = {
     "/api/auth/login",
     "/api/auth/health",
     "/api/system/endpoints/register",
+}
+
+_PUBLIC_READ_PATHS = {
+    "/api/auth/me",              # any authenticated user can check their own identity
+    "/api/auth/permissions/me",  # users can always check their own permissions
+    "/api/system/health",        # system health status (read-only, all users)
 }
 
 _PUBLIC_WRITE_PREFIXES = (
@@ -260,35 +268,126 @@ _WORKER_TOKEN_PREFIXES = (
     "/api/training/nodes/",         # worker register, heartbeat, poll, result
 )
 
+# URL prefix → module name mapping for permission checks
+_MODULE_MAP = [
+    ("/api/factor/", "factor"),
+    ("/api/data-pools/", "data"),
+    ("/api/data/", "data"),
+    ("/api/ml/", "ml"),
+    ("/api/tasks/", "ml"),
+    ("/api/training/", "ml"),
+    ("/api/live/", "live"),
+    ("/api/strategy/", "live"),
+    ("/api/paper/", "paper"),
+    ("/api/system/", "system"),
+    ("/api/auth/", "system"),
+    ("/api/backtest/", "ml"),
+]
+
+
+def _resolve_module(path: str) -> str | None:
+    """Resolve a URL path to a module name. Handles with/without trailing slash."""
+    # Normalize: strip trailing slash for matching, but also check original
+    normalized = path.rstrip("/")
+    for prefix, module in _MODULE_MAP:
+        prefix_stripped = prefix.rstrip("/")
+        if normalized.startswith(prefix_stripped) or path.startswith(prefix):
+            return module
+    return None
+
+
+def _check_user_auth(token: str, path: str, method: str) -> JSONResponse | None:
+    """Check user authentication and module access.
+    Returns JSONResponse with error if auth fails, None if authorized.
+    Admin bypasses all checks. Non-admin must have access to the module.
+    """
+    try:
+        from backend.auth import verify_token, get_user, ROLE_ADMIN, get_token_permissions, AVAILABLE_MODULES
+    except ImportError:
+        logger.error("Auth module unavailable; denying request")
+        return JSONResponse(status_code=503, content={"detail": "Authentication service unavailable"})
+
+    if not token:
+        return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+
+    username = verify_token(token)
+    if not username:
+        return JSONResponse(status_code=401, content={"detail": "Token expired or invalid"})
+
+    user = get_user(username)
+    if not user:
+        return JSONResponse(status_code=401, content={"detail": "User not found"})
+
+    # Admin has all permissions
+    if user.role == ROLE_ADMIN:
+        return None
+
+    # Check module-level permission from token
+    module = _resolve_module(path)
+    if module is None:
+        # Unknown module: require admin
+        return JSONResponse(status_code=403, content={"detail": "Admin access required"})
+
+    perms = get_token_permissions(token)
+    if perms is None:
+        return JSONResponse(status_code=403, content={"detail": "Token outdated. Please log in again."})
+
+    if not perms.get(module, False):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": f"Access denied for module '{module}'"},
+        )
+
+    return None
+
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if request.method not in _WRITE_METHODS:
+        path = request.url.path
+        method = request.method
+
+        # Worker endpoints — handled by dedicated auth below, skip user auth
+        if path.startswith(_WORKER_TOKEN_PREFIXES):
+            pass  # Fall through to worker auth section
+        # Always allow GET/HEAD for public paths
+        elif method not in _WRITE_METHODS:
+            if path in _PUBLIC_READ_PATHS or path in _PUBLIC_WRITE_PATHS:
+                return await call_next(request)
+            # Check read permission for module endpoints
+            module = _resolve_module(path)
+            if module:
+                token = request.cookies.get("af_token")
+                error = _check_user_auth(token, path, method)
+                if error:
+                    return error
             return await call_next(request)
 
-        path = request.url.path
         if path in _PUBLIC_WRITE_PATHS or path.startswith(_PUBLIC_WRITE_PREFIXES):
             return await call_next(request)
 
-        # Worker token auth for training node endpoints
+        # Worker auth for training node endpoints
+        # POST /register uses WORKER_SECRET (one-time). All other endpoints use JWT Bearer token.
         if path.startswith(_WORKER_TOKEN_PREFIXES):
             worker_secret = os.environ.get("WORKER_SECRET")
             if not worker_secret:
                 return JSONResponse(status_code=503, content={"detail": "Worker auth not configured"})
-            header = request.headers.get("X-Worker-Token", "")
-            if not header:
-                return JSONResponse(status_code=401, content={"detail": "Worker token required"})
-            import hmac
-            if not hmac.compare_digest(header, worker_secret):
-                return JSONResponse(status_code=403, content={"detail": "Invalid worker token"})
-            return await call_next(request)
 
-        try:
-            from backend.auth import get_user, verify_token
-        except ImportError:
-            # Auth module unavailable — fail closed (deny all writes)
-            logger.error("Auth module unavailable; denying write request")
-            return JSONResponse(status_code=503, content={"detail": "Authentication service unavailable"})
+            # Registration — uses WORKER_SECRET (one-time bootstrap)
+            if path.rstrip("/").endswith("/register") and method == "POST":
+                secret = request.headers.get("X-Worker-Token", "")
+                if not secret or not hmac.compare_digest(secret, worker_secret):
+                    return JSONResponse(status_code=401, content={"detail": "Invalid worker secret"})
+                return await call_next(request)
+
+            # All other endpoints — require JWT Bearer token
+            auth_header = request.headers.get("Authorization", "")
+            if not auth_header.startswith("Bearer "):
+                return JSONResponse(status_code=401, content={"detail": "Worker JWT token required"})
+            from backend.auth import verify_worker_token
+            worker_info = verify_worker_token(auth_header[7:])
+            if not worker_info:
+                return JSONResponse(status_code=401, content={"detail": "Invalid or expired worker token"})
+            return await call_next(request)
 
         # Auto-create admin on first run if no users exist.
         # Requires ALPHAFORGE_ADMIN_USER and ALPHAFORGE_ADMIN_PASSWORD env vars.
@@ -307,22 +406,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 logger.info(f"Auto-created admin user: {admin_user}")
             except ValueError:
                 pass  # Another concurrent request already created the admin
-            _invalidate_user_cache()
+            from backend.auth import invalidate_role_cache
+            invalidate_role_cache()
             return await call_next(request)
 
         token = request.cookies.get("af_token")
-        if not token:
-            return JSONResponse(status_code=401, content={"detail": "Authentication required"})
-
-        username = verify_token(token)
-        if not username:
-            return JSONResponse(status_code=401, content={"detail": "Token expired or invalid"})
-
-        user = get_user(username)
-        if not user:
-            return JSONResponse(status_code=401, content={"detail": "User not found"})
-        if user.role != "admin":
-            return JSONResponse(status_code=403, content={"detail": "Admin access required"})
+        error = _check_user_auth(token, path, request.method)
+        if error:
+            return error
 
         return await call_next(request)
 

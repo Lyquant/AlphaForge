@@ -76,4 +76,4 @@ function useFormatting() {
   return { fmtShort, fmtFull, fmtDate, fmtCurrency, fmtNumber, fmtDuration, fmtUptime, timeSince, statusLabel }
 }
 
-export { fmtShort, fmtFull, fmtDate, fmtCurrency, fmtNumber, fmtDuration, fmtUptime, timeSince, statusLabel }
+export { fmtShort, fmtFull, fmtDate, fmtCurrency, fmtNumber, fmtDuration, fmtUptime, timeSince, statusLabel, useFormatting }

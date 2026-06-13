@@ -18,11 +18,13 @@ api.interceptors.response.use(
   (res) => res.data,
   (err) => {
     if (err.response?.status === 401) {
-      // Token expired or invalid — navigate to login without full page reload
-      const currentPath = window.location.pathname + window.location.search
-      router.push({ path: '/login', query: { redirect: currentPath } })
+      // Don't redirect if already on login page
+      if (window.location.pathname !== '/login') {
+        const currentPath = window.location.pathname + window.location.search
+        router.push({ path: '/login', query: { redirect: currentPath } })
+      }
     } else if (err.response?.status === 403) {
-      showApiError('权限不足，需要管理员身份')
+      // Don't toast — permission errors are handled inline by individual pages
     } else if (err.response?.status === 500) {
       showApiError('服务器内部错误，请稍后重试')
     } else if (!err.response) {

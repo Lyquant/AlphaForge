@@ -815,7 +815,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       </div>
 
       <!-- Walk-Forward Content -->
-      <template v-if="activeSubTab === 'walkforward'">
+      <div class="walkforward-content">
 
       <!-- Batch Mode Toggle -->
       <div class="wf-mode-toggle">
@@ -824,7 +824,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       </div>
 
       <!-- Batch Mode -->
-      <template v-if="batchMode">
+      <div v-if="batchMode">
         <div class="card" style="margin-bottom: 12px;">
           <div class="card-header">
             <span class="card-title">Batch Walk-Forward</span>
@@ -882,10 +882,10 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
             </table>
           </div>
         </template>
-      </template>
+      </div>
 
       <!-- Single Factor Mode -->
-      <template v-else>
+      <div v-else>
       <!-- Config -->
       <div class="card" style="margin-bottom: 12px;">
         <div class="card-header">
@@ -987,7 +987,8 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div v-else class="placeholder">
         <p>Select a factor and configure the validation scheme, then click <strong>Run Analysis</strong>.</p>
       </div>
-      </template>
+      </div>
+      </div>
 
       <!-- Multiple Testing Content (sub-tab) -->
       <template v-if="activeSubTab === 'multipletesting'">
@@ -1197,7 +1198,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
     </template> <!-- End !portfolioMode -->
     </div>
   </template>
-</template> <!-- Root close -->
 
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }

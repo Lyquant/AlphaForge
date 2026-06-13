@@ -34,16 +34,28 @@ def setup_admin(username=None, password=None):
         sys.exit(1)
 
     existing = count_users()
-    if existing > 0:
-        print(f"Found {existing} existing user(s).")
-        from backend.auth import get_user
-        if get_user(username):
-            print(f"User '{username}' already exists. Skipping.")
-            return
-        answer = input(f"Create '{username}' as admin? [y/N]: ").strip().lower()
-        if answer != "y":
-            print("Aborted.")
-            return
+    if existing == 0:
+        # First user — auto-create admin with no prompt
+        try:
+            user = create_user(username, password, role=ROLE_ADMIN)
+            print(f"Admin account created successfully:")
+            print(f"  Username: {user.username}")
+            print(f"  Role:     {user.role}")
+            print(f"  Created:  {user.created_at}")
+        except ValueError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        return
+
+    # Users exist — only create if explicitly requested
+    from backend.auth import get_user
+    if get_user(username):
+        print(f"User '{username}' already exists. Skipping.")
+        return
+    answer = input(f"Create '{username}' as admin? [y/N]: ").strip().lower()
+    if answer != "y":
+        print("Aborted.")
+        return
 
     try:
         user = create_user(username, password, role=ROLE_ADMIN)

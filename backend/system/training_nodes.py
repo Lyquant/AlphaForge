@@ -180,7 +180,49 @@ async def register_node(body: NodeRegister):
         "node_id": node_id,
         "name": body.name,
         "status": "online",
+        "token": _generate_worker_token(node_id, body.name),
     }
+
+
+def _generate_worker_token(node_id: str, node_name: str) -> str:
+    """Generate a JWT token for a worker node."""
+    from backend.auth import create_worker_token
+    return create_worker_token(node_id, node_name)
+
+
+@router.post("/register-jwt")
+async def register_node_with_jwt(body: NodeRegister):
+    """Register a training worker and return a JWT token.
+
+    Uses Bearer token auth (JWT) instead of shared secret.
+    For initial registration, use /register with WORKER_SECRET first.
+    """
+    existing = query("SELECT id FROM training_nodes WHERE name = %s", (body.name,))
+
+    if existing:
+        node_id = existing[0]["id"]
+        execute(
+            """UPDATE training_nodes SET status = 'online', hostname = %s,
+            gpu_info = %s, envs = %s, system_info = %s, last_heartbeat = %s
+            WHERE id = %s""",
+            (body.hostname, json.dumps(body.gpu_info), json.dumps(body.envs),
+             json.dumps(body.system_info), _ts(), node_id),
+        )
+        logger.info("Training node re-registered: %s (%s)", node_id, body.name)
+    else:
+        node_id = f"node_{uuid.uuid4().hex[:8]}"
+        execute(
+            """INSERT INTO training_nodes
+            (id, name, hostname, gpu_info, envs, system_info, status, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, 'online', %s)""",
+            (node_id, body.name, body.hostname, json.dumps(body.gpu_info),
+             json.dumps(body.envs), json.dumps(body.system_info), _ts()),
+        )
+        logger.info("Training node registered: %s (%s)", node_id, body.name)
+
+    from backend.auth import create_worker_token
+    token = create_worker_token(node_id, body.name)
+    return {"ok": True, "node_id": node_id, "name": body.name, "status": "online", "token": token}
 
 
 @router.post("/{node_id}/unregister")

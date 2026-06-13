@@ -1,5 +1,7 @@
 """AlphaForge Auth — API routes for authentication."""
 
+import hmac
+import os
 import time
 from collections import defaultdict
 from fastapi import APIRouter, Request, HTTPException
@@ -14,9 +16,20 @@ from backend.auth import (
     list_users,
     delete_user,
     update_password,
+    get_user,
     ROLE_ADMIN,
     ROLE_VIEWER,
     count_users,
+    AVAILABLE_MODULES,
+    get_role_permissions,
+    set_role_permission,
+    list_role_permissions,
+    invalidate_role_cache,
+    list_users_with_permissions,
+    get_token_permissions,
+    create_role,
+    delete_role,
+    list_roles,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,6 +147,34 @@ async def logout():
     return response
 
 
+@router.post("/worker-login")
+async def worker_login(request: Request):
+    """Authenticate a training worker with WORKER_SECRET and return a JWT token.
+
+    The token is valid for 24 hours and identifies the worker by node_id.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+
+    secret = body.get("secret", "").strip()
+    node_name = body.get("node_name", "").strip()
+    node_id = body.get("node_id", "").strip()
+
+    if not secret:
+        raise HTTPException(status_code=400, detail="Secret required")
+
+    expected = os.environ.get("WORKER_SECRET")
+    if not expected or not secret or not hmac.compare_digest(secret, expected):
+        raise HTTPException(status_code=401, detail="Invalid worker secret")
+
+    from backend.auth import create_worker_token
+    token = create_worker_token(node_id, node_name)
+    logger.info(f"Worker '{node_name}' ({node_id}) authenticated")
+    return {"token": token}
+
+
 @router.get("/me")
 async def current_user(request: Request):
     """Get current authenticated user info."""
@@ -156,7 +197,14 @@ async def auth_health():
 
 @router.get("/users")
 async def api_list_users(request: Request):
-    """List all users (admin only)."""
+    """List all users with their role and permissions (admin only)."""
+    require_admin(request)
+    return {"users": list_users_with_permissions()}
+
+
+@router.get("/users/simple")
+async def api_list_users_simple(request: Request):
+    """List all users without permissions (admin only)."""
     require_admin(request)
     return {"users": list_users()}
 
@@ -208,3 +256,91 @@ async def api_update_user_password(username: str, request: Request):
     update_password(username, new_password)
     logger.info(f"Password updated for user '{username}' by '{current['username']}'")
     return {"ok": True}
+
+
+# --- Role Permission Management ---
+
+@router.get("/modules")
+async def api_list_modules():
+    """List available permission modules (public)."""
+    return {"modules": AVAILABLE_MODULES}
+
+
+@router.get("/permissions")
+async def api_list_role_permissions(request: Request):
+    """List all roles and their permissions (admin only)."""
+    require_admin(request)
+    return {"roles": list_role_permissions()}
+
+
+@router.get("/permissions/me")
+async def api_get_my_permissions(request: Request):
+    """Get current user's permissions (from role)."""
+    current = get_current_user(request)
+    token = request.cookies.get("af_token")
+    return {
+        "username": current["username"],
+        "role": current["role"],
+        "permissions": get_token_permissions(token) or get_role_permissions(current["role"]),
+    }
+
+
+@router.get("/permissions/{role}")
+async def api_get_role_permissions(role: str, request: Request):
+    """Get a role's permissions (admin only)."""
+    require_admin(request)
+    return {"role": role, "permissions": get_role_permissions(role)}
+
+
+@router.put("/permissions/{role}/{module}")
+async def api_set_role_permission(role: str, module: str, request: Request):
+    """Set a role's permission for a module (admin only)."""
+    require_admin(request)
+    body = await request.json()
+    can_access = body.get("can_access", True)
+    try:
+        set_role_permission(role, module, can_access)
+        invalidate_role_cache(role)
+        logger.info(
+            f"Role permission set: {role}/{module} access={can_access} "
+            f"by '{get_current_user(request)['username']}'"
+        )
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/roles")
+async def api_list_roles(request: Request):
+    """List all roles (admin only)."""
+    require_admin(request)
+    return {"roles": list_roles()}
+
+
+@router.post("/roles")
+async def api_create_role(request: Request):
+    """Create a new role (admin only)."""
+    require_admin(request)
+    body = await request.json()
+    role = body.get("role", "").strip().lower().replace(" ", "_")
+    description = body.get("description", "")
+    if not role:
+        raise HTTPException(status_code=400, detail="Role name required")
+    try:
+        create_role(role, description)
+        logger.info(f"Role '{role}' created by '{get_current_user(request)['username']}'")
+        return {"ok": True, "role": role}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/roles/{role}")
+async def api_delete_role(role: str, request: Request):
+    """Delete a role (admin only)."""
+    require_admin(request)
+    try:
+        delete_role(role)
+        logger.info(f"Role '{role}' deleted by '{get_current_user(request)['username']}'")
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))

@@ -61,3 +61,4 @@ function useEcharts() {
 
   return { chartRef, initChart, setOption, dispose, resize, getInstance }
 }
+export { useEcharts }

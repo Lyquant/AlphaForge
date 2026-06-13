@@ -266,7 +266,29 @@ In `backend/factors/routes.py`, specific routes MUST be included before `routes_
 
 ## Production Environments
 
-All ends are independently deployable via CNB CI/CD pipelines (`.cnb.yml`). Native deployment, no Docker.
+All ends are independently deployable via direct SSH connection.
+
+### Deployment Setup
+
+```bash
+# One-time: configure deploy credentials
+cp .deploy.env.example .deploy.env
+# Edit .deploy.env with server hosts, users, SSH keys
+
+# Deploy (runs locally → SSHs to remote server)
+make deploy-backend    # Backend only
+make deploy-frontend   # Frontend only
+make deploy-worker     # Worker only
+make deploy-trading    # Trading terminal only
+make deploy-all        # Backend + Frontend + Trading
+```
+
+Each deploy script:
+1. SSHs to the target server (key-based auth recommended)
+2. Pulls latest code on the server (`git fetch` + `git reset --hard`)
+3. Installs dependencies
+4. Restarts the service
+5. Runs health check
 
 ### Backend
 
@@ -277,8 +299,7 @@ All ends are independently deployable via CNB CI/CD pipelines (`.cnb.yml`). Nati
 | **Python** | venv `venv-backend/` (system python3) |
 | **Database** | PostgreSQL local, `alphaforge:alphaforge@localhost:5432/alphaforge` |
 | **Process** | `uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200` |
-| **Deploy** | `git push cnb main:deploy/backend --force` |
-| **Script** | `scripts/deploy_backend_native.sh` (via SSH) |
+| **Script** | `scripts/deploy_backend.sh` |
 | **Health check** | `curl http://<host>:8200/health` |
 | **Logs** | `/home/ubuntu/AlphaForge/backend.log` |
 
@@ -288,8 +309,7 @@ All ends are independently deployable via CNB CI/CD pipelines (`.cnb.yml`). Nati
 |------|-------|
 | **Build** | `cd frontend/vue && npx vite build --mode production` |
 | **Deploy path** | `/home/ubuntu/AlphaForge/frontend/vue/dist/` (served by nginx) |
-| **Deploy** | `git push cnb main:deploy/frontend --force` |
-| **Script** | `scripts/deploy_frontend_native.sh` (via SSH) |
+| **Script** | `scripts/deploy_frontend.sh` |
 | **Reverse proxy** | nginx serves `dist/` as static files, proxies `/api/*` to backend:8200 |
 
 ### Trading Terminal
@@ -301,8 +321,7 @@ All ends are independently deployable via CNB CI/CD pipelines (`.cnb.yml`). Nati
 | **Python** | Miniconda (`C:\ProgramData\miniconda3\python.exe`) |
 | **Process** | `python server.py` |
 | **Port** | 9000 |
-| **Deploy** | `git push cnb main:deploy/trading --force` |
-| **Script** | `scripts/deploy_trading_native.ps1` (via SSH) |
+| **Script** | `scripts/deploy_trading.sh` |
 | **Health check** | `curl http://<host>:9000/health` |
 
 ### Training Worker
@@ -313,33 +332,29 @@ All ends are independently deployable via CNB CI/CD pipelines (`.cnb.yml`). Nati
 | **Python** | venv `venv-worker/` (system python3) |
 | **Process** | `venv-worker/bin/python worker.py` |
 | **Config** | env vars: `SERVER_URL=http://<backend>:8200`, `WORKER_SECRET=<secret>` |
-| **Deploy** | Manual on GPU machine: `bash scripts/deploy_worker_native.sh` |
+| **Script** | `scripts/deploy_worker.sh` |
 | **Communication** | Worker → Backend HTTP only (no inbound ports needed) |
 
-### CNB Pipeline
+### Deploy Config (`.deploy.env`)
+
+All deploy scripts read from `.deploy.env` (see `.deploy.env.example`):
 
 ```bash
-# Deploy backend only
-git push cnb main:deploy/backend --force
+# Backend / Frontend (same server)
+DEPLOY_HOST=162.14.115.79
+DEPLOY_USER=ubuntu
+DEPLOY_SSH_KEY=~/.ssh/id_ed25519
 
-# Deploy frontend only
-git push cnb main:deploy/frontend --force
+# Worker (GPU machine)
+WORKER_HOST=<gpu-server-ip>
+WORKER_USER=ubuntu
+WORKER_SECRET=<secret>
 
-# Deploy trading terminal (Windows)
-git push cnb main:deploy/trading --force
-
-# Worker: manually on GPU machine (not via CNB)
-bash scripts/deploy_worker_native.sh
+# Trading Terminal (Windows)
+TRADING_HOST=47.108.150.173
+TRADING_USER=Administrator
+# TRADING_PASS=<password>  # Only needed if not using SSH keys
 ```
-
-Each pipeline uses `git sparse-checkout` to pull only its own code:
-- **Backend**: `backend/`, `scripts/`, `pyproject.toml`, etc.
-- **Frontend**: `frontend/vue/`, `scripts/`
-- **Trading**: `trading/`, `scripts/`, `pyproject.toml`
-
-### CNB Secrets (密钥仓库)
-
-Deploy secrets are stored in `https://cnb.cool/AlphaForge2026/secrets/-/blob/main/deploy.yml`, imported via `.cnb.yml` `imports` directive.
 
 ## Tech Stack
 

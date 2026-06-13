@@ -46,4 +46,4 @@ function useStatusColor() {
   return { statusColor, statusBadge, statusLabel }
 }
 
-export { STATUS_MAP, STATUS_LABELS }
+export { STATUS_MAP, STATUS_LABELS, useStatusColor }

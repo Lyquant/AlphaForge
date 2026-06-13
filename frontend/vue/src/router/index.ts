@@ -2,8 +2,10 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
   { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { public: true } },
-  { path: '/', name: 'Overview', component: () => import('../views/Overview.vue'), meta: { topMenu: '/' } },
-  { path: '/system-health', name: 'SystemHealth', component: () => import('../views/SystemHealth.vue'), meta: { topMenu: '/' } },
+  { path: '/', redirect: '/factor-registry' },
+  { path: '/system', redirect: '/system-health' },
+  { path: '/system-health', name: 'SystemHealth', component: () => import('../views/SystemHealth.vue'), meta: { topMenu: '/system' } },
+  { path: '/user-management', name: 'UserManagement', component: () => import('../views/UserManagement.vue'), meta: { topMenu: '/system' } },
 
   // Factor
   { path: '/factor', redirect: '/factor-registry' },
@@ -25,11 +27,8 @@ const routes = [
   { path: '/factor-testing', name: 'FactorTesting', component: () => import('../views/FactorTesting.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-combination', name: 'FactorCombination', component: () => import('../views/FactorCombination.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-pools', name: 'FactorPools', component: () => import('../views/FactorPools.vue'), meta: { topMenu: '/factor' } },
-  { path: '/factor-group-backtest', name: 'FactorGroupAnalysis', component: () => import('../views/FactorGroupAnalysis.vue'), meta: { topMenu: '/factor' } },
+  { path: '/factor-group-backtest', name: 'FactorGroupBacktest', component: () => import('../views/FactorGroupAnalysis.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-editor', name: 'FactorEditor', component: () => import('../views/FactorEditor.vue'), meta: { topMenu: '/factor' } },
-  // Removed: FactorVersions — merged into Registry (Fam column)
-  // Removed: ResearchWorkbench — split into individual Analysis pages
-  // Removed: FactorKnowledgeGraph — redundant with Pools + Correlation Matrix
   { path: '/factor-portfolio', redirect: '/factor-combination' },
   { path: '/factor-monitoring', name: 'FactorMonitoring', component: () => import('../views/FactorMonitoring.vue'), meta: { topMenu: '/factor' } },
   { path: '/factor-notes', name: 'FactorNotes', component: () => import('../views/FactorNotes.vue'), meta: { topMenu: '/factor' } },
@@ -46,7 +45,7 @@ const routes = [
   { path: '/ml', redirect: '/experiments' },
   { path: '/experiments', name: 'Experiments', component: () => import('../views/Experiments.vue'), meta: { topMenu: '/ml' } },
   { path: '/training/:id', name: 'TrainingDetail', component: () => import('../views/TrainingDetail.vue'), meta: { topMenu: '/ml' } },
-  { path: '/models', name: 'Models', component: () => import('../views/ModelDetail.vue'), meta: { topMenu: '/ml' } },
+  { path: '/models', redirect: '/strategies' },
   { path: '/model/:id', name: 'ModelDetail', component: () => import('../views/ModelDetail.vue'), meta: { topMenu: '/ml' } },
   { path: '/pipeline', name: 'Pipeline', component: () => import('../views/Pipeline.vue'), meta: { topMenu: '/tasks' } },
   { path: '/experiment-compare', name: 'ExperimentComparison', component: () => import('../views/ExperimentComparison.vue'), meta: { topMenu: '/ml' } },
@@ -58,19 +57,18 @@ const routes = [
   { path: '/tasks', name: 'TasksQueue', component: () => import('../views/TasksQueue.vue'), meta: { topMenu: '/tasks' } },
   { path: '/workers', name: 'Workers', component: () => import('../views/Workers.vue'), meta: { topMenu: '/tasks' } },
 
-  // Legacy routes (redirect to new structure)
+  // Legacy
   { path: '/monitor', redirect: '/tasks' },
   { path: '/schedule', redirect: '/tasks' },
 
   // Trading
-  { path: '/trading', redirect: '/live-trading' },
-  { path: '/live-trading', name: 'LiveTrading', component: () => import('../views/LiveTrading.vue'), meta: { topMenu: '/trading' } },
-  { path: '/live-trading/:id', name: 'LiveTradingDetail', component: () => import('../views/LiveTradingDetail.vue'), meta: { topMenu: '/trading' } },
-  { path: '/paper-trading', name: 'PaperTrading', component: () => import('../views/PaperTrading.vue'), meta: { topMenu: '/trading' } },
-  { path: '/paper-trading-manage', name: 'PaperTradingManage', component: () => import('../views/PaperTradingManage.vue'), meta: { topMenu: '/trading' } },
-  { path: '/paper-trading/:id', name: 'PaperAccountDetail', component: () => import('../views/PaperAccountDetail.vue'), meta: { topMenu: '/trading' } },
-  { path: '/my-strategies', name: 'MyStrategies', component: () => import('../views/MyStrategies.vue'), meta: { topMenu: '/trading' } },
-  { path: '/strategy-deploy', name: 'StrategyDeploy', component: () => import('../views/StrategyDeploy.vue'), meta: { topMenu: '/trading' } },
+  { path: '/live-trading', name: 'LiveTrading', component: () => import('../views/LiveTrading.vue'), meta: { topMenu: '/live-trading' } },
+  { path: '/live-trading/:id', name: 'LiveTradingDetail', component: () => import('../views/LiveTradingDetail.vue'), meta: { topMenu: '/live-trading' } },
+  { path: '/paper-trading', name: 'PaperTrading', component: () => import('../views/PaperTrading.vue'), meta: { topMenu: '/paper-trading' } },
+  { path: '/paper-trading-manage', name: 'PaperTradingManage', component: () => import('../views/PaperTradingManage.vue'), meta: { topMenu: '/paper-trading' } },
+  { path: '/paper-trading/:id', name: 'PaperAccountDetail', component: () => import('../views/PaperAccountDetail.vue'), meta: { topMenu: '/paper-trading' } },
+  { path: '/my-strategies', name: 'MyStrategies', component: () => import('../views/MyStrategies.vue'), meta: { topMenu: '/live-trading' } },
+  { path: '/strategy-deploy', name: 'StrategyDeploy', component: () => import('../views/StrategyDeploy.vue'), meta: { topMenu: '/live-trading' } },
 
   { path: '/fundamental-data', name: 'FundamentalData', component: () => import('../views/FundamentalData.vue'), meta: { topMenu: '/data' } },
 
@@ -86,16 +84,17 @@ const routes = [
   { path: '/data-pools/:id', name: 'StockPoolDetail', component: () => import('../views/StockPoolDetail.vue'), meta: { topMenu: '/data' } },
 ]
 
-// Derive top-menu from route.meta.topMenu or by path prefix fallback
 function getTopMenu(path: string): string {
   if (path === '/factor-factory') return '/ml'
   if (path.startsWith('/factor')) return '/factor'
   if (path.startsWith('/data')) return '/data'
-  if (path.startsWith('/live-trading') || path.startsWith('/paper-trading') || path.startsWith('/strategy-')) return '/trading'
+  if (path.startsWith('/live-trading') || path.startsWith('/strategy-') || path === '/my-strategies') return '/live-trading'
+  if (path.startsWith('/paper-trading')) return '/paper-trading'
   if (path === '/ml' || path === '/experiments' || path === '/models' || path.startsWith('/model/') || path.startsWith('/training') || path.startsWith('/strategies') || path.startsWith('/strategy/') || path.startsWith('/experiment') || path.startsWith('/ml-')) return '/ml'
   if (path.startsWith('/task/') || path === '/tasks' || path === '/workers' || path.startsWith('/monitor') || path.startsWith('/schedule') || path.startsWith('/pipeline')) return '/tasks'
-  if (path === '/system-health') return '/'
-  return '/'
+  if (path === '/system-health' || path === '/user-management') return '/system'
+  if (path === '/system') return '/system'
+  return '/factor'
 }
 
 const router = createRouter({
@@ -103,42 +102,24 @@ const router = createRouter({
   routes,
 })
 
+let authCheckInProgress = false
+
 router.beforeEach(async (to) => {
   if (to.meta.public) return true
-  const { useAuthStore } = await import('../stores/auth')
-  const authStore = useAuthStore()
-  if (!authStore.initialized) await authStore.fetchUser()
-  if (!authStore.isLoggedIn) return { path: '/login', query: { redirect: to.fullPath } }
-  return true
-})
+  if (authCheckInProgress) return true
 
-// Record recent visits for RecentVisits component
-router.afterEach((to) => {
+  authCheckInProgress = true
   try {
-    const STORAGE_KEY = 'af-recent-visits'
-    const MAX_VISITS = 20
-    const raw = localStorage.getItem(STORAGE_KEY)
-    const list: Array<{ path: string; label: string; type: string; timestamp: number }> = raw ? JSON.parse(raw) : []
-    // Skip certain paths
-    if (to.path === '/login' || to.path === '/') return
-    // Remove duplicate
-    const idx = list.findIndex(v => v.path === to.fullPath)
-    if (idx >= 0) list.splice(idx, 1)
-    // Determine label and type
-    let label = to.name as string || to.path
-    let type = 'page'
-    if (to.path.startsWith('/factor/') && !to.path.includes('/backtest')) {
-      label = `Factor: ${to.params.factor || to.path}`
-      type = 'factor'
-    } else if (to.name) {
-      label = String(to.name)
+    const { useAuthStore } = await import('../stores/auth')
+    const authStore = useAuthStore()
+    await authStore.fetchUser()
+    if (!authStore.isLoggedIn) {
+      return { path: '/login', query: { redirect: to.fullPath } }
     }
-    // Add to front
-    list.unshift({ path: to.fullPath, label, type, timestamp: Date.now() })
-    // Trim
-    if (list.length > MAX_VISITS) list.length = MAX_VISITS
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
-  } catch(e) { /* ignore */ }
+  } finally {
+    authCheckInProgress = false
+  }
+  return true
 })
 
 export { getTopMenu }

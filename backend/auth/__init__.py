@@ -25,6 +25,23 @@ TOKEN_EXPIRY_REMEMBER = 7 * 24 * 3600  # 7 days
 # Roles
 ROLE_ADMIN = "admin"
 ROLE_VIEWER = "viewer"
+DEFAULT_ROLES = [ROLE_ADMIN, ROLE_VIEWER]
+
+# Available modules for permission system
+AVAILABLE_MODULES = ["factor", "data", "ml", "live", "paper", "system"]
+
+
+def _ensure_permissions_table():
+    """Ensure role_permissions table exists (idempotent migration)."""
+    from pathlib import Path
+    sql_file = Path(__file__).parent / "migrations" / "001_permissions.sql"
+    if sql_file.exists():
+        sql = sql_file.read_text()
+        try:
+            execute(sql)
+        except Exception:
+            pass  # Table may already exist
+
 
 # Module-level singletons
 _secret_key: str | None = None
@@ -108,7 +125,6 @@ def authenticate(username: str, password: str) -> User | None:
     user = get_user(username)
     if user and _verify_password(password, user.password_hash):
         now = datetime.now().isoformat()
-        # Merge last_login update into the same operation (avoids separate transaction race)
         try:
             execute("UPDATE users SET last_login = %s WHERE username = %s", (now, username))
         except Exception:
@@ -124,11 +140,12 @@ def create_user(username: str, password: str, role: str = ROLE_VIEWER) -> User:
     if existing:
         raise ValueError(f"User '{username}' already exists")
     now = datetime.now().isoformat()
+    password_hash = _hash_password(password)
     execute(
         "INSERT INTO users (username, password_hash, role, created_at, last_login) VALUES (%s,%s,%s,%s,%s)",
-        (username, _hash_password(password), role, now, now),
+        (username, password_hash, role, now, now),
     )
-    return User(username=username, password_hash=_hash_password(password), role=role, created_at=now, last_login=now)
+    return User(username=username, password_hash=password_hash, role=role, created_at=now, last_login=now)
 
 
 def delete_user(username: str):
@@ -164,17 +181,149 @@ def count_users() -> int:
     return rows[0]["c"] if rows else 0
 
 
+# --- Role-based permission management ---
+
+# In-memory cache for role permissions
+_role_perm_cache: dict = {}  # role -> {module: access}
+
+
+def get_role_permissions(role: str) -> dict:
+    """Get permissions for a role. Returns {module: access}."""
+    if role in _role_perm_cache:
+        return _role_perm_cache[role]
+
+    rows = query(
+        "SELECT module, can_access FROM role_permissions WHERE role = %s",
+        (role,),
+    )
+    perms = {}
+    for r in rows:
+        perms[r["module"]] = bool(r["can_access"])
+    _role_perm_cache[role] = perms
+    return perms
+
+
+def has_permission(role: str, module: str) -> bool:
+    """Check if a role has access to a module."""
+    perms = get_role_permissions(role)
+    return perms.get(module, False)
+
+
+def set_role_permission(role: str, module: str, can_access: bool):
+    """Set or update a role's permission for a module."""
+    if module not in AVAILABLE_MODULES:
+        raise ValueError(f"Invalid module '{module}'. Available: {AVAILABLE_MODULES}")
+    execute(
+        """INSERT INTO role_permissions (role, module, can_access)
+           VALUES (%s, %s, %s)
+           ON CONFLICT (role, module)
+           DO UPDATE SET can_access = EXCLUDED.can_access""",
+        (role, module, can_access),
+    )
+    _role_perm_cache.pop(role, None)
+
+
+def create_role(role: str, description: str = ""):
+    """Create a new role with default read-only permissions."""
+    existing = query("SELECT role FROM role_permissions WHERE role = %s LIMIT 1", (role,))
+    if existing:
+        raise ValueError(f"Role '{role}' already exists")
+    for mod in AVAILABLE_MODULES:
+        execute(
+            "INSERT INTO role_permissions (role, module, can_access) VALUES (%s,%s,%s)",
+            (role, mod, True),
+        )
+    _role_perm_cache.pop(role, None)
+
+
+def delete_role(role: str):
+    """Delete a role. Cannot delete built-in roles."""
+    if role in DEFAULT_ROLES:
+        raise ValueError(f"Cannot delete built-in role '{role}'")
+    rows = query("SELECT username FROM users WHERE role = %s", (role,))
+    if rows:
+        users = ", ".join(r["username"] for r in rows)
+        raise ValueError(f"Cannot delete role: {len(rows)} user(s) still assigned: {users}")
+    execute("DELETE FROM role_permissions WHERE role = %s", (role,))
+    _role_perm_cache.pop(role, None)
+
+
+def list_roles() -> list:
+    """Return list of all roles with user count."""
+    rows = query(
+        """SELECT rp.role
+           FROM role_permissions rp
+           GROUP BY rp.role
+           ORDER BY rp.role"""
+    )
+    result = []
+    for r in rows:
+        role = r["role"]
+        urows = query("SELECT COUNT(*) as c FROM users WHERE role = %s", (role,))
+        user_count = urows[0]["c"] if urows else 0
+        result.append({"role": role, "user_count": user_count, "built_in": role in DEFAULT_ROLES})
+    return result
+
+
+def list_role_permissions() -> list:
+    """Return all role permissions."""
+    rows = query(
+        """SELECT role, module, can_access
+           FROM role_permissions
+           ORDER BY role, module"""
+    )
+    result = {}
+    for r in rows:
+        role = r["role"]
+        if role not in result:
+            result[role] = {"role": role, "permissions": {}}
+        result[role]["permissions"][r["module"]] = bool(r["can_access"])
+    return list(result.values())
+
+
+def invalidate_role_cache(role: str | None = None):
+    """Invalidate role permission cache."""
+    if role:
+        _role_perm_cache.pop(role, None)
+    else:
+        _role_perm_cache.clear()
+
+
+def list_users_with_permissions() -> list:
+    """Return all users with their role (permissions come from role)."""
+    rows = query("SELECT username, role, created_at, last_login FROM users")
+    return [
+        {
+            "username": r["username"],
+            "role": r["role"],
+            "created_at": str(r["created_at"]),
+            "last_login": r.get("last_login", ""),
+            "permissions": get_role_permissions(r["role"]),
+        }
+        for r in rows
+    ]
+
+
 # --- Token helpers ---
 
 
 def create_token(username: str, remember: bool = False) -> str:
-    """Create a signed token for the given username."""
+    """Create a signed token for the given username, including role permissions."""
     s = _get_token_serializer()
     max_age = TOKEN_EXPIRY_REMEMBER if remember else TOKEN_EXPIRY
     import time
+
+    user = get_user(username)
+    role = user.role if user else ROLE_VIEWER
+    role_perms = get_role_permissions(role)
+
+    perms = {mod: role_perms.get(mod, False) for mod in AVAILABLE_MODULES}
+
     payload = {
         "u": username,
+        "r": role,
         "exp": int(time.time()) + max_age,
+        "perms": perms,
     }
     return s.dumps(payload)
 
@@ -188,5 +337,59 @@ def verify_token(token: str) -> str | None:
         if payload.get("exp", 0) < time.time():
             return None
         return payload.get("u")
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+def get_token_permissions(token: str) -> dict | None:
+    """Extract permissions from a token. Returns {module: access}."""
+    import time
+    s = _get_token_serializer()
+    try:
+        payload = s.loads(token, max_age=TOKEN_EXPIRY_REMEMBER)
+        if payload.get("exp", 0) < time.time():
+            return None
+        return payload.get("perms")
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+# --- Worker token helpers ---
+
+WORKER_ROLE = "worker"
+
+
+def create_worker_token(node_id: str, node_name: str) -> str:
+    """Create a JWT token for a training worker. Valid for 24 hours."""
+    s = _get_token_serializer()
+    import time
+    max_age = 24 * 3600  # 24 hours
+
+    payload = {
+        "u": f"worker:{node_id}",
+        "r": WORKER_ROLE,
+        "n": node_name,
+        "exp": int(time.time()) + max_age,
+    }
+    return s.dumps(payload)
+
+
+def verify_worker_token(token: str) -> dict | None:
+    """Verify a worker token. Returns {node_id, node_name} or None."""
+    import time
+    s = _get_token_serializer()
+    try:
+        payload = s.loads(token, max_age=TOKEN_EXPIRY_REMEMBER)
+        if payload.get("exp", 0) < time.time():
+            return None
+        if payload.get("r") != WORKER_ROLE:
+            return None
+        username = payload.get("u", "")
+        if not username.startswith("worker:"):
+            return None
+        return {
+            "node_id": username.split(":", 1)[1],
+            "node_name": payload.get("n", ""),
+        }
     except (BadSignature, SignatureExpired):
         return None

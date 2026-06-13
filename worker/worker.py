@@ -161,10 +161,18 @@ class WorkerClient:
     def __init__(self, server_url: str, worker_secret: str):
         self.base = server_url
         self.node_id: str | None = None
-        self.secret = worker_secret
+        self.jwt_token: str | None = None  # JWT token from registration
+        self.secret = worker_secret  # Used ONLY for initial registration
         self.client = httpx.Client(timeout=30)
+        # Set secret header ONLY for the initial register call
         if self.secret:
             self.client.headers["X-Worker-Token"] = self.secret
+
+    def _switch_to_jwt(self):
+        """Switch from X-Worker-Token to Bearer JWT after registration."""
+        if self.jwt_token:
+            self.client.headers.pop("X-Worker-Token", None)
+            self.client.headers["Authorization"] = f"Bearer {self.jwt_token}"
 
     def _retry(self, fn, max_retries=5, base_delay=2.0):
         """Execute fn() with exponential backoff + jitter on failure."""
@@ -197,6 +205,13 @@ class WorkerClient:
         resp.raise_for_status()
         data = resp.json()
         self.node_id = data["node_id"]
+
+        # Switch to JWT authentication after registration
+        self.jwt_token = data.get("token")
+        if self.jwt_token:
+            self._switch_to_jwt()
+            logger.info("Switched to JWT authentication")
+
         logger.info(
             "Registered as %s (%s) — GPUs: %s, Envs: %s",
             self.node_id, data["name"], gpu_info.get("gpu_name", "none"), envs,

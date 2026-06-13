@@ -406,13 +406,16 @@ def _get_auth_dependency():
 
     IMPORTANT: DEV_MODE defaults to "false" for safety. Setting it to "true"
     bypasses authentication — never do this in production.
+
+    In production, uses get_current_user from auth routes (not require_admin).
+    Module-level write permission is enforced by AuthMiddleware in app.py.
     """
     import os
     if os.getenv("DEV_MODE", "false").lower() == "true":
         return lambda: {"username": "dev", "role": "admin"}
     try:
-        from backend.auth.routes import require_admin
-        return require_admin
+        from backend.auth.routes import get_current_user
+        return get_current_user
     except ImportError:
         return lambda: {"username": "unknown", "role": "admin"}
 

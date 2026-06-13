@@ -3,8 +3,6 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { getTopMenu } from '../router'
-import NotificationBell from './NotificationBell.vue'
-import RecentVisits from './RecentVisits.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -63,13 +61,23 @@ async function handleLogout() {
 }
 
 const topMenuItems = [
-  { label: 'Dashboard', path: '/' },
-  { label: 'Factors', path: '/factor' },
-  { label: 'ML', path: '/ml' },
-  { label: 'Tasks', path: '/tasks' },
-  { label: 'Trading', path: '/trading' },
-  { label: 'Data', path: '/data' },
+  { label: 'Factors', path: '/factor', module: 'factor' },
+  { label: 'ML', path: '/ml', module: 'ml' },
+  { label: 'Tasks', path: '/tasks', module: 'ml' },
+  { label: 'Live', path: '/live-trading', module: 'live' },
+  { label: 'Paper', path: '/paper-trading', module: 'paper' },
+  { label: 'Data', path: '/data', module: 'data' },
+  { label: 'System', path: '/system', module: 'system' },
 ]
+
+const visibleTopMenu = computed(() => {
+  if (!authStore.initialized) return topMenuItems
+  const result = topMenuItems.filter(item => {
+    if (!item.module) return true
+    return authStore.isAdmin || authStore.permissions[item.module] === true
+  })
+  return result
+})
 
 interface SidebarSection {
   title: string
@@ -77,10 +85,10 @@ interface SidebarSection {
 }
 
 const sidebarGroups: Record<string, SidebarSection[]> = {
-  '/': [
+  '/system': [
     { title: '', items: [
-      { key: 'Overview', label: 'Overview', path: '/', icon: 'overview' },
       { key: 'SystemHealth', label: 'System Health', path: '/system-health', icon: 'health' },
+      { key: 'UserManagement', label: 'Users & Permissions', path: '/user-management', icon: 'config' },
     ] },
   ],
   '/factor': [
@@ -102,12 +110,14 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FamaMacBethAnalysis', label: 'Fama-MacBeth', path: '/fama-macbeth', icon: 'config' },
       { key: 'FactorAttributionAnalysis', label: 'Factor Attribution', path: '/factor-attribution', icon: 'compare' },
       { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
+      { key: 'FactorExposure', label: 'Factor Exposure', path: '/factor-exposure', icon: 'overview' },
     ] },
     { title: 'Portfolio', items: [
       { key: 'WeightOptimizationAnalysis', label: 'Weight Optimization', path: '/weight-optimization', icon: 'pipeline' },
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
       { key: 'FactorGroupBacktest', label: 'Group Backtest', path: '/factor-group-backtest', icon: 'backtest' },
       { key: 'FactorStrategies', label: 'Factor Strategies', path: '/factor-strategies', icon: 'strategies' },
+      { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'catalog' },
     ] },
     { title: 'Validation', items: [
       { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
@@ -136,16 +146,20 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
   '/tasks': [
     { title: '', items: [
       { key: 'TasksQueue', label: 'Task Queue', path: '/tasks', icon: 'models' },
+      { key: 'Pipeline', label: 'Pipeline', path: '/pipeline', icon: 'pipeline' },
       { key: 'Workers', label: 'Workers', path: '/workers', icon: 'env' },
     ] },
   ],
-  '/trading': [
-    { title: 'live', items: [
+  '/live-trading': [
+    { title: 'Live Trading', items: [
       { key: 'LiveTrading', label: 'Live Trading', path: '/live-trading', icon: 'health' },
+      { key: 'MyStrategies', label: 'My Strategies', path: '/my-strategies', icon: 'strategies' },
       { key: 'StrategyDeploy', label: 'Strategy Deploy', path: '/strategy-deploy', icon: 'pipeline' },
     ] },
-    { title: 'paper', items: [
-      { key: 'PaperTradingManage', label: '📊 Strategy Manager', path: '/paper-trading-manage', icon: 'compare' },
+  ],
+  '/paper-trading': [
+    { title: 'Paper Trading', items: [
+      { key: 'PaperTradingManage', label: 'Strategy Manager', path: '/paper-trading-manage', icon: 'compare' },
       { key: 'PaperTrading', label: 'Paper Accounts', path: '/paper-trading', icon: 'models' },
     ] },
   ],
@@ -163,7 +177,9 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
 
 const sidebarSections = computed(() => {
   const parentPath = activeTopMenu.value
-  return sidebarGroups[parentPath] || sidebarGroups['/']
+  const topItem = topMenuItems.find(t => t.path === parentPath)
+  if (topItem?.module && authStore.initialized && !authStore.isAdmin && authStore.permissions[topItem.module] !== true) return []
+  return sidebarGroups[parentPath] || sidebarGroups['/factor']
 })
 
 const sidebarItems = computed(() => {
@@ -187,6 +203,7 @@ const activeKey = computed(() => {
   if (route.path === '/paper-trading') return 'PaperTrading'
   if (route.path.startsWith('/live-trading/')) return 'LiveTrading'  // detail highlights parent
   if (route.path === '/workers') return 'Workers'
+  if (route.path === '/pipeline') return 'Pipeline'
   if (route.path === '/tasks') return 'TasksQueue'
   if (route.path.startsWith('/monitor') || route.path.startsWith('/schedule') || route.path.startsWith('/pipeline')) return 'TasksQueue'
   // ML pages
@@ -215,6 +232,7 @@ const activeKey = computed(() => {
   if (route.path === '/factor-combination') return 'FactorCombination'
   if (route.path === '/factor-group-backtest') return 'FactorGroupBacktest'
   if (route.path === '/factor-pools') return 'FactorPools'
+  if (route.path === '/factor-exposure') return 'FactorExposure'
   if (route.path === '/factor-correlation') return 'FactorCorrelation'
   if (route.path === '/factor-comparison') return 'FactorComparison'
   if (route.path === '/factor-screening') return 'FactorScreening'
@@ -231,7 +249,7 @@ const activeKey = computed(() => {
   if (route.path === '/data-settings') return 'DataSettings'
   if (route.path === '/data-history') return 'DataHistory'
   if (route.path === '/financial') return 'FinancialOverview'
-  return route.name as string || 'Overview'
+  return route.name as string || 'FactorRegistry'
 })
 const activeTopPath = computed(() => activeTopMenu.value)
 
@@ -239,7 +257,7 @@ const breadcrumb = computed(() => {
   const parentPath = activeTopMenu.value
   const top = topMenuItems.find(t => t.path === parentPath)
   const item = sidebarItems.value.find(m => m.key === activeKey.value)
-  const topLabel = top ? top.label : 'Dashboard'
+  const topLabel = top ? top.label : 'Factors'
   const subLabel = item ? item.label : topLabel
   if (!sidebarItems.value.length) return topLabel
   if (sidebarItems.value.length === 1) return topLabel
@@ -385,7 +403,6 @@ function navigate(path: string) {
         </template>
       </nav>
 
-      <RecentVisits v-if="!collapsed" />
 
       <div class="sidebar-footer">AlphaForge</div>
     </aside>
@@ -394,7 +411,7 @@ function navigate(path: string) {
       <header class="topbar">
         <nav class="top-menu">
           <span
-            v-for="item in topMenuItems"
+            v-for="item in visibleTopMenu"
             :key="item.path"
             class="top-menu-item"
             :class="{ active: activeTopPath === item.path }"
@@ -419,7 +436,6 @@ function navigate(path: string) {
         </div>
 
         <div class="topbar-user">
-          <NotificationBell />
           <span class="user-name">{{ authStore.user?.username }}</span>
           <button class="logout-btn" @click="handleLogout" title="Sign out">Sign out</button>
         </div>

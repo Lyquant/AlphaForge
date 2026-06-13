@@ -18,6 +18,7 @@
 #   make deploy-all      Deploy backend + frontend
 #   make deploy-worker   Deploy training worker
 #   make deploy-trading  Deploy trading terminal
+#   make deploy-all      Deploy all ends (backend + frontend + trading)
 #   make factor-pipeline Run factor mining → screening → backtest → output strategy config
 
 .PHONY: setup-venvs dev-backend dev-worker dev-all install lint format typecheck check test test-cov clean deploy-backend deploy-frontend deploy-all deploy-worker deploy-trading factor-pipeline
@@ -73,16 +74,20 @@ clean:
 	find . -type f -name '*.pyc' -delete 2>/dev/null || true
 	rm -rf .coverage htmlcov/
 
-# ── Deployment (CNB push-based)
+# ── Deployment (direct SSH connection)
+# Config: copy .deploy.env.example to .deploy.env and fill in server details
 
 deploy-backend:
-	git push cnb main:deploy/backend --force
+	bash scripts/deploy_backend.sh
 
 deploy-frontend:
-	git push cnb main:deploy/frontend --force
+	bash scripts/deploy_frontend.sh
+
+deploy-worker:
+	bash scripts/deploy_worker.sh
 
 deploy-trading:
-	git push cnb main:deploy/trading --force
+	bash scripts/deploy_trading.sh
 
 deploy-all: deploy-backend deploy-frontend deploy-trading
 

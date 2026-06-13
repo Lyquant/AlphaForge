@@ -103,3 +103,4 @@ function useCRUD<T extends { id: string }, C = unknown, U = unknown>(
     remove,
   }
 }
+export { useCRUD }

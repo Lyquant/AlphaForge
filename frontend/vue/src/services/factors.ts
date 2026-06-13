@@ -322,3 +322,4 @@ export const multipleTestingApi = {
   apply: (data: { p_values: number[]; method?: string; alpha?: number }) =>
     api.post('/factor/multiple-testing', data),
 }
+export { createStrategyFromResult }

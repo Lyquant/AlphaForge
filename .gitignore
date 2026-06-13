@@ -60,3 +60,4 @@ src/
 !frontend/vue/src/**
 timescaledb.control
 tsl/
+.deploy.env

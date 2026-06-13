@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { login } from '../services/auth'
+import { useAuthStore } from '../stores/auth'
 
 const router = useRouter()
 const route = useRoute()
+const authStore = useAuthStore()
 
 const username = ref('')
 const password = ref('')
@@ -13,21 +14,23 @@ const loading = ref(false)
 
 async function handleLogin() {
   if (!username.value || !password.value) {
-    error.value = 'Please enter both username and password'
+    error.value = '请输入用户名和密码'
     return
   }
   error.value = ''
   loading.value = true
   try {
-    console.log('Attempting login for:', username.value)
-    await login(username.value, password.value)
-    console.log('Login succeeded, redirecting')
-    const redirect = (route.query.redirect as string) || '/'
+    await authStore.login(username.value, password.value)
+    const redirect = (route.query.redirect as string) || '/factor-registry'
     router.push(redirect)
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e)
-    console.error('Login failed:', msg)
-    error.value = msg || 'Login failed'
+    const err = e as any
+    const detail = err?.response?.data?.detail
+    if (detail) {
+      error.value = detail === 'Invalid username or password' ? '用户名或密码错误' : detail
+    } else {
+      error.value = '登录失败，请稍后重试'
+    }
   } finally {
     loading.value = false
   }
