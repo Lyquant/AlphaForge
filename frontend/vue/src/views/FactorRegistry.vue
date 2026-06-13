@@ -278,7 +278,7 @@ async function advanceStage(f: Factor) {
   try {
     await factorsApi.updateWorkflowStage(f.factor, ns)
     f.workflow_stage = ns
-  } catch { console.error('advance stage failed:', e) }
+  } catch(e) { console.error('advance stage failed:', e) }
 }
 
 // ── Confirm Dialog ──
@@ -321,7 +321,7 @@ async function deleteJob(job: ComputeJob) {
     try {
       await factorsApi.deleteComputeJob(job.id)
       computeJobs.value = computeJobs.value.filter(j => j.id !== job.id)
-    } catch { alert('Delete failed: ' + (e?.response?.data?.detail || e.message)) }
+    } catch(e) { alert('Delete failed: ' + (e?.response?.data?.detail || e.message)) }
   }, { confirmText: 'Delete', danger: true })
 }
 

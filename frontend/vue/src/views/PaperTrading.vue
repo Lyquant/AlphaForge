@@ -74,7 +74,7 @@ async function createAccount() {
     showCreate.value = false
     newAccount.value = { name: '', initial_capital: 1000000, stock_pool_id: '', strategy_ids: [] }
     await loadAccounts()
-  } catch { console.error('Failed to create paper account:', e) }
+  } catch(e) { console.error('Failed to create paper account:', e) }
 }
 
 async function toggleStatus(acct: PaperAccount) {
@@ -84,7 +84,7 @@ async function toggleStatus(acct: PaperAccount) {
 
 async function deleteAccount(acct: PaperAccount) {
   if (!confirm(`Delete paper account "${acct.name}"?`)) return
-  try { await paperApi.delete(acct.id); await loadAccounts() } catch { console.error(e) }
+  try { await paperApi.delete(acct.id); await loadAccounts() } catch(e) { console.error(e) }
 }
 
 function viewAccount(id: string) { router.push(`/paper-trading/${id}`) }

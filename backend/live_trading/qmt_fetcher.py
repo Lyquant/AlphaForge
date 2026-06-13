@@ -83,26 +83,26 @@ async def _fetch_and_persist():
     # 持久化到服务端本地 DB
     if positions:
         try:
-            from backend.live_trading.routes import _upsert_position
+            from backend.live_trading.repository import upsert_position
             for pos in positions:
-                _upsert_position(pos)
+                upsert_position(pos)
         except Exception as e:
             logger.warning(f"Persist positions failed: {e}")
 
     if orders:
         try:
-            from backend.live_trading.routes import _insert_order
+            from backend.live_trading.repository import insert_order
             for order in orders:
-                _insert_order(order)
+                insert_order(order)
         except Exception as e:
             logger.warning(f"Persist orders failed: {e}")
 
     if account:
         try:
-            from backend.live_trading.routes import _insert_account
+            from backend.live_trading.repository import insert_account
             for engine_data in account.values():
                 if isinstance(engine_data, dict):
-                    _insert_account(engine_data)
+                    insert_account(engine_data)
         except Exception as e:
             logger.warning(f"Persist account failed: {e}")
 

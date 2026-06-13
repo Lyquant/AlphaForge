@@ -124,7 +124,7 @@ async function createNote() {
     noteContext.value = null
     currentView.value = 'list'
     await loadNotes()
-  } catch { alert(e?.response?.data?.detail || 'Failed to create note') }
+  } catch(e) { alert(e?.response?.data?.detail || 'Failed to create note') }
 }
 
 async function deleteNote(id: string) {
@@ -157,7 +157,7 @@ async function saveEditedNote() {
     editingNote.value = null
     currentView.value = 'list'
     await loadNotes()
-  } catch { alert(e?.response?.data?.detail || 'Failed to update note') }
+  } catch(e) { alert(e?.response?.data?.detail || 'Failed to update note') }
 }
 
 function fmtDate(d: string) { return d ? d.slice(5, 16).replace('T', ' ') : '—' }

@@ -47,14 +47,14 @@ function renderChart(curve: any[]) {
 
 async function executeToday() {
   executing.value = true
-  try { await paperApi.execute(accountId.value); await fetchData() } catch { alert(e?.response?.data?.detail || 'Execute failed') }
+  try { await paperApi.execute(accountId.value); await fetchData() } catch(e) { alert(e?.response?.data?.detail || 'Execute failed') }
   finally { executing.value = false }
 }
 
 async function runBackfill() {
   if (!confirm('Run full historical backfill? This may take a while.')) return
   backfilling.value = true
-  try { await paperApi.backfill(accountId.value); await fetchData() } catch { alert(e?.response?.data?.detail || 'Backfill failed') }
+  try { await paperApi.backfill(accountId.value); await fetchData() } catch(e) { alert(e?.response?.data?.detail || 'Backfill failed') }
   finally { backfilling.value = false }
 }
 
@@ -63,7 +63,7 @@ async function toggleAccount() {
     if (account.value?.status === 'running') await paperApi.stop(accountId.value)
     else await paperApi.start(accountId.value)
     await fetchData()
-  } catch { alert(e?.response?.data?.detail || 'Toggle failed') }
+  } catch(e) { alert(e?.response?.data?.detail || 'Toggle failed') }
 }
 
 function deployFactor() { router.push({ path: '/factor-combination', query: { deploy: accountId.value } }) }

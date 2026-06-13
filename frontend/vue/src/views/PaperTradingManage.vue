@@ -130,7 +130,7 @@ async function executeToday(accountId: string) {
   try {
     await paperApi.execute(accountId)
     await loadStrategies()
-  } catch { alert('Execute failed: ' + (e?.response?.data?.detail || e.message)) }
+  } catch(e) { alert('Execute failed: ' + (e?.response?.data?.detail || e.message)) }
 }
 
 async function runBackfill(accountId: string) {
@@ -138,7 +138,7 @@ async function runBackfill(accountId: string) {
   try {
     await paperApi.backfill(accountId)
     await loadStrategies()
-  } catch { alert('Backfill failed: ' + (e?.response?.data?.detail || e.message)) }
+  } catch(e) { alert('Backfill failed: ' + (e?.response?.data?.detail || e.message)) }
 }
 
 function viewAccount(id: string) { router.push(`/paper-trading/${id}`) }
