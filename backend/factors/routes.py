@@ -396,45 +396,6 @@ for sub in [
 
 # ── Rate Limiting Middleware ──────────────────────────────────────
 
-from fastapi import Request
-
-from backend.factors.rate_limiter import check_rate_limit, get_limit_for_endpoint
-
-
-@router.middleware("http")
-async def rate_limit_middleware(request: Request, call_next):
-    """Apply rate limiting to all factor API endpoints."""
-    client_ip = request.client.host if request.client else "unknown"
-    endpoint = request.url.path
-
-    # Only limit write operations (POST/PUT/DELETE/PATCH)
-    if request.method in ("GET", "OPTIONS"):
-        return await call_next(request)
-
-    limit = get_limit_for_endpoint(endpoint)
-    allowed, info = check_rate_limit(client_ip, endpoint, limit=limit)
-
-    if not allowed:
-        from fastapi.responses import JSONResponse
-        return JSONResponse(
-            status_code=429,
-            content={
-                "detail": f"Rate limit exceeded. Try again in {info['retry_after']}s.",
-                "limit": info["limit"],
-                "retry_after": info["retry_after"],
-            },
-            headers={
-                "X-RateLimit-Limit": str(info["limit"]),
-                "X-RateLimit-Remaining": str(info["remaining"]),
-                "Retry-After": str(info["retry_after"]),
-            },
-        )
-
-    response = await call_next(request)
-    response.headers["X-RateLimit-Limit"] = str(info["limit"])
-    response.headers["X-RateLimit-Remaining"] = str(info["remaining"])
-    return response
-
 
 # The `router` object is what gets included in dashboard/app.py
 
