@@ -5,6 +5,7 @@ const routes = [
   { path: '/', redirect: '/factor-registry' },
   { path: '/system', redirect: '/system-health' },
   { path: '/system-health', name: 'SystemHealth', component: () => import('../views/SystemHealth.vue'), meta: { topMenu: '/system' } },
+  { path: '/system-settings', name: 'SystemSettings', component: () => import('../views/SystemSettings.vue'), meta: { topMenu: '/system' } },
   { path: '/user-management', name: 'UserManagement', component: () => import('../views/UserManagement.vue'), meta: { topMenu: '/system' } },
 
   // Factor
@@ -92,7 +93,7 @@ function getTopMenu(path: string): string {
   if (path.startsWith('/paper-trading')) return '/paper-trading'
   if (path === '/ml' || path === '/experiments' || path === '/models' || path.startsWith('/model/') || path.startsWith('/training') || path.startsWith('/strategies') || path.startsWith('/strategy/') || path.startsWith('/experiment') || path.startsWith('/ml-')) return '/ml'
   if (path.startsWith('/task/') || path === '/tasks' || path === '/workers' || path.startsWith('/monitor') || path.startsWith('/schedule') || path.startsWith('/pipeline')) return '/tasks'
-  if (path === '/system-health' || path === '/user-management') return '/system'
+  if (path === '/system-health' || path === '/system-settings' || path === '/user-management') return '/system'
   if (path === '/system') return '/system'
   return '/factor'
 }

@@ -85,6 +85,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Factor migration skipped: {e}")
 
+    # Run system_settings migration
+    try:
+        from pathlib import Path
+        from backend.core.db import execute
+        sql_file = Path(__file__).resolve().parent.parent / "auth" / "migrations" / "002_system_settings.sql"
+        if sql_file.exists():
+            execute(sql_file.read_text())
+            logger.info("System settings table initialized")
+    except Exception as e:
+        logger.warning(f"System settings migration skipped: {e}")
+
     from backend.system.health import start_health_monitor
     start_health_monitor()
     try:
@@ -538,6 +549,13 @@ try:
     app.include_router(health_router)
 except ImportError as e:
     logger.warning(f"System health routes not available: {e}")
+
+# System settings (centralized configuration)
+try:
+    from backend.system.settings import router as settings_router
+    app.include_router(settings_router)
+except ImportError as e:
+    logger.warning(f"System settings routes not available: {e}")
 
 # Unified endpoint management
 try:

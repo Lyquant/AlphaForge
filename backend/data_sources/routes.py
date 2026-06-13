@@ -457,12 +457,31 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
         logger.warning(f"Retention policy cleanup failed: {e}")
 
 
+def _get_qmt_url() -> str:
+    """Resolve QMT URL: env var > system_settings > fallback."""
+    env_url = os.environ.get("QMT_TERMINAL_URL") or os.environ.get("QMT_URL")
+    if env_url:
+        return env_url
+    try:
+        rows = query("SELECT value FROM system_settings WHERE key = 'data'")
+        if rows:
+            val = rows[0]["value"]
+            if isinstance(val, str):
+                val = json.loads(val)
+            url = val.get("qmt_url")
+            if url:
+                return url
+    except Exception:
+        pass
+    return "http://127.0.0.1:9000"
+
+
 def _execute_sync(freq: str):
     """Start a sync in a background thread."""
     if _sync_state[freq]["status"] == "running":
         return  # already running
 
-    qmt_url = os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
+    qmt_url = _get_qmt_url()
     today = date.today().strftime("%Y%m%d")
 
     # Get symbols from DB, fall back to QMT universe if empty
@@ -634,7 +653,7 @@ def _execute_financial_sync(report_type: str = "annual"):
     if _FINANCIAL_SYNC_STATE["status"] == "running":
         return
 
-    qmt_url = os.environ.get("QMT_TERMINAL_URL", "http://127.0.0.1:9000")
+    qmt_url = _get_qmt_url()
     # Get symbols from the stock pool or default universe
     try:
         rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")

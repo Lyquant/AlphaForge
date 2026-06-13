@@ -1,7 +1,35 @@
 """Factor module configuration constants.
 
 Extracted from hardcoded values across routes_*.py files.
+All values support DB override via the system_settings table
+(key='factor'), falling back to these code defaults.
 """
+
+# ── DB settings accessor ──────────────────────────────────────────
+
+def _get_factor_setting(key: str, default=None):
+    """Read a factor setting from DB, falling back to code default."""
+    try:
+        from backend.core.db import query
+        rows = query("SELECT value FROM system_settings WHERE key = 'factor'")
+        if rows:
+            import json
+            val = rows[0]["value"]
+            if isinstance(val, str):
+                val = json.loads(val)
+            # Navigate nested key (e.g. "defaults.max_symbols_per_pool")
+            parts = key.split(".")
+            cur = val
+            for p in parts:
+                if isinstance(cur, dict) and p in cur:
+                    cur = cur[p]
+                else:
+                    return default
+            return cur
+    except Exception:
+        pass
+    return default
+
 
 # ── Data Loading Limits ──
 MAX_SYMBOLS_PER_POOL = 5000

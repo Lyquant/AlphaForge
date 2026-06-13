@@ -88,7 +88,8 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
   '/system': [
     { title: '', items: [
       { key: 'SystemHealth', label: 'System Health', path: '/system-health', icon: 'health' },
-      { key: 'UserManagement', label: 'Users & Permissions', path: '/user-management', icon: 'config' },
+      { key: 'SystemSettings', label: 'Settings', path: '/system-settings', icon: 'config' },
+      { key: 'UserManagement', label: 'Users & Permissions', path: '/user-management', icon: 'shield' },
     ] },
   ],
   '/factor': [

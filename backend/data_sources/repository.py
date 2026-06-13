@@ -444,7 +444,7 @@ def record_financial_update(data_type: str, symbol: str, row_count: int, status:
     )
 
 
-# ── Data settings CRUD ───────────────────────────────────────────
+# ── Data settings CRUD — unified system_settings table ───────────
 
 _DEFAULT_FREQ = {
     "daily": {"auto_sync": True, "retention_days": 730},
@@ -452,49 +452,88 @@ _DEFAULT_FREQ = {
     "tick": {"auto_sync": False, "retention_days": 30},
 }
 
-_DEFAULT_SETTINGS = {"frequencies": _DEFAULT_FREQ}
+_DEFAULT_SOURCES = {
+    "daily_bars": {"primary": "qmt", "fallbacks": ["akshare", "baostock"]},
+    "minute_bars": {"primary": "qmt", "fallbacks": []},
+    "fundamental": {"primary": "akshare", "fallbacks": ["baostock"]},
+}
+
+_DEFAULT_DATA_SETTINGS = {
+    "qmt_url": "http://localhost:9000",
+    "frequencies": _DEFAULT_FREQ,
+    "sources": _DEFAULT_SOURCES,
+}
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    """Recursively merge override into base (base values as fallback)."""
+    result = dict(base)
+    for k, v in override.items():
+        if k in result and isinstance(result[k], dict) and isinstance(v, dict):
+            result[k] = _deep_merge(result[k], v)
+        else:
+            result[k] = v
+    return result
 
 
 def get_settings() -> dict:
-    rows = query("SELECT * FROM data_settings WHERE key = 'global'")
+    """Read data settings from system_settings table, falling back to code defaults."""
+    rows = query("SELECT value FROM system_settings WHERE key = 'data'")
     if not rows:
-        return dict(_DEFAULT_SETTINGS)
-    r = rows[0]
-    freq = r.get("frequencies")
-    if isinstance(freq, str):
-        freq = json.loads(freq)
-    if not isinstance(freq, dict):
-        freq = dict(_DEFAULT_FREQ)
+        return dict(_DEFAULT_DATA_SETTINGS)
+    val = rows[0]["value"]
+    if isinstance(val, str):
+        val = json.loads(val)
+    # Merge with defaults for missing keys
+    merged = _deep_merge(_DEFAULT_DATA_SETTINGS, val)
+    # Ensure frequencies have allowed keys only
+    freq = merged.get("frequencies", {})
     for fkey, fval in _DEFAULT_FREQ.items():
         if fkey not in freq:
             freq[fkey] = dict(fval)
+        for k in list(freq[fkey].keys()):
+            if k not in ("retention_days", "auto_sync"):
+                del freq[fkey][k]
         for k, v in fval.items():
             freq[fkey].setdefault(k, v)
-    # Strip legacy keys if present
-    for fkey in list(freq.keys()):
-        if isinstance(freq[fkey], dict):
-            allowed = {"retention_days", "auto_sync"}
-            freq[fkey] = {k: v for k, v in freq[fkey].items() if k in allowed}
-    return {"frequencies": freq}
+    return {"frequencies": freq, "qmt_url": merged.get("qmt_url", "http://localhost:9000")}
 
 
 def update_settings(s: dict) -> dict:
-    freq = s.get("frequencies", {})
+    """Update data settings in system_settings table."""
+    # Read current, merge update, persist
+    current = {}
+    rows = query("SELECT value FROM system_settings WHERE key = 'data'")
+    if rows:
+        val = rows[0]["value"]
+        if isinstance(val, str):
+            val = json.loads(val)
+        current = val
+
+    merged = _deep_merge(current, s)
+
+    # Sanitize frequencies
+    freq = merged.get("frequencies", {})
     for fkey, fval in _DEFAULT_FREQ.items():
         if fkey not in freq:
             freq[fkey] = dict(fval)
+        for k in list(freq[fkey].keys()):
+            if k not in ("retention_days", "auto_sync"):
+                del freq[fkey][k]
         for k, v in fval.items():
             freq[fkey].setdefault(k, v)
-    # Strip legacy keys
-    for fkey in list(freq.keys()):
-        if isinstance(freq[fkey], dict):
-            allowed = {"retention_days", "auto_sync"}
-            freq[fkey] = {k: v for k, v in freq[fkey].items() if k in allowed}
+
+    payload = {"frequencies": freq}
+    if "qmt_url" in merged:
+        payload["qmt_url"] = merged["qmt_url"]
+
     execute(
-        "UPDATE data_settings SET frequencies = %s, updated_at = NOW() WHERE key = 'global'",
-        (json.dumps(freq),),
+        "INSERT INTO system_settings (key, value, updated_at) "
+        "VALUES ('data', %s, NOW()) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+        (json.dumps(payload),),
     )
-    return {"frequencies": freq}
+    return {"frequencies": freq, "qmt_url": payload.get("qmt_url", "http://localhost:9000")}
 
 
 # ── History helpers ──────────────────────────────────────────────
