@@ -8,8 +8,8 @@ echo "[1/4] Pulling latest code..."
 # Force clean working tree — always match remote main, discard any local changes
 git fetch origin main
 git reset --hard origin/main
-# Set sparse checkout for frontend files
-git sparse-checkout set frontend/vue/ scripts/
+# Set sparse checkout — include frontend + backend (needed for serving) + scripts
+git sparse-checkout set --no-cone frontend/vue/ backend/ scripts/ pyproject.toml Makefile conftest.py .env.example
 
 echo "[2/4] Installing npm dependencies..."
 cd /home/ubuntu/AlphaForge/frontend/vue

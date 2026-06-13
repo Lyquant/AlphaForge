@@ -8,8 +8,8 @@ echo "[1/5] Pulling latest code..."
 # Force clean working tree — always match remote main, discard any local changes
 git fetch origin main
 git reset --hard origin/main
-# Set sparse checkout for backend files (dirs only in cone mode)
-git sparse-checkout set backend/ scripts/
+# Set sparse checkout — include backend + frontend dist + scripts (union with frontend deploy)
+git sparse-checkout set --no-cone backend/ frontend/vue/dist/ scripts/ pyproject.toml Makefile conftest.py .env.example
 
 echo "[2/5] Installing dependencies..."
 venv-backend/bin/pip install -e . --quiet
