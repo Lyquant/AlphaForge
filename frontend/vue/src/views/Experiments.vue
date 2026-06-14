@@ -30,6 +30,37 @@ const loading = ref(true)
 const statusFilter = ref<string>('')
 const envFilter = ref<string>('')
 
+// ── Create experiment form ──
+const showCreateForm = ref(false)
+const newExp = ref({
+  name: '',
+  env: 'rl' as string,
+  algorithm: 'ppo' as string,
+  timesteps: 100000,
+  priority: 0,
+})
+
+const ENV_OPTIONS = [
+  { value: 'rl', label: 'RL (Reinforcement Learning)' },
+  { value: 'qlib', label: 'Qlib' },
+  { value: 'optuna', label: 'Optuna (HPO)' },
+  { value: 'factor', label: 'Factor' },
+]
+
+const ALGO_OPTIONS: Record<string, string[]> = {
+  rl: ['ppo', 'a2c', 'dqn'],
+  qlib: ['lightgbm', 'mlp', 'lstm'],
+  optuna: ['tpe', 'random', 'cmaes'],
+  factor: ['genetic', ' brute_force'],
+}
+
+function onEnvChange() {
+  const algos = ALGO_OPTIONS[newExp.value.env] || []
+  if (algos.length && !algos.includes(newExp.value.algorithm)) {
+    newExp.value.algorithm = algos[0]
+  }
+}
+
 const stats = computed(() => ({
   total: experiments.value.length,
   completed: experiments.value.filter(e => e.status === 'completed').length,
@@ -117,8 +148,21 @@ function viewModel(id: string) {
   router.push(`/model/${id}`)
 }
 async function createTraining() {
+  if (!newExp.value.name.trim()) return
   try {
-    const task = await tasksApi.create({ name: 'Training Run', type: 'training', params: { algorithm: 'ppo', env_type: 'selection', timesteps: 10000 }, priority: 0 }) as any
+    const task = await tasksApi.create({
+      name: newExp.value.name,
+      type: 'training',
+      env: newExp.value.env,
+      params: {
+        algorithm: newExp.value.algorithm,
+        timesteps: newExp.value.timesteps,
+      },
+      priority: newExp.value.priority,
+    }) as any
+    showCreateForm.value = false
+    newExp.value = { name: '', env: 'rl', algorithm: 'ppo', timesteps: 100000, priority: 0 }
+    await loadData()
     router.push(`/task/${task.id}`)
   } catch(e) { console.error('Failed to create training task:', e) }
 }
@@ -130,7 +174,7 @@ onMounted(loadData)
   <div class="experiments-page">
     <div class="page-header">
       <h2>ML Experiments</h2>
-      <button class="btn btn-primary btn-sm" @click="createTraining">+ New Training</button>
+      <button class="btn btn-primary btn-sm" @click="showCreateForm = true">+ New Experiment</button>
     </div>
 
     <!-- Stats -->
@@ -206,6 +250,45 @@ onMounted(loadData)
         </tbody>
       </table>
     </div>
+
+    <!-- Create Experiment Modal -->
+    <div v-if="showCreateForm" class="modal-overlay" @click.self="showCreateForm = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>Create Experiment</h3>
+          <button class="modal-close" @click="showCreateForm = false">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label>Name</label>
+            <input v-model="newExp.name" class="form-input" placeholder="e.g. PPO Selection v1" autofocus />
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Environment</label>
+              <select v-model="newExp.env" class="form-select" @change="onEnvChange">
+                <option v-for="opt in ENV_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Algorithm</label>
+              <select v-model="newExp.algorithm" class="form-select">
+                <option v-for="algo in ALGO_OPTIONS[newExp.env]" :key="algo" :value="algo">{{ algo.toUpperCase() }}</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Timesteps</label>
+            <input v-model.number="newExp.timesteps" type="number" class="form-input" min="1000" step="10000" />
+            <span class="hint">Training steps. More = better quality but longer runtime.</span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" @click="showCreateForm = false">Cancel</button>
+          <button class="btn btn-primary" :disabled="!newExp.name.trim()" @click="createTraining">Create & Run</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -252,4 +335,27 @@ table.af tr:hover td { background: var(--hover); }
 
 .positive { color: var(--green); }
 .negative { color: var(--red); }
+
+/* Modal */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 100; }
+.modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); width: 480px; max-width: 90vw; }
+.modal-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.modal-header h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.modal-close { background: none; border: none; font-size: 18px; cursor: pointer; color: var(--text2); padding: 0 4px; }
+.modal-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.form-group { display: flex; flex-direction: column; gap: 4px; }
+.form-group label { font-size: 11px; color: var(--text2); font-weight: 600; }
+.form-input { padding: 6px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+.form-input:focus, .form-select:focus { outline: none; border-color: var(--primary); }
+.form-select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.hint { font-size: 10px; color: var(--text3); }
+.btn { padding: 5px 12px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); cursor: pointer; }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn-primary { background: var(--primary); color: white; border-color: var(--primary); }
+.btn-primary:disabled { opacity: 0.4; cursor: default; }
+.btn-sm { padding: 4px 10px; font-size: 11px; }
+.btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
 </style>

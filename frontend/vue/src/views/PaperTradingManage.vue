@@ -36,6 +36,18 @@ const paperAccounts = ref<any[]>([])
 const pools = ref<any[]>([])
 const availableFactors = ref<any[]>([])
 
+// ── Factor search in deploy modal ──
+const factorSearch = ref('')
+const filteredFactors = computed(() => {
+  const q = factorSearch.value.toLowerCase().trim()
+  if (!q) return availableFactors.value
+  return availableFactors.value.filter(f =>
+    f.factor_name?.toLowerCase().includes(q) ||
+    f.description?.toLowerCase().includes(q) ||
+    f.category?.toLowerCase().includes(q)
+  )
+})
+
 // ── Charts ──
 let comparisonChart: echarts.ECharts | null = null
 
