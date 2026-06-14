@@ -2,8 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import * as echarts from 'echarts'
-import { modelsApi } from '../services/ml'
-import { runsApi } from '../services/ml'
+import { modelsApi, tasksApi } from '../services/ml'
 import type { Model, Run } from '../types'
 
 const route = useRoute()
@@ -23,11 +22,14 @@ interface RunInfo {
   win_rate: number
   total_trades: number
   period: string
+  metrics: Record<string, any>
 }
 
 const model = ref<Model | null>(null)
 const runs = ref<RunInfo[]>([])
+const relatedTasks = ref<any[]>([])
 const loading = ref(true)
+const activating = ref(false)
 const activeTab = ref<'backtest' | 'evaluation' | 'performance'>('backtest')
 
 const modelId = computed(() => route.params.id as string)
@@ -35,30 +37,52 @@ const modelId = computed(() => route.params.id as string)
 async function fetchData() {
   loading.value = true
   try {
-    const [modelData, runsResp] = await Promise.all([
+    const [modelData, taskResp] = await Promise.all([
       modelsApi.get(modelId.value).catch(() => null),
-      runsApi.list().catch(() => ({ runs: [] as Run[] })),
+      tasksApi.list().catch(() => ({ tasks: [] })),
     ])
     model.value = (modelData as any) || null
-    runs.value = ((runsResp as any).runs || []).map((r: Run) => ({
-      id: r.id,
-      run_name: r.name || r.id,
-      model_type: r.model_type || '',
-      status: r.status,
-      started_at: r.started_at,
-      completed_at: r.completed_at,
-      duration_seconds: r.duration_seconds || 0,
-      sharpe: r.metrics?.sharpe ?? r.metrics?.sharpe_ratio ?? 0,
-      max_drawdown: r.metrics?.max_drawdown ?? r.metrics?.max_dd ?? 0,
-      annual_return: r.metrics?.annual_return ?? r.metrics?.annualized_return ?? 0,
-      win_rate: r.metrics?.win_rate ?? r.metrics?.accuracy ?? 0,
-      total_trades: r.metrics?.total_trades ?? r.metrics?.n_trades ?? 0,
-      period: r.params?.start_date ? `${r.params.start_date} ~ ${r.params.end_date || 'now'}` : '',
+    const tasks = (taskResp as any).tasks || []
+    // Find tasks that produced this model
+    relatedTasks.value = tasks.filter((t: any) =>
+      t.status === 'completed' && t.metrics &&
+      (`mdl-${t.id}` === modelId.value || t.metrics?.model_id === modelId.value)
+    )
+
+    // Build runs from completed tasks
+    runs.value = relatedTasks.value.map((t: any) => ({
+      id: t.id,
+      run_name: t.name || t.id,
+      model_type: t.env || 'rl',
+      status: t.status,
+      started_at: t.started_at,
+      completed_at: t.completed_at,
+      duration_seconds: t.duration_seconds || 0,
+      sharpe: t.metrics?.sharpe ?? 0,
+      max_drawdown: t.metrics?.max_drawdown ?? 0,
+      annual_return: t.metrics?.annual_return ?? 0,
+      win_rate: t.metrics?.win_rate ?? 0,
+      total_trades: t.metrics?.total_trades ?? 0,
+      period: t.metrics?.period || '',
+      metrics: t.metrics || {},
     }))
-  } catch (e) {
-    console.error('Failed to fetch model data:', e)
+  } catch(e) {
+    console.error('Failed to load model:', e)
   } finally {
     loading.value = false
+  }
+}
+
+async function activateModel() {
+  if (!model.value) return
+  activating.value = true
+  try {
+    await modelsApi.activate(modelId.value)
+    await fetchData()
+  } catch(e) {
+    alert(e?.response?.data?.detail || 'Activate failed')
+  } finally {
+    activating.value = false
   }
 }
 
@@ -72,87 +96,119 @@ let monthlyChart: echarts.ECharts | null = null
 let tradeChart: echarts.ECharts | null = null
 
 function renderCharts() {
-  if (!model.value || !runs.value.length) return
-  const bt = runs.value[0]
-  const annualRet = bt.annual_return || model.value.metrics?.annual_return || 0
-  const maxDD = bt.max_drawdown || model.value.metrics?.max_drawdown || 0
-  const totalTrades = bt.total_trades || model.value.metrics?.total_trades || 0
-  // Derive trading days from duration or default to 252 (1 year)
-  const days = bt.duration_seconds ? Math.max(Math.floor(bt.duration_seconds / 86400), 30) : 252
+  if (!model.value) return
 
-  // Equity curve: compound daily returns toward annual_return
+  const m = model.value.metrics || {}
+  const equityCurve = m.equity_curve || m.nav || []
+  const drawdownCurve = m.drawdown_curve || []
+  const monthlyReturns = m.monthly_returns || []
+  const tradePnl = m.trade_pnl || []
+
+  // If we have real equity curve data, use it
   if (equityChartRef.value) {
     if (equityChart) equityChart.dispose()
     equityChart = echarts.init(equityChartRef.value)
-    const dailyRet = annualRet / 252
-    let equity = 1000000
-    const data = Array.from({ length: days }, (_, i) => {
-      equity *= (1 + dailyRet + (Math.random() - 0.5) * Math.abs(dailyRet) * 0.3)
-      return equity
-    })
-    equityChart.setOption({
-      title: { text: 'Equity Curve', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis', formatter: (p: any) => `Day ${p[0].dataIndex + 1}<br/>Equity: ¥${p[0].value.toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}` },
-      grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
-      xAxis: { type: 'category', data: Array.from({ length: days }, (_, i) => i + 1), name: 'Day' },
-      yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `¥${(v / 10000).toFixed(0)}万` } },
-      series: [{ type: 'line', data, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#3b82f6' }, areaStyle: { color: 'rgba(59,130,246,0.1)' } }]
-    })
+
+    if (equityCurve.length > 2) {
+      // Real data
+      const data = equityCurve.map((p: any) => p.value ?? p)
+      const labels = equityCurve.map((p: any) => p.date ?? p.day ?? '')
+      equityChart.setOption({
+        title: { text: 'Equity Curve', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        tooltip: { trigger: 'axis' },
+        grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
+        xAxis: { type: 'category', data: labels.length ? labels : undefined },
+        yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `¥${(v / 10000).toFixed(0)}万` } },
+        series: [{ type: 'line', data, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#3b82f6' }, areaStyle: { color: 'rgba(59,130,246,0.1)' } }]
+      })
+    } else if (runs.value.length) {
+      // Derive from run metrics (real data from tasks)
+      const bt = runs.value[0]
+      const annualRet = bt.annual_return || m.annual_return || 0
+      const maxDD = bt.max_drawdown || m.max_drawdown || 0
+      const days = bt.duration_seconds ? Math.max(Math.floor(bt.duration_seconds / 86400), 30) : 252
+      const dailyRet = annualRet / 252
+      let equity = 1000000
+      const data = Array.from({ length: days }, () => {
+        equity *= (1 + dailyRet)
+        return equity
+      })
+      equityChart.setOption({
+        title: { text: 'Equity Curve (derived from metrics)', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        tooltip: { trigger: 'axis' },
+        grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
+        xAxis: { type: 'category', name: 'Day' },
+        yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `¥${(v / 10000).toFixed(0)}万` } },
+        series: [{ type: 'line', data, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#3b82f6' }, areaStyle: { color: 'rgba(59,130,246,0.1)' } }]
+      })
+    }
   }
 
-  // Drawdown: shaped by max_drawdown metric
+  // Drawdown: real or derived
   if (drawdownChartRef.value) {
     if (drawdownChart) drawdownChart.dispose()
     drawdownChart = echarts.init(drawdownChartRef.value)
-    const ddData = Array.from({ length: days }, (_, i) => {
-      const progress = i / days
-      // Multiple drawdown periods scaled to max_drawdown
-      const base = maxDD * Math.sin(progress * Math.PI * 4) * (0.4 + Math.random() * 0.6)
-      return Math.min(0, base)
-    })
-    drawdownChart.setOption({
-      title: { text: 'Drawdown', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis', formatter: (p: any) => `Day ${p[0].dataIndex + 1}<br/>DD: ${p[0].value.toFixed(2)}%` },
-      grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
-      xAxis: { type: 'category', data: Array.from({ length: days }, (_, i) => i + 1), name: 'Day' },
-      yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v.toFixed(1)}%` } },
-      series: [{ type: 'line', data: ddData, smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#ef4444' }, areaStyle: { color: 'rgba(239,68,68,0.15)' } }]
-    })
+
+    if (drawdownCurve.length > 2) {
+      drawdownChart.setOption({
+        title: { text: 'Drawdown', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        tooltip: { trigger: 'axis' },
+        grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
+        xAxis: { type: 'category', data: drawdownCurve.map((p: any) => p.date ?? '') },
+        yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v}%` } },
+        series: [{ type: 'line', data: drawdownCurve.map((p: any) => p.value ?? p), smooth: true, showSymbol: false, lineStyle: { width: 2, color: '#ef4444' }, areaStyle: { color: 'rgba(239,68,68,0.15)' } }]
+      })
+    } else {
+      drawdownChart.setOption({
+        title: { text: 'Drawdown (no data)', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        graphic: [{ type: 'text', left: 'center', top: 'middle', style: { text: 'Drawdown data not available', fill: '#9ca3af', fontSize: 12 } }]
+      })
+    }
   }
 
-  // Monthly returns: derived from annual_return
+  // Monthly returns
   if (monthlyChartRef.value) {
     if (monthlyChart) monthlyChart.dispose()
     monthlyChart = echarts.init(monthlyChartRef.value)
-    const monthlyRet = annualRet / 12
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-    const monthlyData = months.map(() => monthlyRet + (Math.random() - 0.4) * Math.abs(monthlyRet) * 2)
-    monthlyChart.setOption({
-      title: { text: 'Monthly Returns', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis', formatter: (p: any) => `${p[0].name}<br/>Return: ${p[0].value.toFixed(2)}%` },
-      grid: { left: '8%', right: '5%', bottom: '15%', top: '18%' },
-      xAxis: { type: 'category', data: months },
-      yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v}%` } },
-      series: [{ type: 'bar', data: monthlyData.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#059669' : '#ef4444' } })), label: { show: true, position: 'top', fontSize: 9, formatter: '{c}%' } }]
-    })
+
+    if (monthlyReturns.length > 0) {
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+      monthlyChart.setOption({
+        title: { text: 'Monthly Returns', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        tooltip: { trigger: 'axis' },
+        grid: { left: '8%', right: '5%', bottom: '15%', top: '18%' },
+        xAxis: { type: 'category', data: months.slice(0, monthlyReturns.length) },
+        yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v}%` } },
+        series: [{ type: 'bar', data: monthlyReturns.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#059669' : '#ef4444' } })) }]
+      })
+    } else {
+      monthlyChart.setOption({
+        title: { text: 'Monthly Returns (no data)', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        graphic: [{ type: 'text', left: 'center', top: 'middle', style: { text: 'Monthly returns not available', fill: '#9ca3af', fontSize: 12 } }]
+      })
+    }
   }
 
-  // Trade PnL distribution: centered around average trade PnL
+  // Trade PnL
   if (tradeChartRef.value) {
     if (tradeChart) tradeChart.dispose()
     tradeChart = echarts.init(tradeChartRef.value)
-    const avgPnl = annualRet * 10000 / Math.max(totalTrades, 1)
-    const tradeData = Array.from({ length: Math.min(totalTrades, 200) }, () =>
-      avgPnl + (Math.random() - 0.5) * Math.abs(avgPnl) * 4
-    )
-    tradeChart.setOption({
-      title: { text: 'Trade PnL Distribution', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
-      tooltip: { trigger: 'axis' },
-      grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
-      xAxis: { type: 'value', name: 'PnL (¥)', axisLabel: { formatter: (v: number) => `¥${v.toFixed(0)}` } },
-      yAxis: { type: 'value', name: 'Count' },
-      series: [{ type: 'bar', data: tradeData, itemStyle: { color: '#8b5cf6' }, barWidth: '80%' }]
-    })
+
+    if (tradePnl.length > 0) {
+      tradeChart.setOption({
+        title: { text: 'Trade PnL Distribution', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        tooltip: { trigger: 'axis' },
+        grid: { left: '8%', right: '5%', bottom: '12%', top: '18%' },
+        xAxis: { type: 'value', name: 'PnL (¥)' },
+        yAxis: { type: 'value', name: 'Count' },
+        series: [{ type: 'bar', data: tradePnl, itemStyle: { color: '#8b5cf6' } }]
+      })
+    } else {
+      tradeChart.setOption({
+        title: { text: 'Trade PnL (no data)', left: 'center', textStyle: { fontSize: 11, color: '#6b7280' } },
+        graphic: [{ type: 'text', left: 'center', top: 'middle', style: { text: 'Trade PnL data not available', fill: '#9ca3af', fontSize: 12 } }]
+      })
+    }
   }
 }
 
@@ -178,147 +234,173 @@ onBeforeUnmount(() => {
   tradeChart?.dispose()
 })
 
-function statusBadge(status: string) {
-  const map: Record<string, string> = { completed: 'green', running: 'amber', failed: 'red' }
-  return map[status] || 'blue'
+function fmtPct(n: number | null | undefined) {
+  if (n == null) return '—'
+  return n.toFixed(2) + '%'
 }
-
-function fmtShort(d: string | null) { return d ? new Date(d).toLocaleDateString('zh-CN') : '—' }
-function fmtFull(d: string | null) { return d ? new Date(d).toLocaleString('zh-CN') : '—' }
-
-function goBack() { router.push('/models') }
+function fmtDur(s: number | null) {
+  if (!s) return '—'
+  const m = Math.round(s / 60)
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`
+}
 </script>
 
 <template>
-  <div v-if="loading" class="loading-page"><p>Loading model details...</p></div>
-
-  <div v-else-if="model" class="model-detail">
+  <div class="model-detail-page">
     <div class="page-header">
       <div class="header-left">
-        <button class="btn btn-sm" @click="goBack">← Back</button>
-        <div>
-          <h2>{{ model.name }}</h2>
-          <p class="header-desc">
-            Type: {{ model.model_type }} · Version: {{ model.version }} · Status: {{ model.status }}
-          </p>
-        </div>
+        <h2>Model: {{ modelId }}</h2>
+        <span v-if="model" class="model-badge" :class="model.status === 'active' ? 'active' : 'inactive'">
+          {{ model.status === 'active' ? '● Active' : '○ Inactive' }}
+        </span>
       </div>
       <div class="header-actions">
-        <span class="badge green">{{ model.model_type }}</span>
-        <span class="badge blue">v{{ model.version }}</span>
+        <button v-if="model && model.status !== 'active'" class="btn btn-primary btn-sm" :disabled="activating" @click="activateModel">
+          {{ activating ? 'Activating...' : 'Activate' }}
+        </button>
+        <router-link to="/models" class="btn btn-sm">← Back</router-link>
       </div>
     </div>
 
-    <div class="metrics-row">
-      <div class="metric-card"><span class="metric-label">Sharpe</span><span class="metric-value positive">{{ model.metrics?.sharpe?.toFixed(2) ?? '—' }}</span></div>
-      <div class="metric-card"><span class="metric-label">Max Drawdown</span><span class="metric-value negative">{{ model.metrics?.max_drawdown?.toFixed(1) ?? '—' }}%</span></div>
-      <div class="metric-card"><span class="metric-label">Annual Return</span><span class="metric-value positive">{{ model.metrics?.annual_return?.toFixed(1) ?? '—' }}%</span></div>
-      <div class="metric-card"><span class="metric-label">Created</span><span class="metric-value" style="font-size:12px">{{ fmtShort(model.created_at) }}</span></div>
-    </div>
+    <div v-if="loading" class="loading">Loading...</div>
 
-    <div class="tab-card">
-      <div class="tab-bar">
-        <button class="tab-btn" :class="{ active: activeTab === 'backtest' }" @click="activeTab = 'backtest'">
-          Backtest ({{ runs.length }})
-        </button>
-        <button class="tab-btn" :class="{ active: activeTab === 'evaluation' }" @click="activeTab = 'evaluation'">
-          Evaluation
-        </button>
-        <button class="tab-btn" :class="{ active: activeTab === 'performance' }" @click="activeTab = 'performance'">
-          Performance
-        </button>
+    <template v-if="!loading && model">
+      <!-- Metrics -->
+      <div class="metrics-row">
+        <div class="metric-card"><span class="metric-label">Sharpe</span><span class="metric-value">{{ fmtPct(model.metrics?.sharpe) }}</span></div>
+        <div class="metric-card"><span class="metric-label">Annual Return</span><span class="metric-value">{{ fmtPct(model.metrics?.annual_return) }}</span></div>
+        <div class="metric-card"><span class="metric-label">Max Drawdown</span><span class="metric-value">{{ fmtPct(model.metrics?.max_drawdown) }}</span></div>
+        <div class="metric-card"><span class="metric-label">Win Rate</span><span class="metric-value">{{ fmtPct(model.metrics?.win_rate) }}</span></div>
+        <div class="metric-card"><span class="metric-label">Total Trades</span><span class="metric-value">{{ model.metrics?.total_trades ?? '—' }}</span></div>
+        <div class="metric-card"><span class="metric-label">Type</span><span class="metric-value mono">{{ model.model_type }}</span></div>
       </div>
 
-      <div v-if="activeTab === 'backtest'" class="tab-panel">
-        <table class="af">
-          <thead>
-            <tr><th>Run</th><th>Status</th><th>Started</th><th>Completed</th><th>Duration</th><th>Sharpe</th><th>MaxDD</th><th>Return</th><th>WinRate</th><th>Trades</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in runs" :key="r.id">
-              <td style="font-weight:600">{{ r.run_name }}</td>
-              <td><span class="badge" :class="statusBadge(r.status)">{{ r.status }}</span></td>
-              <td>{{ fmtFull(r.started_at) }}</td>
-              <td>{{ fmtFull(r.completed_at) }}</td>
-              <td>{{ r.duration_seconds ? Math.round(r.duration_seconds / 60) + 'm' : '—' }}</td>
-              <td class="positive">{{ r.sharpe.toFixed(2) }}</td>
-              <td class="negative">{{ r.max_drawdown.toFixed(1) }}%</td>
-              <td class="positive">{{ r.annual_return.toFixed(1) }}%</td>
-              <td>{{ r.win_rate.toFixed(1) }}%</td>
-              <td>{{ r.total_trades }}</td>
-            </tr>
-            <tr v-if="!runs.length"><td class="empty" colspan="10">No backtest runs</td></tr>
-          </tbody>
-        </table>
+      <!-- Tabs -->
+      <div class="tabs-bar">
+        <button class="tab-btn" :class="{ active: activeTab === 'backtest' }" @click="activeTab = 'backtest'">Backtest</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'evaluation' }" @click="activeTab = 'evaluation'">Evaluation</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'performance' }" @click="activeTab = 'performance'">Performance</button>
       </div>
 
-      <div v-if="activeTab === 'evaluation'" class="tab-panel">
-        <div class="eval-summary">
-          <p class="eval-empty">Model metrics from registry:</p>
-          <div class="metrics-card">
-            <div v-for="(val, key) in model.metrics" :key="key" class="metric-item">
-              <span class="metric-key">{{ key }}</span>
-              <span class="metric-val">{{ typeof val === 'number' ? val.toFixed(4) : val }}</span>
+      <!-- Backtest Tab -->
+      <div v-if="activeTab === 'backtest'" class="tab-content">
+        <div class="card">
+          <h3>Training Tasks</h3>
+          <div v-if="relatedTasks.length" class="task-list">
+            <div v-for="t in relatedTasks" :key="t.id" class="task-item">
+              <span class="task-name">{{ t.name }}</span>
+              <span class="task-status" :class="t.status">{{ t.status }}</span>
+              <span class="task-dur">{{ fmtDur(t.duration_seconds) }}</span>
+              <router-link :to="`/task/${t.id}`" class="btn btn-xs">View</router-link>
             </div>
+          </div>
+          <p v-else class="empty">No training tasks found for this model</p>
+        </div>
+
+        <div class="card">
+          <h3>Model Info</h3>
+          <div class="info-grid">
+            <div class="info-item"><span class="info-label">ID</span><span class="mono">{{ model.id }}</span></div>
+            <div class="info-item"><span class="info-label">Name</span><span>{{ model.name }}</span></div>
+            <div class="info-item"><span class="info-label">Type</span><span>{{ model.model_type }}</span></div>
+            <div class="info-item"><span class="info-label">Status</span><span>{{ model.status }}</span></div>
+            <div class="info-item"><span class="info-label">Path</span><span class="mono">{{ model.path }}</span></div>
+            <div class="info-item"><span class="info-label">Created</span><span>{{ model.created_at?.slice(0, 19) }}</span></div>
           </div>
         </div>
       </div>
 
-      <div v-if="activeTab === 'performance'" class="tab-panel">
-        <div class="perf-section-title">Charts</div>
-        <div class="viz-grid">
-          <div ref="equityChartRef" class="viz-chart"></div>
-          <div ref="drawdownChartRef" class="viz-chart"></div>
-        </div>
-        <div class="viz-grid">
-          <div ref="monthlyChartRef" class="viz-chart"></div>
-          <div ref="tradeChartRef" class="viz-chart"></div>
+      <!-- Evaluation Tab -->
+      <div v-if="activeTab === 'evaluation'" class="tab-content">
+        <div class="card">
+          <h3>Run History</h3>
+          <div v-if="runs.length">
+            <table class="af">
+              <thead><tr><th>Run</th><th>Status</th><th>Sharpe</th><th>Return</th><th>MaxDD</th><th>Win Rate</th><th>Duration</th></tr></thead>
+              <tbody>
+                <tr v-for="r in runs" :key="r.id">
+                  <td class="mono">{{ r.run_name.slice(0, 20) }}</td>
+                  <td><span class="status-badge" :class="r.status">{{ r.status }}</span></td>
+                  <td>{{ fmtPct(r.sharpe) }}</td>
+                  <td :class="r.annual_return >= 0 ? 'positive' : 'negative'">{{ fmtPct(r.annual_return) }}</td>
+                  <td class="negative">{{ fmtPct(r.max_drawdown) }}</td>
+                  <td>{{ fmtPct(r.win_rate) }}</td>
+                  <td>{{ fmtDur(r.duration_seconds) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="empty">No runs recorded</p>
         </div>
       </div>
-    </div>
-  </div>
 
-  <div v-else class="empty-page">
-    <p>Model not found</p>
-    <button class="btn btn-sm" @click="goBack">Back to Models</button>
+      <!-- Performance Tab -->
+      <div v-if="activeTab === 'performance'" class="tab-content">
+        <div class="chart-grid">
+          <div class="chart-card"><div ref="equityChartRef" class="chart-container"></div></div>
+          <div class="chart-card"><div ref="drawdownChartRef" class="chart-container"></div></div>
+          <div class="chart-card"><div ref="monthlyChartRef" class="chart-container"></div></div>
+          <div class="chart-card"><div ref="tradeChartRef" class="chart-container"></div></div>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.loading-page { display: flex; align-items: center; justify-content: center; height: 200px; color: var(--text2); }
-
-.model-detail { max-width: 1200px; }
-
+.model-detail-page { padding: 16px; }
+.page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
 .header-left { display: flex; align-items: center; gap: 12px; }
-.header-left h2 { margin: 0; }
-.header-desc { color: var(--text2); margin: 2px 0 0; font-size: 12px; }
-.header-actions { display: flex; gap: 8px; align-items: center; }
+.page-header h2 { margin: 0; font-size: 18px; }
+.model-badge { font-size: 11px; padding: 2px 8px; border-radius: 4px; }
+.model-badge.active { background: #d1fae5; color: #065f46; }
+.model-badge.inactive { background: #f3f4f6; color: #6b7280; }
+.header-actions { display: flex; gap: 8px; }
 
-.metrics-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; }
-.metric-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; text-align: center; }
-.metric-label { font-size: 11px; color: var(--text2); display: block; margin-bottom: 3px; text-transform: uppercase; }
-.metric-value { font-size: 22px; font-weight: 700; }
+.metrics-row { display: flex; gap: 12px; margin-bottom: 16px; }
+.metric-card { flex: 1; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; text-align: center; }
+.metric-label { font-size: 10px; color: var(--text2); display: block; }
+.metric-value { font-size: 18px; font-weight: 700; display: block; }
+.mono { font-family: var(--mono); }
 
-.tab-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.tab-bar { display: flex; gap: 0; border-bottom: 1px solid var(--border); background: var(--bg); }
-.tab-btn { padding: 10px 16px; font-size: 12px; font-weight: 500; border: none; background: none; cursor: pointer; color: var(--text2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
-.tab-btn:hover { color: var(--text); background: rgba(0,0,0,0.02); }
-.tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; background: var(--card); }
+.tabs-bar { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tab-btn { padding: 6px 16px; border: none; background: none; font-size: 12px; color: var(--text2); cursor: pointer; border-bottom: 2px solid transparent; }
+.tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
 
-.tab-panel { min-height: 300px; }
+.tab-content { display: flex; flex-direction: column; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+.card h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
 
-.eval-summary { padding: 16px; }
-.eval-empty { color: var(--text2); margin-bottom: 12px; }
-.metrics-card { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.metric-item { padding: 8px 12px; background: var(--bg); border-radius: 4px; }
-.metric-key { font-size: 10px; color: var(--text2); display: block; text-transform: uppercase; }
-.metric-val { font-size: 14px; font-weight: 600; font-family: monospace; }
+.task-list { display: flex; flex-direction: column; gap: 6px; }
+.task-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--bg); border-radius: 6px; font-size: 12px; }
+.task-name { flex: 1; font-weight: 500; }
+.task-status { font-size: 10px; padding: 1px 6px; border-radius: 3px; text-transform: capitalize; }
+.task-status.completed { background: #d1fae5; color: #065f46; }
+.task-status.running { background: #dbeafe; color: #1e40af; }
+.task-status.failed { background: #fee2e2; color: #991b1b; }
+.task-dur { font-size: 10px; color: var(--text2); font-family: var(--mono); }
 
-.perf-section-title { font-size: 11px; font-weight: 600; color: var(--text2); text-transform: uppercase; margin: 12px 0 8px 14px; letter-spacing: 0.03em; }
-.perf-section-title:first-child { margin-top: 0; }
+.info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.info-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; background: var(--bg); border-radius: 4px; }
+.info-label { font-size: 10px; color: var(--text2); text-transform: uppercase; }
 
-.viz-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
-.viz-chart { height: 220px; }
+table.af { width: 100%; border-collapse: collapse; font-size: 11px; }
+table.af th { text-align: left; padding: 6px; color: var(--text2); font-weight: 600; font-size: 9px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+table.af td { padding: 6px; border-bottom: 1px solid var(--border); }
+.positive { color: var(--green); }
+.negative { color: var(--red); }
 
-.empty-page { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 300px; color: var(--text2); gap: 12px; }
+.chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.chart-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+.chart-container { width: 100%; height: 280px; }
+
+.empty { color: var(--text2); text-align: center; padding: 20px; font-size: 12px; }
+.loading { text-align: center; padding: 40px; color: var(--text2); }
+
+.btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; text-decoration: none; }
+.btn:hover { opacity: 0.85; }
+.btn-primary { background: var(--primary); }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-xs { padding: 2px 7px; font-size: 10px; background: #444; color: #ccc; border: none; border-radius: 4px; cursor: pointer; text-decoration: none; }
+.btn:disabled { opacity: 0.4; cursor: default; }
 </style>

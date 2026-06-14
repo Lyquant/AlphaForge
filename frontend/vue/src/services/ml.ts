@@ -1,5 +1,6 @@
 import api from './client'
 import type { ModelsListResponse, RunsListResponse } from '../types'
+export { tasksApi } from './tasks'
 
 export const experimentsApi = {
   list: () => api.get('/ml/experiments'),
