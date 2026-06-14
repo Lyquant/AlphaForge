@@ -1,10 +1,23 @@
-"""Factor computation environment — runs factor mining and compute on worker."""
+"""Factor computation environment — runs factor mining and compute on worker.
+
+Architecture note: This module imports backend packages directly because the
+worker runs on the same machine with PYTHONPATH set to the project root.
+If backend imports fail, the environment degrades gracefully with an error.
+"""
 
 import logging
 import time
 from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+# Check backend availability at module load time
+try:
+    from backend.core.db import query, execute as _exec
+    HAS_BACKEND = True
+except ImportError:
+    HAS_BACKEND = False
+    logger.warning("FactorEnv: backend package not available — factor computation will fail")
 
 
 class FactorEnv:
@@ -32,6 +45,9 @@ class FactorEnv:
     def run(self, params: dict, data_path: Optional[str] = None,
             progress_callback: Optional[Callable[[float], None]] = None) -> tuple[dict, list[str]]:
         """Execute factor mining or compute task."""
+        if not HAS_BACKEND:
+            return {"error": "Backend package not available — FactorEnv requires backend on PYTHONPATH"}, []
+
         action = params.get("action", "mining")
         stock_pool = params.get("stock_pool", "")
         job_id = params.get("job_id", f"wj-{self.run_id}")

@@ -126,15 +126,81 @@ async def _fetch_and_persist():
 
 
 async def _fetch_loop(interval: int = 30):
-    """Periodically pull trading data from QMT terminal."""
+    """Periodically pull trading data from QMT terminal.
+
+    Sends alerts on:
+    - Connection drop after 3 consecutive failures
+    - Recovery after reconnection
+    - Drawdown breach (configurable threshold)
+    """
+    alert_threshold_drawdown = -0.05  # -5% daily drawdown alert
+    last_alert_time = {"connection": 0, "drawdown": 0}
+    was_connected = True
+
     while True:
         try:
+            prev_errors = _error_count
             await _fetch_and_persist()
+
+            # Check for drawdown alerts
+            if _live_account:
+                for engine_key, engine_data in _live_account.items():
+                    if isinstance(engine_data, dict):
+                        today_pnl = engine_data.get("today_pnl", 0)
+                        total_assets = engine_data.get("total_assets", 0)
+                        if total_assets > 0 and today_pnl / total_assets < alert_threshold_drawdown:
+                            now = time.time()
+                            if now - last_alert_time["drawdown"] > 3600:  # Alert every hour max
+                                try:
+                                    from backend.factors.routes_notifications import _add_notification
+                                    _add_notification(
+                                        type="drawdown_alert",
+                                        title=f"Drawdown Alert: {engine_key}",
+                                        message=f"Today's PnL: {today_pnl:.0f} ({today_pnl/total_assets*100:.2f}%) exceeds {alert_threshold_drawdown*100}% threshold",
+                                        level="critical",
+                                    )
+                                except Exception:
+                                    pass
+                                last_alert_time["drawdown"] = now
+
+            # Connection recovered alert
+            if _error_count == 0 and prev_errors > 0 and not was_connected:
+                try:
+                    from backend.factors.routes_notifications import _add_notification
+                    _add_notification(
+                        type="connection_restored",
+                        title="QMT Connection Restored",
+                        message=f"Successfully reconnected to trading terminal",
+                        level="info",
+                    )
+                except Exception:
+                    pass
+                was_connected = True
+
         except Exception as e:
             global _error_count
             _error_count += 1
+            was_connected = False
+
+            # Alert on persistent connection failure
+            if _error_count == 3 or _error_count % 30 == 0:
+                now = time.time()
+                if now - last_alert_time["connection"] > 600:  # Alert every 10 min max
+                    try:
+                        from backend.factors.routes_notifications import _add_notification
+                        _add_notification(
+                            type="connection_lost",
+                            title="QMT Connection Lost",
+                            message=f"Trading terminal unreachable ({_error_count} consecutive failures): {e}",
+                            level="critical",
+                        )
+                    except Exception:
+                        pass
+                    last_alert_time["connection"] = now
+
             if _error_count <= 3 or _error_count % 60 == 0:
                 logger.warning(f"QMT fetch loop error: {e}")
+
         await asyncio.sleep(interval)
 
 
