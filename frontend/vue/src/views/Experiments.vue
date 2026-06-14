@@ -110,9 +110,9 @@ async function loadData() {
       tasksApi.list(),
       modelsApi.list(),
     ])
-    const tasks = (taskResp as any).tasks || []
+    const tasks = Array.isArray(taskResp) ? taskResp : (taskResp as any).tasks || []
     const trainingTasks = tasks.filter((t: Task) => t.type === 'training')
-    const rawModels = (modelResp as any).models || []
+    const rawModels = Array.isArray(modelResp) ? modelResp : (modelResp as any).models || []
     models.value = rawModels
 
     experiments.value = trainingTasks.map((t: Task) => {

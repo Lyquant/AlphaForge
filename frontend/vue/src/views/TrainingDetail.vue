@@ -222,7 +222,7 @@ onMounted(async () => {
   if (activeTab.value === 'performance') nextTick(renderCharts)
 })
 
-function goBack() { router.push('/strategies') }
+function goBack() { router.push('/experiments') }
 function viewModel(id: string) { router.push(`/model/${id}`) }
 </script>
 
@@ -307,7 +307,7 @@ function viewModel(id: string) { router.push(`/model/${id}`) }
 
   <div v-else class="empty-page">
     <p>Training not found</p>
-    <button class="btn btn-sm" @click="goBack">Back to Strategies</button>
+    <button class="btn btn-sm" @click="goBack">Back to Experiments</button>
   </div>
 </template>
 

@@ -234,6 +234,11 @@ onBeforeUnmount(() => {
   tradeChart?.dispose()
 })
 
+function fmtRatio(n: number | null | undefined) {
+  if (n == null) return '—'
+  return n.toFixed(2)
+}
+
 function fmtPct(n: number | null | undefined) {
   if (n == null) return '—'
   return n.toFixed(2) + '%'
@@ -267,7 +272,7 @@ function fmtDur(s: number | null) {
     <template v-if="!loading && model">
       <!-- Metrics -->
       <div class="metrics-row">
-        <div class="metric-card"><span class="metric-label">Sharpe</span><span class="metric-value">{{ fmtPct(model.metrics?.sharpe) }}</span></div>
+        <div class="metric-card"><span class="metric-label">Sharpe</span><span class="metric-value">{{ fmtRatio(model.metrics?.sharpe) }}</span></div>
         <div class="metric-card"><span class="metric-label">Annual Return</span><span class="metric-value">{{ fmtPct(model.metrics?.annual_return) }}</span></div>
         <div class="metric-card"><span class="metric-label">Max Drawdown</span><span class="metric-value">{{ fmtPct(model.metrics?.max_drawdown) }}</span></div>
         <div class="metric-card"><span class="metric-label">Win Rate</span><span class="metric-value">{{ fmtPct(model.metrics?.win_rate) }}</span></div>
@@ -321,7 +326,7 @@ function fmtDur(s: number | null) {
                 <tr v-for="r in runs" :key="r.id">
                   <td class="mono">{{ r.run_name.slice(0, 20) }}</td>
                   <td><span class="status-badge" :class="r.status">{{ r.status }}</span></td>
-                  <td>{{ fmtPct(r.sharpe) }}</td>
+                  <td>{{ fmtRatio(r.sharpe) }}</td>
                   <td :class="r.annual_return >= 0 ? 'positive' : 'negative'">{{ fmtPct(r.annual_return) }}</td>
                   <td class="negative">{{ fmtPct(r.max_drawdown) }}</td>
                   <td>{{ fmtPct(r.win_rate) }}</td>

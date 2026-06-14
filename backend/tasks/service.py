@@ -142,39 +142,41 @@ def retry_task(task_id: str) -> TaskResponse | None:
 
 def task_stats() -> TaskStats:
     from backend.core.db import query
+    from backend.tasks.models import TaskStatsByType
     # Use SQL aggregation instead of loading all tasks into memory
     type_rows = query(
         "SELECT type, status, COUNT(*) as c FROM tasks GROUP BY type, status"
     )
-    total_rows = query("SELECT COUNT(*) as c FROM tasks")
-    running_rows = query("SELECT COUNT(*) as c FROM tasks WHERE status IN ('running','assigned')")
-    queued_rows = query("SELECT COUNT(*) as c FROM tasks WHERE status = 'queued'")
+    total_rows = query("SELECT COUNT(*) as total FROM tasks")
+    recent_rows = query("SELECT COUNT(*) as c FROM tasks WHERE status = 'completed' AND completed_at > NOW() - INTERVAL '24 hours'")
 
-    total = total_rows[0]["c"] if total_rows else 0
-    running = running_rows[0]["c"] if running_rows else 0
-    queued = queued_rows[0]["c"] if queued_rows else 0
+    total = int(total_rows[0]["total"]) if total_rows else 0
+    recent_completed = int(recent_rows[0]["c"]) if recent_rows else 0
 
-    types = {}
+    by_type_map = {}
+    by_status = {}
     for r in type_rows:
         t = r["type"]
-        if t not in types:
-            types[t] = {"total": 0, "running": 0, "completed": 0, "failed": 0, "queued": 0}
-        types[t]["total"] += r["c"]
+        if t not in by_type_map:
+            by_type_map[t] = {"total": 0, "running": 0, "completed": 0, "failed": 0}
+        by_type_map[t]["total"] += r["c"]
         status = r["status"]
         if status in ("running", "assigned"):
-            types[t]["running"] += r["c"]
+            by_type_map[t]["running"] += r["c"]
         elif status == "completed":
-            types[t]["completed"] += r["c"]
+            by_type_map[t]["completed"] += r["c"]
         elif status == "failed":
-            types[t]["failed"] += r["c"]
-        elif status == "queued":
-            types[t]["queued"] += r["c"]
+            by_type_map[t]["failed"] += r["c"]
+        by_status[status] = by_status.get(status, 0) + r["c"]
+
+    by_type = [TaskStatsByType(type=k, **v) for k, v in by_type_map.items()]
 
     return TaskStats(
-        total=total, running=running, queued=queued,
-        completed=sum(t["completed"] for t in types.values()),
-        failed=sum(t["failed"] for t in types.values()),
-        types=[{"type": k, **v} for k, v in types.items()],
+        total_tasks=total,
+        by_type=by_type,
+        by_status=by_status,
+        recent_completed=recent_completed,
+        avg_duration_by_type={},
     )
 
 
