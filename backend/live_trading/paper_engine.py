@@ -323,7 +323,9 @@ def execute_rebalance(
 ) -> list[dict]:
     """Rebalance paper account to target stock weights.
 
-    Strategy: sell non-targets, buy targets with equal dollar allocation.
+    A-share T+1 compliant: positions bought today cannot be sold until next day.
+
+    Strategy: sell non-targets (T+1 eligible), buy targets with equal dollar allocation.
 
     Returns:
         List of executed orders.
@@ -332,29 +334,43 @@ def execute_rebalance(
     state = state_mgr.load()
 
     cash = state["cash"]
-    positions: dict[str, dict] = state["positions"]  # {symbol: {qty, avg_cost}}
+    positions: dict[str, dict] = state["positions"]  # {symbol: {qty, avg_cost, buy_date}}
     target_symbols = set(target_stocks.keys())
     orders = []
 
-    # 1. Sell positions not in target
+    # 1. Sell positions not in target (T+1 check: only sell if bought before today)
     for symbol in list(positions.keys()):
         if symbol not in target_symbols:
-            price = price_map.get(symbol, 0)
-            if price > 0:
-                qty = positions[symbol]["qty"]
-                proceeds = qty * price * (1 - COST_RATE)
-                cash += proceeds
+            pos = positions[symbol]
+            buy_date = pos.get("buy_date", "")
+            # T+1: only sell if buy_date < trade_date
+            available = pos["qty"] if buy_date < trade_date else 0
+            if available > 0:
+                price = price_map.get(symbol, 0)
+                if price > 0:
+                    proceeds = available * price * (1 - COST_RATE)
+                    cash += proceeds
+                    orders.append({
+                        "date": trade_date,
+                        "symbol": symbol,
+                        "side": "sell",
+                        "qty": available,
+                        "price": price,
+                        "proceeds": round(proceeds, 2),
+                        "cost": round(available * price * COST_RATE, 2),
+                        "pnl": round((price - pos["avg_cost"]) * available - available * price * COST_RATE, 2),
+                    })
+                    del positions[symbol]
+            elif available == 0 and pos["qty"] > 0:
+                # T+1 restricted: mark as unavailable today
                 orders.append({
                     "date": trade_date,
                     "symbol": symbol,
-                    "side": "sell",
-                    "qty": qty,
-                    "price": price,
-                    "proceeds": round(proceeds, 2),
-                    "cost": round(qty * price * COST_RATE, 2),
-                    "pnl": round((price - positions[symbol]["avg_cost"]) * qty - qty * price * COST_RATE, 2),
+                    "side": "sell_blocked_t1",
+                    "qty": pos["qty"],
+                    "price": price_map.get(symbol, 0),
+                    "reason": f"T+1 restricted (bought {buy_date})",
                 })
-                del positions[symbol]
 
     # 2. Buy target stocks with equal dollar allocation
     if target_symbols:
@@ -373,8 +389,9 @@ def execute_rebalance(
                             total_qty = old["qty"] + qty
                             old["avg_cost"] = (old["qty"] * old["avg_cost"] + qty * price) / total_qty
                             old["qty"] = total_qty
+                            old["buy_date"] = trade_date  # New shares have today's buy date
                         else:
-                            positions[symbol] = {"qty": qty, "avg_cost": price}
+                            positions[symbol] = {"qty": qty, "avg_cost": price, "buy_date": trade_date}
                         orders.append({
                             "date": trade_date,
                             "symbol": symbol,
@@ -391,14 +408,18 @@ def execute_rebalance(
     for symbol, pos in positions.items():
         current_price = price_map.get(symbol, pos["avg_cost"])
         market_value = pos["qty"] * current_price
+        buy_date = pos.get("buy_date", "")
+        available = pos["qty"] if buy_date < trade_date else 0
         total_value += market_value
         position_list.append({
             "symbol": symbol,
             "qty": pos["qty"],
+            "available_qty": available,
             "avg_cost": round(pos["avg_cost"], 4),
             "current_price": current_price,
             "market_value": round(market_value, 2),
             "unrealized_pnl": round((current_price - pos["avg_cost"]) * pos["qty"], 2),
+            "buy_date": buy_date,
         })
 
     # 4. Record orders
