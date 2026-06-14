@@ -8,58 +8,48 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Optional
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
-# In-memory cache
+# In-memory cache (supplementary to DB)
 _live_positions: list[dict] = []
 _live_orders: list[dict] = []
-_live_account: dict = {}  # {"live": ..., "paper": ...}
+_live_account: dict = {}
 _last_fetch: float = 0
 _last_success: float = 0
 _error_count: int = 0
 
 
 def get_qmt_url() -> str:
+    """Resolve QMT URL: system_settings > env > fallback."""
     import os
-    from pathlib import Path
-
-    env_url = os.environ.get("QMT_URL")
+    try:
+        from backend.core.db import query
+        rows = query("SELECT value FROM system_settings WHERE key = 'data'")
+        if rows:
+            val = rows[0]["value"]
+            if isinstance(val, str):
+                val = json.loads(val)
+            url = val.get("qmt_url")
+            if url:
+                return url.rstrip("/")
+    except Exception:
+        pass
+    env_url = os.environ.get("QMT_URL") or os.environ.get("QMT_TERMINAL_URL")
     if env_url:
         return env_url.rstrip("/")
+    return "http://localhost:9000"
 
-    # Fallback to data source config
-    sources_path = Path(__file__).parent.parent.parent / "server" / "data" / "data_config" / "sources.json"
-    if sources_path.exists():
-        import json
-        try:
-            with open(sources_path) as f:
-                sources = json.load(f)
-            for s in sources.values():
-                if s.get("source_type") == "qmt":
-                    url = s.get("config", {}).get("qmt_url")
-                    if url:
-                        return url.rstrip("/")
-        except (json.JSONDecodeError, KeyError):
-            pass
-    return os.environ.get("QMT_TERMINAL_URL", "http://localhost:9000").rstrip("/")
-
-
-# ------------------------------------------------------------------
-# Fetch + persist
-# ------------------------------------------------------------------
 
 async def _fetch_and_persist():
-    """单次完整拉取：交易状态 + 模拟盘数据 → 写入服务端本地 DB。"""
+    """Pull trading data from QMT terminal and persist to DB."""
     global _last_fetch, _last_success, _error_count, _live_positions, _live_orders, _live_account
 
     qmt_url = get_qmt_url()
     _last_fetch = time.time()
 
-    # 拉取实盘+模拟盘统一数据
     from backend.core.config import get_qmt_headers
     async with httpx.AsyncClient(timeout=10) as client:
         try:
@@ -80,12 +70,14 @@ async def _fetch_and_persist():
         except Exception:
             account = {}
 
-    # 持久化到服务端本地 DB
+    # Persist to DB
     if positions:
         try:
             from backend.live_trading.repository import upsert_position
             for pos in positions:
-                upsert_position(pos)
+                account_type = pos.get("account_type", "live")
+                account_id = pos.get("account_id", pos.get("account", ""))
+                upsert_position({**pos, "account_type": account_type, "account_id": account_id})
         except Exception as e:
             logger.warning(f"Persist positions failed: {e}")
 
@@ -93,20 +85,24 @@ async def _fetch_and_persist():
         try:
             from backend.live_trading.repository import insert_order
             for order in orders:
-                insert_order(order)
+                account_type = order.get("account_type", "live")
+                account_id = order.get("account_id", order.get("account", ""))
+                insert_order({**order, "account_type": account_type, "account_id": account_id})
         except Exception as e:
             logger.warning(f"Persist orders failed: {e}")
 
     if account:
         try:
             from backend.live_trading.repository import insert_account
-            for engine_data in account.values():
+            for engine_key, engine_data in account.items():
                 if isinstance(engine_data, dict):
-                    insert_account(engine_data)
+                    account_type = engine_data.get("account_type", "paper" if "paper" in engine_key else "live")
+                    account_id = engine_data.get("account_id", engine_key)
+                    insert_account({**engine_data, "account_type": account_type, "account_id": account_id})
         except Exception as e:
             logger.warning(f"Persist account failed: {e}")
 
-    # 更新内存缓存
+    # Update in-memory cache
     _live_positions[:] = positions
     _live_orders[:] = orders
     _live_account = account
@@ -115,10 +111,6 @@ async def _fetch_and_persist():
 
     logger.debug(f"QMT fetch: {len(positions)} positions, {len(orders)} orders from {qmt_url}")
 
-
-# ------------------------------------------------------------------
-# Background task
-# ------------------------------------------------------------------
 
 async def _fetch_loop(interval: int = 30):
     """Periodically pull trading data from QMT terminal."""
@@ -135,6 +127,5 @@ async def _fetch_loop(interval: int = 30):
 
 def start_fetcher(interval: int = 30):
     """Start background QMT data fetching (called from app lifespan)."""
-    import asyncio
     asyncio.create_task(_fetch_loop(interval))
     logger.info(f"QMT fetcher started (interval={interval}s)")
