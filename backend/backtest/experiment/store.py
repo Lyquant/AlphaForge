@@ -270,7 +270,10 @@ class ExperimentDB:
                 for expr, v in metric_filter.items():
                     parts = expr.rsplit(" ", 1)
                     mname = parts[0] if len(parts) == 2 else expr
-                    op = parts[1] if len(parts) == 2 else "="
+                    raw_op = parts[1] if len(parts) == 2 else "="
+                    # Whitelist operators to prevent SQL injection
+                    allowed_ops = {"=", ">", "<", ">=", "<=", "!="}
+                    op = raw_op if raw_op in allowed_ops else "="
                     conditions.append(
                         f"EXISTS (SELECT 1 FROM run_metrics rm "
                         f"WHERE rm.run_id = r.id AND rm.metric_name = %s AND rm.metric_value {op} %s)"
