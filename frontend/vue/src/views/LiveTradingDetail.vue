@@ -61,6 +61,7 @@ const loading = ref(false)
 const autoRefresh = ref(true)
 const refreshTimer = ref<ReturnType<typeof setInterval> | null>(null)
 const pnlHistory = ref<Array<{ timestamp: string; total_assets: number }>>([])
+const connectionStatus = ref<{ terminal_connected: boolean; terminal_url: string; fetcher_age_seconds: number | null } | null>(null)
 let chart: echarts.ECharts | null = null
 
 const totalPnl = computed(() => account.value?.total_pnl ?? 0)
@@ -84,6 +85,14 @@ async function fetchData() {
     orders.value = ((ordRes as any).orders || []).slice().reverse()
     account.value = (acctRes as any).account
     strategies.value = (stratRes as any).strategies || []
+
+    // Fetch connection status
+    try {
+      const connRes = await liveApi.connection()
+      connectionStatus.value = connRes as any
+    } catch(e) {
+      connectionStatus.value = null
+    }
 
     try {
       const pnlRes = await liveApi.pnl(accountId.value).catch(() => ({ pnl: [] }))
@@ -176,7 +185,16 @@ onUnmounted(() => {
 <template>
   <div>
     <div class="page-header">
-      <h2>Account {{ accountId }}</h2>
+      <div class="header-left">
+        <h2>Account {{ accountId }}</h2>
+        <span v-if="connectionStatus" class="conn-status" :class="connectionStatus.terminal_connected ? 'ok' : 'fail'">
+          <span class="conn-dot"></span>
+          {{ connectionStatus.terminal_connected ? 'Terminal Connected' : 'Terminal Disconnected' }}
+          <template v-if="connectionStatus.fetcher_age_seconds != null">
+            · Data age: {{ connectionStatus.fetcher_age_seconds }}s
+          </template>
+        </span>
+      </div>
       <div class="header-actions">
         <router-link to="/live-trading" class="btn btn-sm">← Back to Accounts</router-link>
         <label class="toggle-label">
@@ -317,6 +335,14 @@ onUnmounted(() => {
 .status-dot.off { background: #6b7280; }
 
 .empty { color: var(--text2); text-align: center; padding: 20px; font-size: 12px; }
+
+.header-left { display: flex; align-items: center; gap: 12px; }
+.conn-status { font-size: 11px; display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 4px; }
+.conn-status.ok { background: #d1fae5; color: #065f46; }
+.conn-status.fail { background: #fee2e2; color: #991b1b; }
+.conn-dot { width: 6px; height: 6px; border-radius: 50%; }
+.conn-status.ok .conn-dot { background: #059669; }
+.conn-status.fail .conn-dot { background: #dc2626; }
 
 .btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; text-decoration: none; }
 .btn:hover { opacity: 0.85; }

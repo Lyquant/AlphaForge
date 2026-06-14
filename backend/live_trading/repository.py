@@ -14,9 +14,13 @@ def upsert_position(pos: dict) -> None:
 
 
 def insert_order(order: dict) -> None:
+    """Upsert order by (order_id, account_type, account_id) to avoid duplicates
+    from repeated fetcher polling."""
     execute(
         """INSERT INTO live_orders (order_id, symbol, account_type, account_id, data, created_at)
-           VALUES (%s,%s,%s,%s,%s,NOW())""",
+           VALUES (%s,%s,%s,%s,%s,NOW())
+           ON CONFLICT (order_id, account_type, account_id)
+           DO UPDATE SET data=EXCLUDED.data, updated_at=NOW()""",
         (order.get("order_id", ""), order.get("symbol", ""), order.get("account_type", "live"), order.get("account_id", ""), json.dumps(order)),
     )
     execute("DELETE FROM live_orders WHERE id NOT IN (SELECT id FROM live_orders ORDER BY id DESC LIMIT 5000)")

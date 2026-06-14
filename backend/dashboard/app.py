@@ -96,6 +96,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"System settings migration skipped: {e}")
 
+    # Run live trading indexes migration
+    try:
+        from pathlib import Path
+        from backend.core.db import execute
+        sql_file = Path(__file__).resolve().parent.parent / "auth" / "migrations" / "003_live_trading_indexes.sql"
+        if sql_file.exists():
+            execute(sql_file.read_text())
+            logger.info("Live trading indexes initialized")
+    except Exception as e:
+        logger.warning(f"Live trading indexes migration skipped: {e}")
+
     from backend.system.health import start_health_monitor
     start_health_monitor()
     try:

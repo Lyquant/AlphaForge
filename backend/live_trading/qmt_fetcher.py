@@ -94,12 +94,24 @@ async def _fetch_and_persist():
 
     if account:
         try:
-            from backend.live_trading.repository import insert_account
+            from backend.live_trading.repository import insert_account, insert_pnl
             for engine_key, engine_data in account.items():
                 if isinstance(engine_data, dict):
                     account_type = engine_data.get("account_type", "paper" if "paper" in engine_key else "live")
                     account_id = engine_data.get("account_id", engine_key)
                     insert_account({**engine_data, "account_type": account_type, "account_id": account_id})
+                    # Also snapshot PnL for equity curve
+                    total_pnl = engine_data.get("total_pnl", engine_data.get("today_pnl", 0))
+                    if total_pnl or engine_data.get("total_assets"):
+                        insert_pnl({
+                            "account_type": account_type,
+                            "account_id": account_id,
+                            "total_assets": engine_data.get("total_assets", 0),
+                            "daily_pnl": total_pnl,
+                            "total_pnl": total_pnl,
+                            "cash": engine_data.get("cash", 0),
+                            "market_value": engine_data.get("market_value", 0),
+                        })
         except Exception as e:
             logger.warning(f"Persist account failed: {e}")
 

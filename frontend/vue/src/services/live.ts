@@ -9,4 +9,5 @@ export const liveApi = {
   positions: (accountId?: string) => api.get('/live/positions', { params: accountId ? { account_id: accountId } : undefined }),
   pnl: (accountId?: string) => api.get('/live/pnl', { params: accountId ? { account_id: accountId } : undefined }),
   strategies: (accountId: string) => api.get('/live/strategies', { params: { account_id: accountId } }),
+  connection: () => api.get('/live/connection'),
 }
