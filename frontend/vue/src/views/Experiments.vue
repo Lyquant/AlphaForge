@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { tasksApi } from '../services/tasks'
 import { modelsApi } from '../services/ml'
@@ -29,6 +29,7 @@ const models = ref<Model[]>([])
 const loading = ref(true)
 const statusFilter = ref<string>('')
 const envFilter = ref<string>('')
+const pollTimer = ref<ReturnType<typeof setInterval> | null>(null)
 
 // ── Create experiment form ──
 const showCreateForm = ref(false)
@@ -167,7 +168,15 @@ async function createTraining() {
   } catch(e) { console.error('Failed to create training task:', e) }
 }
 
-onMounted(loadData)
+onMounted(() => {
+  loadData()
+  pollTimer.value = setInterval(() => {
+    const hasRunning = experiments.value.some(e => e.status === 'running' || e.status === 'queued')
+    if (hasRunning) loadData()
+  }, 5000)
+})
+
+onUnmounted(() => { if (pollTimer.value) clearInterval(pollTimer.value) })
 </script>
 
 <template>

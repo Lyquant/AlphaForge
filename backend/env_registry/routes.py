@@ -107,3 +107,36 @@ async def api_disable_env(name: str):
     if not env:
         raise HTTPException(status_code=404, detail=f"Environment {name} not found")
     return env.to_dict()
+
+
+@router.post("/{name}/test")
+async def api_test_env(name: str):
+    """Test an environment by importing its module and checking dependencies."""
+    env = get_env(name)
+    if not env:
+        raise HTTPException(status_code=404, detail=f"Environment {name} not found")
+
+    result = {"name": name, "enabled": env.enabled, "status": "ok", "issues": []}
+
+    # Check if module can be imported
+    if env.module_path:
+        try:
+            import importlib
+            mod = importlib.import_module(env.module_path)
+            result["module"] = "loaded"
+        except ImportError as e:
+            result["module"] = "failed"
+            result["issues"].append(f"Cannot import {env.module_path}: {e}")
+
+    # Check dependencies
+    for dep in (env.dependencies or []):
+        try:
+            import importlib
+            importlib.import_module(dep)
+        except ImportError:
+            result["issues"].append(f"Missing dependency: {dep}")
+
+    if result["issues"]:
+        result["status"] = "warning"
+
+    return result
