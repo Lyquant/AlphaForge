@@ -107,6 +107,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Live trading indexes migration skipped: {e}")
 
+    # Run factor workflow migration
+    try:
+        from pathlib import Path
+        from backend.core.db import execute
+        sql_file = Path(__file__).resolve().parent.parent / "auth" / "migrations" / "004_factor_workflow.sql"
+        if sql_file.exists():
+            execute(sql_file.read_text())
+            logger.info("Factor workflow initialized")
+    except Exception as e:
+        logger.warning(f"Factor workflow migration skipped: {e}")
+
     from backend.system.health import start_health_monitor
     start_health_monitor()
     try:

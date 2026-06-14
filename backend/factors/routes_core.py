@@ -295,3 +295,72 @@ def get_factor_detail(factor_name: str):
         "peer_correlation": peer_corr,
         "ls_summary": ls_summary,
     }
+
+
+# ── Factor Workflow (publish to production) ───────────────────────
+
+VALID_STAGES = ["discovery", "evaluation", "backtest", "approved", "production"]
+STAGE_TRANSITIONS = {
+    "discovery": ["evaluation"],
+    "evaluation": ["backtest"],
+    "backtest": ["approved", "evaluation"],
+    "approved": ["production", "backtest"],
+    "production": ["approved"],
+}
+
+
+@router.patch("/workflow/{factor_name}")
+def update_workflow_stage(factor_name: str, stage: str = Query(...), reason: str = Query("")):
+    """Advance a factor through the workflow: discovery → evaluation → backtest → approved → production."""
+    if stage not in VALID_STAGES:
+        raise HTTPException(status_code=400, detail=f"Invalid stage: {stage}. Valid: {VALID_STAGES}")
+
+    rows = query("SELECT workflow_stage FROM factor_library WHERE factor_name = %s", (factor_name,))
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Factor {factor_name} not found")
+
+    current_stage = rows[0].get("workflow_stage", "discovery") or "discovery"
+    allowed = STAGE_TRANSITIONS.get(current_stage, [])
+    if stage not in allowed:
+        raise HTTPException(status_code=400, detail=f"Cannot transition from {current_stage} to {stage}. Allowed: {allowed}")
+
+    now = datetime.now(UTC)
+    execute("UPDATE factor_library SET workflow_stage = %s WHERE factor_name = %s", (stage, factor_name))
+    if stage == "production":
+        execute("UPDATE factor_library SET published_at = %s WHERE factor_name = %s", (now, factor_name))
+
+    execute(
+        "INSERT INTO factor_workflow_history (factor_name, from_stage, to_stage, reason) VALUES (%s, %s, %s, %s)",
+        (factor_name, current_stage, stage, reason),
+    )
+
+    return {"ok": True, "factor_name": factor_name, "from": current_stage, "to": stage}
+
+
+@router.get("/workflow/{factor_name}")
+def get_workflow_history(factor_name: str):
+    """Get workflow history for a factor."""
+    rows = query(
+        "SELECT from_stage, to_stage, reason, created_by, created_at FROM factor_workflow_history "
+        "WHERE factor_name = %s ORDER BY created_at DESC LIMIT 50",
+        (factor_name,),
+    )
+    return {"factor_name": factor_name, "history": [dict(r) for r in (rows or [])]}
+
+
+@router.get("/workflow")
+def list_factors_by_stage(stage: str = Query("", description="Filter by stage")):
+    """List factors grouped by workflow stage."""
+    if stage and stage in VALID_STAGES:
+        rows = query("SELECT factor_name, category, workflow_stage FROM factor_library WHERE workflow_stage = %s ORDER BY factor_name", (stage,))
+    else:
+        rows = query("SELECT factor_name, category, workflow_stage FROM factor_library ORDER BY workflow_stage, factor_name")
+
+    by_stage = {}
+    for r in rows:
+        s = r.get("workflow_stage") or "discovery"
+        if s not in by_stage:
+            by_stage[s] = []
+        by_stage[s].append({"factor_name": r["factor_name"], "category": r.get("category", "")})
+
+    return {"stages": by_stage}
