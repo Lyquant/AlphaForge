@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 
 import numpy as np
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from backend.factors.services import (
     _infer_category, _describe_factor, _resolve_factor_formula,
