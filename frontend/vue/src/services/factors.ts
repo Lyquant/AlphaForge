@@ -73,7 +73,7 @@ export const factorsApi = {
 
   // Workflow Stage
   updateWorkflowStage: (factorName: string, stage: string) =>
-    api.patch(`/factor/workflow-stage/${encodeURIComponent(factorName)}`, null, { params: { stage } }),
+    api.patch(`/factor/workflow/${encodeURIComponent(factorName)}`, null, { params: { stage } }),
 
   // Save Pool — persist selected stocks from combination/backtest as a stock pool
   savePool: (data: { name: string; description?: string; stock_pool?: string }) =>
