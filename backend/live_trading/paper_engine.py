@@ -20,6 +20,7 @@ Usage:
 import json
 import logging
 import os
+import threading
 from datetime import datetime, date
 from typing import Optional
 
@@ -27,6 +28,17 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+
+# Per-account lock to prevent concurrent read-modify-write races
+_account_locks: dict[str, threading.Lock] = {}
+_locks_lock = threading.Lock()
+
+
+def _account_lock(account_id: str) -> threading.Lock:
+    with _locks_lock:
+        if account_id not in _account_locks:
+            _account_locks[account_id] = threading.Lock()
+        return _account_locks[account_id]
 
 from backend.core.db import execute, execute_one, query
 from backend.factors.combiner import combine_factors
@@ -692,7 +704,18 @@ async def execute_today(account_id: str):
 
     Computes current factor signals and rebalances the portfolio.
     Call this daily (e.g. via cron after market close).
+    Uses per-account lock to prevent concurrent read-modify-write races.
     """
+    lock = _account_lock(account_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Another execution is in progress for this account")
+    try:
+        return _execute_today_inner(account_id)
+    finally:
+        lock.release()
+
+
+def _execute_today_inner(account_id: str):
     config = PaperStrategyConfig.load(account_id)
     if not config:
         raise HTTPException(status_code=400, detail="No strategy deployed. Use /deploy first.")

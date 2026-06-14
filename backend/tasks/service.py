@@ -142,9 +142,40 @@ def retry_task(task_id: str) -> TaskResponse | None:
 
 def task_stats() -> TaskStats:
     from backend.core.db import query
-    rows = query("SELECT * FROM tasks")
-    all_tasks = [_row_to_task(r) for r in rows]
-    return _compute_stats(all_tasks)
+    # Use SQL aggregation instead of loading all tasks into memory
+    type_rows = query(
+        "SELECT type, status, COUNT(*) as c FROM tasks GROUP BY type, status"
+    )
+    total_rows = query("SELECT COUNT(*) as c FROM tasks")
+    running_rows = query("SELECT COUNT(*) as c FROM tasks WHERE status IN ('running','assigned')")
+    queued_rows = query("SELECT COUNT(*) as c FROM tasks WHERE status = 'queued'")
+
+    total = total_rows[0]["c"] if total_rows else 0
+    running = running_rows[0]["c"] if running_rows else 0
+    queued = queued_rows[0]["c"] if queued_rows else 0
+
+    types = {}
+    for r in type_rows:
+        t = r["type"]
+        if t not in types:
+            types[t] = {"total": 0, "running": 0, "completed": 0, "failed": 0, "queued": 0}
+        types[t]["total"] += r["c"]
+        status = r["status"]
+        if status in ("running", "assigned"):
+            types[t]["running"] += r["c"]
+        elif status == "completed":
+            types[t]["completed"] += r["c"]
+        elif status == "failed":
+            types[t]["failed"] += r["c"]
+        elif status == "queued":
+            types[t]["queued"] += r["c"]
+
+    return TaskStats(
+        total=total, running=running, queued=queued,
+        completed=sum(t["completed"] for t in types.values()),
+        failed=sum(t["failed"] for t in types.values()),
+        types=[{"type": k, **v} for k, v in types.items()],
+    )
 
 
 def _compute_stats(all_tasks: list[dict]) -> TaskStats:
