@@ -32,8 +32,9 @@ router = APIRouter()
 # Shared compute state — imported from routes_compute
 _jobs: dict[str, dict] = {}
 
-# Thread pool for background analysis jobs (max 3 concurrent)
-_analysis_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='factor-analysis')
+# Thread pool for background analysis jobs
+from backend.factors.config import get_factor_setting
+_analysis_pool = ThreadPoolExecutor(max_workers=get_factor_setting("analysis_pool_workers", 3), thread_name_prefix='factor-analysis')
 
 # Lock for batch analysis state (prevents concurrent batch runs)
 _batch_lock = threading.Lock()

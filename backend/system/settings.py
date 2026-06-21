@@ -31,6 +31,7 @@ router = APIRouter(prefix="/api/system/settings", tags=["system-settings"])
 
 _DEFAULT_DATA: dict[str, Any] = {
     "qmt_url": "http://localhost:9000",
+    "stock_pool": "qmt_沪深A股",     # Default stock pool for data sync
     "frequencies": {
         "daily":   {"auto_sync": True, "retention_days": 730},
         "minute":  {"auto_sync": True, "retention_days": 90},
@@ -40,6 +41,17 @@ _DEFAULT_DATA: dict[str, Any] = {
         "daily_bars":  {"primary": "qmt", "fallbacks": ["akshare", "baostock"]},
         "minute_bars": {"primary": "qmt", "fallbacks": []},
         "fundamental": {"primary": "akshare", "fallbacks": ["baostock"]},
+    },
+    "schedule": {
+        "sync_time_utc": "08:00",   # 16:00 CST = 08:00 UTC
+        "sync_on_weekend": False,
+        "sync_on_startup": True,    # Run sync once on startup
+    },
+    "sync_limits": {
+        "batch_size": 50,           # Symbols per batch
+        "request_delay_seconds": 0.1,  # Delay between requests
+        "max_concurrent_requests": 5,  # Max parallel HTTP requests
+        "http_timeout_seconds": 30,    # Per-request timeout
     },
 }
 
@@ -96,6 +108,93 @@ _DEFAULT_FACTOR: dict[str, Any] = {
         "enable_genetic_programming": True,
         "enable_sse_notifications": True,
     },
+    "data_retention": {
+        "factor_values_years": 2,
+        "factor_ic_timeseries_years": 1,
+        "factor_compression_months": 6,
+        "live_factor_ic_days": 30,
+        "factor_monitoring_log_days": 30,
+        "factor_alerts_days": 90,
+    },
+    "monitoring": {
+        "lookback_days": 60,
+        "alert_threshold_warning": 0.5,
+        "alert_threshold_critical": 1.0,
+    },
+    "fama_macbeth": {
+        "winsorize_pct": 1.0,
+        "max_factors_per_regression": 20,
+    },
+    "multiple_testing": {
+        "alpha": 0.05,
+        "method": "bh",
+    },
+    "synthesis": {
+        "evolution_generations": 20,
+        "evolution_population": 50,
+        "mutation_rate": 0.1,
+        "crossover_rate": 0.7,
+    },
+    "notifications": {
+        "max_notifications": 200,
+        "poll_interval_seconds": 2,
+    },
+}
+
+_DEFAULT_TRADING: dict[str, Any] = {
+    "qmt_fetcher": {
+        "fetch_interval_seconds": 30,
+        "alert_threshold_drawdown": -0.05,
+        "drawdown_cooldown_seconds": 3600,
+        "connection_alert_cooldown_seconds": 600,
+        "timeout_seconds": 10,
+    },
+    "paper": {
+        "cost_rate": 0.001,
+        "cash_buffer_pct": 0.05,
+        "top_n": 3,
+        "initial_capital": 1_000_000.0,
+    },
+    "risk_control": {
+        "max_order_amount": 500_000,
+        "max_position_ratio": 0.10,
+        "max_daily_loss": 50_000,
+        "max_positions": 20,
+    },
+    "proxy": {
+        "ttl_seconds": 15,
+        "timeout_seconds": 10,
+    },
+}
+
+_DEFAULT_BACKTEST: dict[str, Any] = {
+    "initial_capital": 1_000_000.0,
+    "cost": {
+        "commission_rate": 0.00025,
+        "commission_min": 5.0,
+        "stamp_duty_rate": 0.0005,
+        "transfer_fee_rate": 0.00001,
+        "slippage_rate": 0.001,
+    },
+    "engine": {
+        "top_n": 30,
+        "benchmark": "000300",
+    },
+}
+
+_DEFAULT_WORKER: dict[str, Any] = {
+    "poll_interval_seconds": 3,
+    "heartbeat_interval_seconds": 30,
+    "max_errors": 20,
+    "task_timeout_seconds": 3600,
+}
+
+_DEFAULT_AUTH: dict[str, Any] = {
+    "token_expiry_hours": 24,
+    "token_expiry_remember_days": 7,
+    "rate_limit_max": 10,
+    "rate_limit_window_seconds": 60,
+    "bcrypt_rounds": 12,
 }
 
 _DEFAULT_SYSTEM: dict[str, Any] = {
@@ -108,11 +207,21 @@ _DEFAULT_SYSTEM: dict[str, Any] = {
         "minute_data_retention_days": 90,
         "daily_data_retention_days": 3650,
     },
+    "worker": {
+        "poll_interval_seconds": 3,
+        "heartbeat_interval_seconds": 30,
+        "max_errors": 20,
+        "task_timeout_seconds": 3600,
+    },
 }
 
 _DEFAULTS = {
     "data": _DEFAULT_DATA,
     "factor": _DEFAULT_FACTOR,
+    "trading": _DEFAULT_TRADING,
+    "backtest": _DEFAULT_BACKTEST,
+    "worker": _DEFAULT_WORKER,
+    "auth": _DEFAULT_AUTH,
     "system": _DEFAULT_SYSTEM,
 }
 
@@ -128,8 +237,15 @@ class SourceConfig(BaseModel):
     primary: str = "qmt"
     fallbacks: list[str] = Field(default_factory=list)
 
+class SyncLimits(BaseModel):
+    batch_size: int = Field(default=50, ge=1, le=500)
+    request_delay_seconds: float = Field(default=0.1, ge=0, le=10)
+    max_concurrent_requests: int = Field(default=5, ge=1, le=50)
+    http_timeout_seconds: int = Field(default=30, ge=5, le=120)
+
 class DataSettings(BaseModel):
     qmt_url: str = "http://localhost:9000"
+    stock_pool: str = "qmt_沪深A股"
     frequencies: dict[str, FreqConfig] = Field(default_factory=lambda: {
         "daily": FreqConfig(retention_days=730, auto_sync=True),
         "minute": FreqConfig(retention_days=90, auto_sync=True),
@@ -140,6 +256,8 @@ class DataSettings(BaseModel):
         "minute_bars": SourceConfig(primary="qmt", fallbacks=[]),
         "fundamental": SourceConfig(primary="akshare", fallbacks=["baostock"]),
     })
+    schedule: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_DATA["schedule"]))
+    sync_limits: SyncLimits = Field(default_factory=SyncLimits)
 
 class FeatureFlags(BaseModel):
     enable_industry_neutral: bool = True
@@ -156,6 +274,70 @@ class FactorSettings(BaseModel):
     risk: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["risk"]))
     walk_forward: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["walk_forward"]))
     feature_flags: FeatureFlags = Field(default_factory=FeatureFlags)
+    data_retention: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["data_retention"]))
+    monitoring: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["monitoring"]))
+    fama_macbeth: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["fama_macbeth"]))
+    multiple_testing: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["multiple_testing"]))
+    synthesis: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["synthesis"]))
+    notifications: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["notifications"]))
+
+class QmtFetcherSettings(BaseModel):
+    fetch_interval_seconds: int = Field(default=30, ge=5, le=120)
+    alert_threshold_drawdown: float = Field(default=-0.05, ge=-1.0, le=0)
+    drawdown_cooldown_seconds: int = Field(default=3600, ge=60, le=86400)
+    connection_alert_cooldown_seconds: int = Field(default=600, ge=60, le=86400)
+    timeout_seconds: int = Field(default=10, ge=1, le=60)
+
+class PaperSettings(BaseModel):
+    cost_rate: float = Field(default=0.001, ge=0, le=0.1)
+    cash_buffer_pct: float = Field(default=0.05, ge=0, le=0.5)
+    top_n: int = Field(default=3, ge=1, le=100)
+    initial_capital: float = Field(default=1_000_000.0, ge=10000)
+
+class RiskControlSettings(BaseModel):
+    max_order_amount: float = Field(default=500_000, ge=1000)
+    max_position_ratio: float = Field(default=0.10, ge=0, le=1.0)
+    max_daily_loss: float = Field(default=50_000, ge=1000)
+    max_positions: int = Field(default=20, ge=1, le=100)
+
+class ProxySettings(BaseModel):
+    ttl_seconds: int = Field(default=15, ge=1, le=300)
+    timeout_seconds: int = Field(default=10, ge=1, le=60)
+
+class TradingSettings(BaseModel):
+    qmt_fetcher: QmtFetcherSettings = Field(default_factory=QmtFetcherSettings)
+    paper: PaperSettings = Field(default_factory=PaperSettings)
+    risk_control: RiskControlSettings = Field(default_factory=RiskControlSettings)
+    proxy: ProxySettings = Field(default_factory=ProxySettings)
+
+class CostSettings(BaseModel):
+    commission_rate: float = Field(default=0.00025, ge=0, le=0.01)
+    commission_min: float = Field(default=5.0, ge=0)
+    stamp_duty_rate: float = Field(default=0.0005, ge=0, le=0.01)
+    transfer_fee_rate: float = Field(default=0.00001, ge=0, le=0.001)
+    slippage_rate: float = Field(default=0.001, ge=0, le=0.05)
+
+class EngineSettings(BaseModel):
+    top_n: int = Field(default=30, ge=1, le=200)
+    benchmark: str = "000300"
+
+class BacktestSettings(BaseModel):
+    initial_capital: float = Field(default=1_000_000.0, ge=10000)
+    cost: CostSettings = Field(default_factory=CostSettings)
+    engine: EngineSettings = Field(default_factory=EngineSettings)
+
+class WorkerSettings(BaseModel):
+    poll_interval_seconds: int = Field(default=3, ge=1, le=30)
+    heartbeat_interval_seconds: int = Field(default=30, ge=5, le=300)
+    max_errors: int = Field(default=20, ge=1, le=100)
+    task_timeout_seconds: int = Field(default=3600, ge=60, le=86400)
+
+class AuthSettings(BaseModel):
+    token_expiry_hours: int = Field(default=24, ge=1, le=168)
+    token_expiry_remember_days: int = Field(default=7, ge=1, le=30)
+    rate_limit_max: int = Field(default=10, ge=1, le=100)
+    rate_limit_window_seconds: int = Field(default=60, ge=10, le=600)
+    bcrypt_rounds: int = Field(default=12, ge=4, le=16)
 
 class CleanupPolicies(BaseModel):
     compute_log_retention_days: int = 30
@@ -172,11 +354,19 @@ class SystemSettings(BaseModel):
 class AllSettings(BaseModel):
     data: DataSettings
     factor: FactorSettings
+    trading: TradingSettings
+    backtest: BacktestSettings
+    worker: WorkerSettings
+    auth: AuthSettings
     system: SystemSettings
 
 class SettingsUpdate(BaseModel):
     data: DataSettings | None = None
     factor: FactorSettings | None = None
+    trading: TradingSettings | None = None
+    backtest: BacktestSettings | None = None
+    worker: WorkerSettings | None = None
+    auth: AuthSettings | None = None
     system: SystemSettings | None = None
 
 # ---------------------------------------------------------------------------
@@ -199,6 +389,32 @@ def _get_section(key: str) -> dict:
     default = _DEFAULTS[key]
     result = _deep_merge(default, val)
     return result
+
+
+def get_factor_retention() -> dict:
+    """Return factor data retention settings."""
+    factor = _get_section("factor")
+    return factor.get("data_retention", dict(_DEFAULT_FACTOR["data_retention"]))
+
+
+def get_trading_settings() -> dict:
+    """Return trading settings."""
+    return _get_section("trading")
+
+
+def get_backtest_settings() -> dict:
+    """Return backtest settings."""
+    return _get_section("backtest")
+
+
+def get_worker_settings() -> dict:
+    """Return worker settings."""
+    return _get_section("worker")
+
+
+def get_auth_settings() -> dict:
+    """Return auth settings."""
+    return _get_section("auth")
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -228,10 +444,14 @@ def _save_section(key: str, value: dict) -> None:
 
 @router.get("", response_model=AllSettings)
 async def get_settings():
-    """Return all settings sections (data + factor + system)."""
+    """Return all settings sections."""
     return AllSettings(
         data=_get_section("data"),
         factor=_get_section("factor"),
+        trading=_get_section("trading"),
+        backtest=_get_section("backtest"),
+        worker=_get_section("worker"),
+        auth=_get_section("auth"),
         system=_get_section("system"),
     )
 
@@ -247,24 +467,40 @@ async def get_section(section: str):
 @router.put("", response_model=AllSettings)
 async def update_settings(body: SettingsUpdate):
     """Update one or more settings sections. Only provided sections are modified."""
+    updated = {
+        "data": body.data is not None,
+        "factor": body.factor is not None,
+        "trading": body.trading is not None,
+        "backtest": body.backtest is not None,
+        "worker": body.worker is not None,
+        "auth": body.auth is not None,
+        "system": body.system is not None,
+    }
     if body.data is not None:
         _save_section("data", body.data.model_dump())
-
     if body.factor is not None:
-        f = body.factor.model_dump()
-        # Convert nested dicts that Pydantic serialised
-        _save_section("factor", f)
-
+        _save_section("factor", body.factor.model_dump())
+    if body.trading is not None:
+        _save_section("trading", body.trading.model_dump())
+    if body.backtest is not None:
+        _save_section("backtest", body.backtest.model_dump())
+    if body.worker is not None:
+        _save_section("worker", body.worker.model_dump())
+    if body.auth is not None:
+        _save_section("auth", body.auth.model_dump())
     if body.system is not None:
         _save_section("system", body.system.model_dump())
 
-    logger.info("System settings updated: data=%s factor=%s system=%s",
-                body.data is not None, body.factor is not None, body.system is not None)
+    logger.info("System settings updated: %s", {k: v for k, v in updated.items() if v})
 
-    # Return fresh state (in case partial update)
+    # Return fresh state
     return AllSettings(
         data=_get_section("data"),
         factor=_get_section("factor"),
+        trading=_get_section("trading"),
+        backtest=_get_section("backtest"),
+        worker=_get_section("worker"),
+        auth=_get_section("auth"),
         system=_get_section("system"),
     )
 

@@ -292,6 +292,24 @@ CREATE TABLE IF NOT EXISTS factor_metrics (
     computed_at       TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Per-pool IC summary metrics (updated on each compute/mining run)
+-- Written by: routes_compute.py:141, miner.py:602, worker/envs/factor_env.py:325
+-- Read by: routes_core.py:179/231, routes_analysis.py:290, routes_mining.py:480/542,
+--          routes_fundamental.py:372, routes_live_gap.py:37
+
+CREATE TABLE IF NOT EXISTS factor_ic_metrics (
+    factor_name       TEXT NOT NULL,
+    stock_pool        TEXT NOT NULL DEFAULT '',
+    ic_mean           DOUBLE PRECISION DEFAULT 0,
+    ic_std            DOUBLE PRECISION DEFAULT 0,
+    ic_ir             DOUBLE PRECISION DEFAULT 0,
+    ic_positive_ratio DOUBLE PRECISION DEFAULT 0,
+    symbol_count      INTEGER DEFAULT 0,
+    date_count        INTEGER DEFAULT 0,
+    computed_at       TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (factor_name, stock_pool)
+);
+
 -- factor_pools table removed — was a dead feature (factor grouping that was never used in computation)
 
 CREATE TABLE IF NOT EXISTS factor_libraries (
@@ -811,6 +829,21 @@ CREATE INDEX IF NOT EXISTS idx_endpoints_type ON endpoints(endpoint_type);
 CREATE INDEX IF NOT EXISTS idx_endpoints_status ON endpoints(status);
 
 -- ═══════════════════════════════════════════════════════════
+-- Trading nodes (QMT terminals with JWT auth)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS trading_nodes (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    hostname        TEXT,
+    system_info     TEXT DEFAULT '{}',
+    status          TEXT DEFAULT 'offline',
+    last_heartbeat  TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_trading_nodes_status ON trading_nodes(status);
+
+-- ═══════════════════════════════════════════════════════════
 -- Fundamental data
 -- ═══════════════════════════════════════════════════════════
 
@@ -822,6 +855,25 @@ CREATE TABLE IF NOT EXISTS fundamental_stock_info (
     list_date       DATE,
     updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- ═══════════════════════════════════════════════════════════
+-- Stock status (trading status, ST, suspension, delisting)
+-- ═══════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS stock_status (
+    code            TEXT PRIMARY KEY,
+    name            TEXT,
+    market          TEXT,
+    industry        TEXT,
+    list_date       DATE,
+    delist_date     DATE,
+    is_trading      BOOLEAN DEFAULT TRUE,
+    is_st           BOOLEAN DEFAULT FALSE,
+    is_suspended    BOOLEAN DEFAULT FALSE,
+    updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_stock_status_trading ON stock_status(is_trading);
+CREATE INDEX IF NOT EXISTS idx_stock_status_st ON stock_status(is_st);
 
 CREATE TABLE IF NOT EXISTS fundamental_financial_reports (
     code            TEXT NOT NULL,
@@ -880,10 +932,12 @@ CREATE TABLE IF NOT EXISTS fundamental_balance_sheet (
     retained_earnings       DOUBLE PRECISION,
     capital_reserve         DOUBLE PRECISION,
     minority_interest       DOUBLE PRECISION,
+    data                    JSONB,
     created_at      TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (code, report_date, report_type)
 );
 CREATE INDEX IF NOT EXISTS idx_balance_sheet_code ON fundamental_balance_sheet(code);
+ALTER TABLE fundamental_balance_sheet ADD COLUMN IF NOT EXISTS data JSONB;
 
 CREATE TABLE IF NOT EXISTS fundamental_income_statement (
     code            TEXT NOT NULL,
@@ -902,10 +956,12 @@ CREATE TABLE IF NOT EXISTS fundamental_income_statement (
     ebitda                  DOUBLE PRECISION,
     eps_basic               DOUBLE PRECISION,
     eps_diluted             DOUBLE PRECISION,
+    data                    JSONB,
     created_at      TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (code, report_date, report_type)
 );
 CREATE INDEX IF NOT EXISTS idx_income_statement_code ON fundamental_income_statement(code);
+ALTER TABLE fundamental_income_statement ADD COLUMN IF NOT EXISTS data JSONB;
 
 CREATE TABLE IF NOT EXISTS fundamental_cash_flow (
     code            TEXT NOT NULL,
@@ -916,10 +972,12 @@ CREATE TABLE IF NOT EXISTS fundamental_cash_flow (
     financing_cash_flow         DOUBLE PRECISION,
     free_cash_flow              DOUBLE PRECISION,
     operating_cash_flow_per_share DOUBLE PRECISION,
+    data                        JSONB,
     created_at          TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (code, report_date, report_type)
 );
 CREATE INDEX IF NOT EXISTS idx_cash_flow_code ON fundamental_cash_flow(code);
+ALTER TABLE fundamental_cash_flow ADD COLUMN IF NOT EXISTS data JSONB;
 
 CREATE TABLE IF NOT EXISTS fundamental_financial_indicators (
     code                TEXT NOT NULL,
@@ -937,10 +995,12 @@ CREATE TABLE IF NOT EXISTS fundamental_financial_indicators (
     asset_turnover      DOUBLE PRECISION,
     inventory_turnover  DOUBLE PRECISION,
     book_value_per_share DOUBLE PRECISION,
+    data                JSONB,
     created_at          TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (code, report_date, report_type)
 );
 CREATE INDEX IF NOT EXISTS idx_financial_indicators_code ON fundamental_financial_indicators(code);
+ALTER TABLE fundamental_financial_indicators ADD COLUMN IF NOT EXISTS data JSONB;
 
 -- ═══════════════════════════════════════════════════════════
 -- Factor schema migrations (idempotent, safe to re-run)
@@ -969,7 +1029,6 @@ END$$;
 CREATE INDEX IF NOT EXISTS idx_factor_values_name_date ON factor_values (factor_name, date);
 CREATE INDEX IF NOT EXISTS idx_factor_values_name_inst ON factor_values (factor_name, instrument);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_status ON factor_registry (status);
-CREATE INDEX IF NOT EXISTS idx_factor_registry_type ON factor_registry (factor_type);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_name ON factor_registry (factor_name);
 CREATE INDEX IF NOT EXISTS idx_ic_metrics_abs_ic ON factor_ic_metrics ((ABS(ic_mean)));
 CREATE INDEX IF NOT EXISTS idx_analysis_cache_pool ON factor_analysis_cache (stock_pool);
@@ -981,6 +1040,7 @@ CREATE INDEX IF NOT EXISTS idx_backtest_cache_pool_score ON factor_backtest_cach
 -- ═══════════════════════════════════════════════════════════
 ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series';
 ALTER TABLE factor_metrics ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series';
+CREATE INDEX IF NOT EXISTS idx_factor_registry_type ON factor_registry (factor_type);
 
 -- ═══════════════════════════════════════════════════════════
 -- Persistent research log (was in-memory _research_log)

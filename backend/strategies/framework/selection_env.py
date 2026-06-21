@@ -39,7 +39,8 @@ class StockSelectionEnv(gym.Env):
         )
 
         self.current_step = 0
-        self.positions: Dict[str, float] = {}
+        # positions stores number of shares (int), not cash value
+        self.positions: Dict[str, int] = {}
         self.cash = initial_capital
         self.portfolio_value = initial_capital
         self.daily_returns: List[float] = []
@@ -64,22 +65,31 @@ class StockSelectionEnv(gym.Env):
                 factor_scores[i] = 0.0
 
         market_features = np.zeros(5, dtype=np.float32)
-        portfolio_features = self._get_portfolio_features()
+        portfolio_features = self._get_portfolio_features(current_date)
 
         return np.concatenate([factor_scores, market_features, portfolio_features]).astype(
             np.float32
         )
 
-    def _get_portfolio_features(self) -> np.ndarray:
+    def _get_portfolio_features(self, date: str) -> np.ndarray:
         features = np.zeros(3, dtype=np.float32)
         features[0] = self.cash / self.portfolio_value if self.portfolio_value > 0 else 1.0
-        features[1] = len([p for p in self.positions.values() if p > 0]) / self.top_n
+        positions_held = sum(1 for s in self.positions.values() if s > 0)
+        features[1] = positions_held / self.top_n
+        # Position market value ratio based on current prices
+        pos_market_value = 0.0
+        for symbol, shares in self.positions.items():
+            if shares > 0:
+                price = self._get_price(symbol, date)
+                if price:
+                    pos_market_value += shares * price
+        features[2] = pos_market_value / self.portfolio_value if self.portfolio_value > 0 else 0.0
         return features
 
     def reset(self, seed: Optional[int] = None, options: Optional[Dict] = None) -> tuple:
         super().reset(seed=seed)
         self.current_step = self.lookback_days
-        self.positions = {symbol: 0.0 for symbol in self.universe}
+        self.positions = {symbol: 0 for symbol in self.universe}
         self.cash = self.initial_capital
         self.portfolio_value = self.initial_capital
         self.daily_returns = []
@@ -91,13 +101,16 @@ class StockSelectionEnv(gym.Env):
             return self._get_state(self.current_step - 1), 0.0, True, False, {}
 
         current_date = dates[self.current_step]
+
+        # Capture portfolio value BEFORE any modifications
+        prev_value = self.portfolio_value
+
         selected_indices = np.argsort(action)[-self.top_n :]
         selected_stocks = [self.universe[i] for i in selected_indices]
 
         self._rebalance(selected_stocks, current_date)
-
-        prev_value = self.portfolio_value
         self._update_portfolio_value(current_date)
+
         current_return = (self.portfolio_value - prev_value) / prev_value if prev_value > 0 else 0.0
         self.daily_returns.append(current_return)
 
@@ -118,20 +131,29 @@ class StockSelectionEnv(gym.Env):
         )
 
     def _rebalance(self, target_stocks: List[str], date: str):
+        # Sell positions no longer in target — compute revenue from shares * price
         for symbol in list(self.positions.keys()):
             if symbol not in target_stocks and self.positions[symbol] > 0:
                 price = self._get_price(symbol, date)
                 if price:
-                    self.cash += self.positions[symbol] * (1 - self.transaction_cost)
-                    self.positions[symbol] = 0.0
+                    shares = self.positions[symbol]
+                    revenue = shares * price * (1 - self.transaction_cost)
+                    self.cash += revenue
+                    self.positions[symbol] = 0
 
+        # Buy target stocks — convert cash allocation into share counts
         if target_stocks:
-            allocation = self.cash * 0.95 / len(target_stocks)
+            allocation_per_stock = self.cash * 0.95 / len(target_stocks)
             for symbol in target_stocks:
                 price = self._get_price(symbol, date)
                 if price:
-                    self.positions[symbol] = min(allocation, self.cash * 0.3)
-                    self.cash -= self.positions[symbol] * (1 + self.transaction_cost)
+                    budget = min(allocation_per_stock, self.cash * 0.3)
+                    shares = int(budget // price)
+                    if shares > 0:
+                        cost = shares * price * (1 + self.transaction_cost)
+                        if cost <= self.cash:
+                            self.positions[symbol] += shares
+                            self.cash -= cost
 
     def _get_price(self, symbol: str, date: str) -> Optional[float]:
         df = self.price_data.get(symbol)
@@ -141,14 +163,16 @@ class StockSelectionEnv(gym.Env):
         return float(row["close"].values[0]) if not row.empty and "close" in row.columns else None
 
     def _update_portfolio_value(self, date: str):
+        """Total = cash + sum(shares * price) for all positions."""
         total = self.cash
-        for symbol, pos_value in self.positions.items():
-            if pos_value > 0:
+        for symbol, shares in self.positions.items():
+            if shares > 0:
                 df = self.price_data.get(symbol)
                 if df is not None and not df.empty:
                     row = df[df["date"] == date]
                     if not row.empty and "close" in row.columns:
-                        total += pos_value
+                        price = float(row["close"].values[0])
+                        total += shares * price
         self.portfolio_value = max(total, 0.0)
 
     def _compute_reward(self, daily_return: float, n_trades: int) -> float:

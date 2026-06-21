@@ -34,9 +34,30 @@ fi
 # Create temp tarball of the trading directory
 TMP_TAR="/tmp/trading_deploy_$$.tar.gz"
 (cd trading && tar czf "$TMP_TAR" .)
+
+# Also SCP the auth secret for JWT validation
+AUTH_SECRET_FILE="backend/data/metadata/.auth_secret"
+if [ -f "$AUTH_SECRET_FILE" ]; then
+    echo "[0/3] Syncing auth secret..."
+    $SCP "$AUTH_SECRET_FILE" "${TRADING_USER}@${TRADING_HOST}:/tmp/.auth_secret" 2>/dev/null || true
+fi
 # Also create the deploy PowerShell script
 cat > /tmp/deploy_trading_remote.ps1 << 'PSEOF'
 Set-Location 'C:\AlphaForge'
+
+# Sync auth secret for JWT validation
+$authSecretFile = 'backend\data\metadata\.auth_secret'
+if (Test-Path 'C:\tmp\.auth_secret') {
+    $destDir = 'backend\data\metadata'
+    if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+    Copy-Item 'C:\tmp\.auth_secret' $authSecretFile -Force
+    Remove-Item 'C:\tmp\.auth_secret' -ErrorAction SilentlyContinue
+}
+if (Test-Path $authSecretFile) {
+    $env:ALPHAFORGE_AUTH_SECRET = Get-Content $authSecretFile -Raw
+    $env:TRADING_SECRET = $env:ALPHAFORGE_AUTH_SECRET
+    Write-Host "Auth secret loaded for JWT validation"
+}
 
 Write-Host '[1/5] Extracting files...'
 tar xzf trading_deploy.tar.gz -C trading\ 2>$null

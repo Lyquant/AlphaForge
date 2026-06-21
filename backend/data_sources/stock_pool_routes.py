@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.core.db import execute, query
@@ -84,6 +84,35 @@ async def create_pool(payload: PoolCreate):
         pool_type=payload.pool_type, symbol_count=len(symbols),
         symbols=symbols, created_at=_ts(), updated_at=_ts(),
     )
+
+
+@router.get("/stock-status")
+async def get_stock_status(
+    st: bool = Query(False),
+    suspended: bool = Query(False),
+    delisted: bool = Query(False),
+):
+    """Query stock status. Default returns active non-ST stocks."""
+    if delisted:
+        where = "WHERE is_trading = FALSE"
+    elif suspended:
+        where = "WHERE is_suspended = TRUE"
+    elif st:
+        where = "WHERE is_trading = TRUE AND is_st = TRUE"
+    else:
+        where = "WHERE is_trading = TRUE AND is_st = FALSE AND is_suspended = FALSE"
+    rows = query(f"SELECT * FROM stock_status {where} ORDER BY code LIMIT 1000")
+    return {"stocks": rows, "total": len(rows)}
+
+
+@router.post("/sync-qmt-pools")
+async def sync_qmt_pools():
+    """Manually sync QMT sector pools into stock_pools table."""
+    from backend.data_sources.routes import _get_qmt_url, _sync_qmt_sector_pools
+    qmt_url = _get_qmt_url()
+    _sync_qmt_sector_pools(qmt_url)
+    rows = query("SELECT id, name, symbol_count FROM stock_pools WHERE id LIKE 'pool_qmt_%%'")
+    return {"ok": True, "pools": [{"id": r["id"], "name": r["name"], "count": r["symbol_count"]} for r in rows]}
 
 
 # ── Pool CRUD (/{pool_id} catch-all routes) ──────────────────────────────

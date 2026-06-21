@@ -23,6 +23,23 @@ _last_success: float = 0
 _error_count: int = 0
 
 
+def _get_trading_setting(key: str, default=None):
+    """Read a trading setting from DB, falling back to code default."""
+    try:
+        from backend.system.settings import get_trading_settings
+        ts = get_trading_settings()
+        parts = key.split(".")
+        cur = ts
+        for p in parts:
+            if isinstance(cur, dict) and p in cur:
+                cur = cur[p]
+            else:
+                return default
+        return cur
+    except Exception:
+        return default
+
+
 def get_qmt_url() -> str:
     """Resolve QMT URL: system_settings > env > fallback."""
     import os
@@ -52,11 +69,17 @@ async def _fetch_and_persist():
     _last_fetch = time.time()
 
     from backend.core.config import get_qmt_headers
-    async with httpx.AsyncClient(timeout=10) as client:
+    headers = get_qmt_headers()
+    logger.info(f"QMT fetcher using headers: {headers}")
+    timeout = _get_trading_setting("qmt_fetcher.timeout_seconds", 10)
+    async with httpx.AsyncClient(timeout=timeout) as client:
         try:
-            resp = await client.get(f"{qmt_url}/api/trading/positions", headers=get_qmt_headers())
+            resp = await client.get(f"{qmt_url}/api/trading/positions", headers=headers)
             positions = resp.json().get("positions", []) if resp.status_code == 200 else []
-        except Exception:
+            if resp.status_code != 200:
+                logger.warning(f"QMT positions failed: {resp.status_code} {resp.text[:100]}")
+        except Exception as e:
+            logger.warning(f"QMT positions exception: {e}")
             positions = []
 
         try:
@@ -133,7 +156,10 @@ async def _fetch_loop(interval: int = 30):
     - Recovery after reconnection
     - Drawdown breach (configurable threshold)
     """
-    alert_threshold_drawdown = -0.05  # -5% daily drawdown alert
+    global _error_count
+    alert_threshold_drawdown = _get_trading_setting("qmt_fetcher.alert_threshold_drawdown", -0.05)
+    drawdown_cooldown = _get_trading_setting("qmt_fetcher.drawdown_cooldown_seconds", 3600)
+    connection_cooldown = _get_trading_setting("qmt_fetcher.connection_alert_cooldown_seconds", 600)
     last_alert_time = {"connection": 0, "drawdown": 0}
     was_connected = True
 
@@ -150,7 +176,7 @@ async def _fetch_loop(interval: int = 30):
                         total_assets = engine_data.get("total_assets", 0)
                         if total_assets > 0 and today_pnl / total_assets < alert_threshold_drawdown:
                             now = time.time()
-                            if now - last_alert_time["drawdown"] > 3600:  # Alert every hour max
+                            if now - last_alert_time["drawdown"] > drawdown_cooldown:
                                 try:
                                     from backend.factors.routes_notifications import _add_notification
                                     _add_notification(
@@ -178,14 +204,13 @@ async def _fetch_loop(interval: int = 30):
                 was_connected = True
 
         except Exception as e:
-            global _error_count
             _error_count += 1
             was_connected = False
 
             # Alert on persistent connection failure
             if _error_count == 3 or _error_count % 30 == 0:
                 now = time.time()
-                if now - last_alert_time["connection"] > 600:  # Alert every 10 min max
+                if now - last_alert_time["connection"] > connection_cooldown:
                     try:
                         from backend.factors.routes_notifications import _add_notification
                         _add_notification(
@@ -206,5 +231,7 @@ async def _fetch_loop(interval: int = 30):
 
 def start_fetcher(interval: int = 30):
     """Start background QMT data fetching (called from app lifespan)."""
+    if interval == 30:
+        interval = _get_trading_setting("qmt_fetcher.fetch_interval_seconds", 30)
     asyncio.create_task(_fetch_loop(interval))
     logger.info(f"QMT fetcher started (interval={interval}s)")

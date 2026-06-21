@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from trading.config import DEFAULT_SECTOR, TRADING_API_TOKEN
-from trading.xtquant_wrapper import XtDataWrapper
+from trading.xtquant_wrapper import XtDataWrapper, _xtdata
 
 logger = logging.getLogger(__name__)
 
@@ -43,19 +43,48 @@ xt = XtDataWrapper()
 engine_manager = None  # EngineManager instance, set by server.py
 
 # ---------------------------------------------------------------------------
-# API token middleware — shared secret between backend and trading terminal
+# API token middleware — JWT + legacy X-Api-Token
 # ---------------------------------------------------------------------------
+
+def _verify_trading_jwt(token: str) -> bool:
+    """Verify a JWT token from the backend. Uses same signing secret as backend auth."""
+    import os, time
+    auth_secret = os.environ.get("ALPHAFORGE_AUTH_SECRET") or os.environ.get("TRADING_SECRET")
+    if not auth_secret:
+        return False
+    try:
+        from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+        s = URLSafeTimedSerializer(auth_secret, salt="alphaforge-auth-token")
+        payload = s.loads(token, max_age=7 * 24 * 3600)  # 7-day serializer window
+        if payload.get("exp", 0) < time.time():  # then check 24h exp
+            return False
+        return True
+    except (BadSignature, SignatureExpired, Exception):
+        return False
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    """Reject requests without valid API token. Fail-closed: always requires a token."""
+    """Accept JWT Bearer token (new auth) or legacy X-Api-Token."""
     if request.url.path in ("/health", "/docs", "/openapi.json", "/redoc"):
+        return await call_next(request)
+    if request.url.path.startswith("/api/trading/auth/"):
         return await call_next(request)
     if not TRADING_API_TOKEN:
         return JSONResponse(status_code=503, content={"detail": "Service not configured"})
+
+    # Try JWT Bearer token first
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        if _verify_trading_jwt(auth_header[7:]):
+            return await call_next(request)
+
+    # Fall back to legacy X-Api-Token
     header = request.headers.get("X-Api-Token", "")
-    if not hmac.compare_digest(header, TRADING_API_TOKEN):
-        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
-    return await call_next(request)
+    if hmac.compare_digest(header, TRADING_API_TOKEN):
+        return await call_next(request)
+
+    return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
 
 
@@ -257,6 +286,26 @@ async def get_financial_valuation(
     ed = end_date or ""
     data = await asyncio.to_thread(xt.get_financial_indicators, symbol, sd, ed, rt)
     return {"symbol": symbol, "records": data, "count": len(data)}
+
+
+@app.get("/api/stock/status")
+async def get_stock_status():
+    """获取全量A股交易状态（上市/退市/ST/停牌）。"""
+    stocks = await asyncio.to_thread(xt.get_stock_status)
+    return {"stocks": stocks, "total": len(stocks)}
+
+
+@app.post("/api/data/download")
+async def download_data(download_type: str = Query("all")):
+    """触发 MiniQMT 数据下载。"""
+    import traceback
+    try:
+        if not xt or not xt.connected:
+            return {"ok": False, "error": "xt not connected"}
+        result = xt.download_sector_data()
+        return {"ok": True, "results": result}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "type": type(e).__name__}
 
 
 # ---------------------------------------------------------------------------
@@ -472,17 +521,54 @@ async def _restart_after_delay(seconds: int):
 # Health check
 # ---------------------------------------------------------------------------
 
+async def _health_check_xtdata(timeout=5):
+    """Check xtdata with timeout. Returns (ok, count)."""
+    try:
+        import asyncio
+        codes = await asyncio.wait_for(
+            asyncio.to_thread(_xtdata.get_stock_list_in_sector, "沪深A股"),
+            timeout=timeout,
+        )
+        return codes is not None, len(codes) if codes else 0
+    except asyncio.TimeoutError:
+        return False, 0
+    except Exception:
+        return False, 0
+
+
 @app.get("/health")
 async def health():
-    """Full health status for AlphaForge QMT Server and miniQMT terminal."""
-    checks = {
-        "xt_data": {"connected": xt.connected, "label": "XtData 行情 SDK"},
-    }
+    """Full health status for AlphaForge QMT Server and miniQMT terminal.
+
+    所有检查都是真实的 API 调用验证，但有超时保护避免卡死。
+    """
+    checks = {}
+
+    # 真实检查 xt_data — 有超时保护（5秒）
+    xt_ok, xt_count = await _health_check_xtdata()
+    checks["xt_data"] = {"connected": xt_ok, "stocks": xt_count, "label": "XtData 行情 SDK"}
+
     if engine_manager:
         for slot in engine_manager.slots.values():
             key = f"xt_trader_{slot.account_id}"
+            conn = slot.engine.connected
+            deep_ok = False
+            try:
+                import asyncio
+                acct = await asyncio.wait_for(
+                    asyncio.to_thread(slot.engine.query_account),
+                    timeout=3,
+                )
+                deep_ok = acct is not None
+                if deep_ok and not conn:
+                    conn = True
+            except asyncio.TimeoutError:
+                pass
+            except Exception:
+                pass
             checks[key] = {
-                "connected": slot.engine.connected,
+                "connected": conn,
+                "trading_available": deep_ok,
                 "account_id": slot.account_id,
                 "account_type": slot.account_type,
                 "label": f"XtTrader {slot.name}",
@@ -490,7 +576,7 @@ async def health():
     else:
         checks["xt_trader"] = {"connected": False, "label": "XtTrader 交易 SDK"}
 
-    checks["miniqmt"] = {"connected": xt.connected, "label": "miniQMT 终端"}
+    checks["miniqmt"] = {"connected": xt_ok, "stocks": xt_count, "label": "miniQMT 终端"}
 
     # System resources
     sys_info = {

@@ -9,6 +9,22 @@ Usage:
 from backend.core.db import execute_one, query
 
 
+def _get_retention():
+    """Read factor data_retention from settings, fallback to defaults."""
+    try:
+        from backend.system.settings import get_factor_retention
+        return get_factor_retention()
+    except Exception:
+        return {
+            "factor_values_years": 2,
+            "factor_ic_timeseries_years": 1,
+            "factor_compression_months": 6,
+            "live_factor_ic_days": 30,
+            "factor_monitoring_log_days": 30,
+            "factor_alerts_days": 90,
+        }
+
+
 def run_all():
     """Run all TimescaleDB optimizations."""
 
@@ -92,6 +108,67 @@ def run_all():
         print("   Set factor_values chunk interval to 3 months")
     except Exception:
         pass
+
+    print("7. Adding retention policies for factor tables...")
+    retention = _get_retention()
+
+    # factor_values: configurable retention (default 2 years)
+    # Older data is rarely queried; recompute from daily_bars if needed
+    fv_years = retention.get("factor_values_years", 2)
+    try:
+        execute_one(f"""
+            SELECT add_retention_policy('factor_values', drop_after => INTERVAL '{fv_years} years', if_not_exists => TRUE);
+        """)
+        print(f"   factor_values retention: {fv_years} years")
+    except Exception as e:
+        print(f"   factor_values retention: {e}")
+
+    # factor_ic_timeseries: configurable retention (default 1 year)
+    # IC summary metrics in factor_ic_metrics are kept permanently
+    ic_years = retention.get("factor_ic_timeseries_years", 1)
+    try:
+        execute_one(f"""
+            SELECT create_hypertable('factor_ic_timeseries', 'date', if_not_exists => TRUE, migrate_data => TRUE);
+        """)
+        execute_one(f"""
+            SELECT add_retention_policy('factor_ic_timeseries', drop_after => INTERVAL '{ic_years} years', if_not_exists => TRUE);
+        """)
+        print(f"   factor_ic_timeseries: hypertable + {ic_years} year retention")
+    except Exception as e:
+        print(f"   factor_ic_timeseries: {e}")
+
+    print("8. Enabling compression for old chunks...")
+    # Compress chunks older than configured threshold — saves 50-70% on disk
+    comp_months = retention.get("factor_compression_months", 6)
+    for table in ['factor_values', 'daily_bars']:
+        try:
+            execute_one(f"""
+                ALTER TABLE {table} SET (
+                    timescaledb.compress = true,
+                    timescaledb.compress_segmentby = 'instrument',
+                    timescaledb.compress_orderby = 'date'
+                );
+                SELECT add_compression_policy('{table}', compress_after => INTERVAL '{comp_months} months', if_not_exists => TRUE);
+            """)
+            print(f"   {table}: compression enabled, {comp_months}-month policy")
+        except Exception as e:
+            print(f"   {table} compression: {e}")
+
+    print("9. Adding retention for live/monitoring tables...")
+    for table, key, default_days in [
+        ('live_factor_ic', 'live_factor_ic_days', 30),
+        ('factor_monitoring_log', 'factor_monitoring_log_days', 30),
+        ('factor_alerts', 'factor_alerts_days', 90),
+    ]:
+        days = retention.get(key, default_days)
+        try:
+            execute_one(f"""
+                SELECT create_hypertable('{table}', 'created_at', if_not_exists => TRUE, migrate_data => TRUE);
+                SELECT add_retention_policy('{table}', drop_after => INTERVAL '{days} days', if_not_exists => TRUE);
+            """)
+            print(f"   {table}: {days} days retention")
+        except Exception as e:
+            print(f"   {table}: {e}")
 
     print("\nDone! All TimescaleDB optimizations applied.")
 

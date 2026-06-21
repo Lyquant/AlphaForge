@@ -18,9 +18,27 @@ from backend.core.db import execute, query
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN_SECRET_ENV = "ALPHAFORGE_AUTH_SECRET"
 
-# Token expiration (seconds)
-TOKEN_EXPIRY = 24 * 3600  # 24 hours
-TOKEN_EXPIRY_REMEMBER = 7 * 24 * 3600  # 7 days
+
+def _get_auth_setting(key: str, default=None):
+    """Read an auth setting from DB, falling back to code default."""
+    try:
+        from backend.system.settings import get_auth_settings
+        auth = get_auth_settings()
+        parts = key.split(".")
+        cur = auth
+        for p in parts:
+            if isinstance(cur, dict) and p in cur:
+                cur = cur[p]
+            else:
+                return default
+        return cur
+    except Exception:
+        return default
+
+
+# Token expiration (seconds) — reads from settings at module load time
+TOKEN_EXPIRY = int(_get_auth_setting("token_expiry_hours", 24) * 3600)
+TOKEN_EXPIRY_REMEMBER = int(_get_auth_setting("token_expiry_remember_days", 7) * 24 * 3600)
 
 # Roles
 ROLE_ADMIN = "admin"
@@ -386,6 +404,47 @@ def verify_worker_token(token: str) -> dict | None:
             return None
         username = payload.get("u", "")
         if not username.startswith("worker:"):
+            return None
+        return {
+            "node_id": username.split(":", 1)[1],
+            "node_name": payload.get("n", ""),
+        }
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+# --- Trading terminal token ---
+
+TRADING_ROLE = "trading"
+
+
+def create_trading_token(node_id: str, node_name: str) -> str:
+    """Create a JWT token for the trading terminal. Valid for 24 hours."""
+    s = _get_token_serializer()
+    import time
+    max_age = 24 * 3600  # 24 hours
+
+    payload = {
+        "u": f"trading:{node_id}",
+        "r": TRADING_ROLE,
+        "n": node_name,
+        "exp": int(time.time()) + max_age,
+    }
+    return s.dumps(payload)
+
+
+def verify_trading_token(token: str) -> dict | None:
+    """Verify a trading terminal token. Returns {node_id, node_name} or None."""
+    import time
+    s = _get_token_serializer()
+    try:
+        payload = s.loads(token, max_age=TOKEN_EXPIRY_REMEMBER)
+        if payload.get("exp", 0) < time.time():
+            return None
+        if payload.get("r") != TRADING_ROLE:
+            return None
+        username = payload.get("u", "")
+        if not username.startswith("trading:"):
             return None
         return {
             "node_id": username.split(":", 1)[1],

@@ -4,53 +4,35 @@ import json
 import logging
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
-import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 
 from backend.factors.models import MiningJobCreate, TestJobCreate
 
-# Thread pool for background mining/test jobs (max 2 concurrent)
-_mining_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='factor-mining')
-
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-_jobs: dict[str, dict] = {}
 
 # ── Mining Jobs ─────────────────────────────────────────────────────
 
 @router.get("/mining/jobs")
 def list_mining_jobs(status: Optional[str] = None):
-    """List factor mining jobs from both task service and direct in-memory jobs."""
-    # First check in-memory direct jobs
-    direct_jobs = [j for j in _jobs.values() if "metrics" in j or "error" in j]
-    if status:
-        direct_jobs = [j for j in direct_jobs if j.get("status") == status]
-
-    # Also check task service jobs
+    """List factor mining jobs from task service (all mining goes through Worker queue)."""
     try:
         from backend.tasks.service import list_tasks
         task_jobs = list_tasks(type_filter="factor_mining", status_filter=status)
     except Exception:
         task_jobs = []
 
-    all_jobs = direct_jobs + task_jobs
-    all_jobs.sort(key=lambda x: x.get("created_at", ""), reverse=True)
-    return {"jobs": all_jobs, "total": len(all_jobs)}
+    task_jobs.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return {"jobs": task_jobs, "total": len(task_jobs)}
 
 
 @router.get("/mining/jobs/{job_id}")
 def get_mining_job(job_id: str):
-    """Get a factor mining job by ID (checks in-memory first, then task service)."""
-    # Check in-memory direct jobs first
-    if job_id in _jobs:
-        return _jobs[job_id]
-    # Fall back to task service
+    """Get a factor mining job by ID (all mining goes through Worker queue)."""
     try:
         from backend.tasks.service import get_task
         task = get_task(job_id)
@@ -63,26 +45,15 @@ def get_mining_job(job_id: str):
 
 @router.post("/mining/jobs")
 def create_mining_job(req: MiningJobCreate):
-    """Start a factor mining job.
+    """Start a factor mining job via Worker task queue.
 
-    Priority:
-    1. Create task in queue for Worker
-    2. If no Worker available, fall back to direct execution
+    The task is created in the queue and executed by an available Worker.
+    Direct execution on backend is NOT supported (4GB server is insufficient).
     """
-    from backend.tasks.service import create_task, list_tasks
+    from backend.tasks.service import create_task
     from backend.tasks.models import TaskCreate
-    from backend.core.db import query
 
-    # Check if there's an available Worker
-    workers = list_tasks(type_filter="factor_mining", status_filter="running")
-    has_worker = any(t.get("worker_id") or t.get("node_id") for t in workers[:5])
-
-    # Also check training_nodes for active workers
-    node_rows = query("SELECT id, status FROM training_nodes WHERE status = 'online'")
-    if node_rows:
-        has_worker = True
-
-    # Create task in queue
+    # Create task in queue for Worker to pick up
     task = create_task(TaskCreate(
         name=req.name,
         type="factor_mining",
@@ -97,161 +68,13 @@ def create_mining_job(req: MiningJobCreate):
         priority=0,
     ))
 
-    if has_worker:
-        # Wait briefly for Worker to claim the task
-        import time
-        time.sleep(2)
-
-        # Check if Worker claimed it
-        from backend.core.db import execute_one
-        task_row = execute_one("SELECT node_id FROM tasks WHERE id = %s", (task.id,))
-        if task_row and task_row.get("node_id"):
-            return {"status": "started", "job_id": task.id, "mode": "worker"}
-
-        # Worker didn't claim - fall through to direct execution
-        logger.info("Worker didn't claim task %s, falling back to direct execution", task.id)
-
-    # Direct execution fallback
-    import threading
-    from backend.tasks.repository import update_task_row
-
-    job_id = task.id  # Use task ID for consistency
-    job_state = {
-        "id": job_id,
-        "name": req.name,
-        "status": "running",
-        "progress": 0,
-        "created_at": datetime.now().isoformat(),
-        "completed_at": None,
-        "error": None,
-        "metrics": {},
-    }
-    _jobs[job_id] = job_state
-
-    # Update task status to running
-    try:
-        update_task_row(job_id, status="running", progress=0)
-    except Exception:
-        pass
-
-    def _run_mining():
-        from backend.core.db import query
-        from backend.factors.miner import FactorMiner
-        from backend.tasks.repository import update_task_row
-
-        try:
-            job_state["progress"] = 10
-            pool_symbols = []
-            if req.stock_pool:
-                pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (req.stock_pool, req.stock_pool))
-                if pool_rows:
-                    pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
-                    pool_symbols = pool_symbols[:2000]
-
-            job_state["progress"] = 20
-            # Load bar data — use parameterized query instead of f-string
-            if pool_symbols:
-                bar_rows = query(
-                    "SELECT symbol, date, open, high, low, close, volume FROM daily_bars "
-                    "WHERE symbol = ANY(%s) ORDER BY symbol, date",
-                    (pool_symbols,),
-                )
-            else:
-                bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
-
-            if not bar_rows:
-                job_state.update(status="failed", error="No bar data", completed_at=datetime.now().isoformat())
-                return
-
-            bar_df = pd.DataFrame(bar_rows)
-            job_state["progress"] = 40
-
-            bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-            bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-            fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
-
-            job_state["progress"] = 60
-            miner = FactorMiner()
-            results = miner.mine(
-                bar_df=bar_df,
-                fwd=fwd,
-                min_abs_ic=req.min_abs_ic,
-                min_ir=req.min_ir,
-                min_symbols=req.min_symbols,
-                train_ratio=req.train_ratio,
-                result_callback=lambda i, total: job_state.update({"progress": 60 + int(i / total * 30)}),
-            )
-
-            job_state["progress"] = 90
-            passed = [r for r in results if r.passed]
-            overfit = [r for r in results if getattr(r, "is_overfit", False)]
-            job_state["metrics"] = {
-                "total_candidates": len(results),
-                "passed": len(passed),
-                "overfit_detected": len(overfit),
-                "top_factors": [
-                    {
-                        "name": r.name, "ic_mean": r.ic_mean, "ic_ir": r.ic_ir,
-                        "ic_mean_train": getattr(r, "ic_mean_train", r.ic_mean),
-                        "ic_mean_test": getattr(r, "ic_mean_test", r.ic_mean),
-                        "ic_decay_ratio": getattr(r, "ic_decay_ratio", 1.0),
-                        "is_overfit": getattr(r, "is_overfit", False),
-                        "score": r.score(),
-                    }
-                    for r in sorted(results, key=lambda x: x.score(), reverse=True)[:20]
-                ],
-            }
-            job_state.update(
-                status="completed",
-                progress=100,
-                completed_at=datetime.now().isoformat(),
-            )
-            # Update task status
-            try:
-                update_task_row(job_id, status="completed", progress=100, metrics_json=job_state["metrics"])
-            except Exception:
-                pass
-
-            # Send notification
-            try:
-                from backend.factors.routes_notifications import notify_mining_complete
-                notify_mining_complete(job_id, len(passed))
-            except Exception:
-                pass
-
-        except Exception as e:
-            logger.exception(f"Mining job {job_id} failed")
-            job_state.update(status="failed", error=str(e), completed_at=datetime.now().isoformat())
-            try:
-                update_task_row(job_id, status="failed", error=str(e))
-            except Exception:
-                pass
-
-            # Send notification
-            try:
-                from backend.factors.routes_notifications import notify_compute_failed
-                notify_compute_failed(job_id, f"Mining: {str(e)}")
-            except Exception:
-                pass
-            except Exception:
-                pass
-
-    _mining_pool.submit(_run_mining)
-    return {"status": "started", "job_id": job_id, "mode": "direct"}
+    logger.info("Mining task %s created in queue — waiting for Worker to claim", task.id)
+    return {"status": "queued", "task_id": task.id, "mode": "worker"}
 
 
 @router.post("/mining/jobs/{job_id}/cancel")
 def cancel_mining_job(job_id: str):
-    """Cancel a mining job (supports both direct and worker jobs)."""
-    # Check in-memory direct jobs
-    if job_id in _jobs:
-        job = _jobs[job_id]
-        if job.get("status") == "running":
-            job["status"] = "cancelled"
-            job["error"] = "Cancelled by user"
-            return {"status": "cancelled"}
-        raise HTTPException(status_code=400, detail="Job is not running")
-    # Fall back to task service
+    """Cancel a mining job through task service."""
     try:
         from backend.tasks.service import cancel_task
         result = cancel_task(job_id)
@@ -349,7 +172,6 @@ def run_factor_test(req: TestJobCreate):
             from backend.factors.evaluator import FactorEvaluator
             from backend.factors.research import FactorResearch
             from backend.core.db import query as _q, execute as _e
-            import pandas as pd
 
             # Resolve stock pool → symbols
             pool_symbols: list[str] = []
@@ -447,7 +269,7 @@ def run_factor_test(req: TestJobCreate):
                (str(e), job_id))
             logger.exception(f"Factor test job {job_id} failed")
 
-    _mining_pool.submit(_run_test)
+    threading.Thread(target=_run_test, daemon=True).start()
     return {"status": "started", "job_id": job_id}
 
 

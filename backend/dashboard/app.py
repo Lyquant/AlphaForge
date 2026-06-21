@@ -301,6 +301,10 @@ _WORKER_TOKEN_PREFIXES = (
     "/api/training/nodes/",         # worker register, heartbeat, poll, result
 )
 
+_TRADING_TOKEN_PREFIXES = (
+    "/api/trading/",                # trading terminal endpoints (history, trading, etc.)
+)
+
 # URL prefix → module name mapping for permission checks
 _MODULE_MAP = [
     ("/api/factor/", "factor"),
@@ -421,6 +425,55 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if not worker_info:
                 return JSONResponse(status_code=401, content={"detail": "Invalid or expired worker token"})
             return await call_next(request)
+
+        # Trading terminal auth for trading endpoints
+        # POST /register uses TRADING_SECRET. All other endpoints use JWT Bearer token.
+        if path.startswith(_TRADING_TOKEN_PREFIXES):
+            trading_secret = os.environ.get("TRADING_SECRET")
+            if not trading_secret:
+                return JSONResponse(status_code=503, content={"detail": "Trading auth not configured"})
+
+            # Registration — uses TRADING_SECRET (one-time bootstrap)
+            if "/auth/register" in path and method == "POST":
+                secret = request.headers.get("X-Trading-Secret", "")
+                if not secret or not hmac.compare_digest(secret, trading_secret):
+                    return JSONResponse(status_code=401, content={"detail": "Invalid trading secret"})
+                return await call_next(request)
+
+            # Token refresh — requires valid Bearer token
+            if "/auth/refresh" in path and method == "POST":
+                auth_header = request.headers.get("Authorization", "")
+                if not auth_header.startswith("Bearer "):
+                    return JSONResponse(status_code=401, content={"detail": "Bearer token required"})
+                from backend.auth import verify_trading_token
+                info = verify_trading_token(auth_header[7:])
+                if not info:
+                    return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
+                return await call_next(request)
+
+            # All other trading endpoints — require JWT Bearer token
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                from backend.auth import verify_trading_token
+                trading_info = verify_trading_token(auth_header[7:])
+                if not trading_info:
+                    return JSONResponse(status_code=401, content={"detail": "Invalid or expired trading token"})
+                return await call_next(request)
+
+            # Allow legacy X-Api-Token for backward compatibility (backend-to-QMT requests)
+            legacy_token = request.headers.get("X-Api-Token", "")
+            if legacy_token:
+                # Check against stored token in metadata table
+                try:
+                    from backend.core.db import query
+                    rows = query("SELECT value FROM metadata WHERE key = 'trading_api_token'")
+                    if rows and rows[0]["value"] == legacy_token:
+                        return await call_next(request)
+                except Exception:
+                    pass
+                return JSONResponse(status_code=401, content={"detail": "Invalid token"})
+
+            return JSONResponse(status_code=401, content={"detail": "Trading JWT token or X-Api-Token required"})
 
         # Auto-create admin on first run if no users exist.
         # Requires ALPHAFORGE_ADMIN_USER and ALPHAFORGE_ADMIN_PASSWORD env vars.
@@ -578,6 +631,20 @@ try:
     app.include_router(settings_router)
 except ImportError as e:
     logger.warning(f"System settings routes not available: {e}")
+
+# System schedules (background task status)
+try:
+    from backend.system.schedules import router as schedules_router
+    app.include_router(schedules_router)
+except ImportError as e:
+    logger.warning(f"System schedules routes not available: {e}")
+
+# Trading terminal auth (JWT registration + refresh)
+try:
+    from backend.system.trading_auth import router as trading_auth_router
+    app.include_router(trading_auth_router)
+except ImportError as e:
+    logger.warning(f"Trading auth routes not available: {e}")
 
 # Unified endpoint management
 try:

@@ -5,9 +5,40 @@ Handles:
 - Stamp duty: 0.05% (sell only, as of 2023-08-28)
 - Transfer fee: 0.001% (both sides)
 - Slippage: market impact model
+
+Cost parameters are read from system_settings (key='backtest', path='cost'),
+falling back to these code defaults.
 """
 
 from dataclasses import dataclass
+
+
+def _get_backtest_setting(key: str, default=None):
+    """Read a backtest setting from DB, falling back to code default."""
+    try:
+        from backend.system.settings import get_backtest_settings
+        bs = get_backtest_settings()
+        parts = key.split(".")
+        cur = bs
+        for p in parts:
+            if isinstance(cur, dict) and p in cur:
+                cur = cur[p]
+            else:
+                return default
+        return cur
+    except Exception:
+        return default
+
+
+def get_cost_model() -> "CostModel":
+    """Create a CostModel from settings, falling back to code defaults."""
+    return CostModel(
+        commission_rate=_get_backtest_setting("cost.commission_rate", 0.00025),
+        commission_min=_get_backtest_setting("cost.commission_min", 5.0),
+        stamp_duty_rate=_get_backtest_setting("cost.stamp_duty_rate", 0.0005),
+        transfer_fee_rate=_get_backtest_setting("cost.transfer_fee_rate", 0.00001),
+        slippage_rate=_get_backtest_setting("cost.slippage_rate", 0.001),
+    )
 
 
 @dataclass

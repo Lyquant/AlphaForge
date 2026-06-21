@@ -30,6 +30,21 @@ def _run_migrations():
     """Create/update tables used across all factor sub-routers."""
     from backend.core.db import query, transaction
 
+    def _get_retention() -> dict:
+        """Read factor data_retention from settings, fallback to defaults."""
+        try:
+            from backend.system.settings import get_factor_retention
+            return get_factor_retention()
+        except Exception:
+            return {
+                "factor_values_years": 2,
+                "factor_ic_timeseries_years": 1,
+                "factor_compression_months": 6,
+                "live_factor_ic_days": 30,
+                "factor_monitoring_log_days": 30,
+                "factor_alerts_days": 90,
+            }
+
     migrations = [
         ("factor_registry status",
          "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'active'"),
@@ -168,6 +183,32 @@ def _run_migrations():
                 cur.close()
         except Exception as e:
             logger.debug(f"Migration '{name}' skipped (already exists): {e}")
+
+    # ── Monitoring table cleanup (reads retention from settings) ──
+    try:
+        retention = _get_retention()
+        for table, key, interval_name in [
+            ("live_factor_ic", "live_factor_ic_days", "live_factor_ic_days"),
+            ("factor_monitoring_log", "factor_monitoring_log_days", "factor_monitoring_log_days"),
+            ("factor_alerts", "factor_alerts_days", "factor_alerts_days"),
+        ]:
+            days = retention.get(key, 30)
+            col = "created_at" if table != "factor_monitoring_log" else "check_date"
+            if table == "factor_alerts":
+                sql = f"""DO $$ BEGIN
+                    DELETE FROM factor_alerts WHERE acknowledged = TRUE AND acknowledged_at < NOW() - INTERVAL '{days} days';
+                  EXCEPTION WHEN OTHERS THEN NULL; END $$"""
+            else:
+                sql = f"""DO $$ BEGIN
+                    DELETE FROM {table} WHERE {col} < NOW() - INTERVAL '{days} days';
+                  EXCEPTION WHEN OTHERS THEN NULL; END $$"""
+            with transaction() as conn:
+                cur = conn.cursor()
+                cur.execute(sql)
+                conn.commit()
+                cur.close()
+    except Exception as e:
+        logger.debug(f"Monitoring cleanup skipped: {e}")
 
     # Seed factor_registry if empty
     try:
@@ -379,11 +420,11 @@ from backend.factors import (
 for sub in [
     routes_advanced,     # MUST be first: specific routes before {factor_name} catch-all
     routes_custom,       # analysis-jobs before {factor_name}
+    routes_analysis,     # MUST be before core: backtest, batch-backtest before {factor_name}
     routes_management,   # notes-presets, favorites, pools, strategies before {factor_name}
     routes_fundamental,  # MUST be before core: stock-pools, factors-with-ic, data-diagnostics
     routes_core,
     routes_compute,
-    routes_analysis,
     routes_mining,
     routes_portfolio,
     routes_risk,

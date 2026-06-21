@@ -136,3 +136,8 @@ def _normalize_accounts(accounts: list[dict]) -> list[dict]:
 
 
 ALL_ACCOUNTS: list[dict] = _load_accounts()
+
+# ── Module-level constants for trading_engine import ──
+LIVE_QMT_PATH: str = os.environ.get("LIVE_QMT_PATH", os.environ.get("MINI_QMT_PATH", ""))
+PAPER_QMT_PATH: str = os.environ.get("PAPER_QMT_PATH", "")
+MINI_QMT_PATH: str = os.environ.get("MINI_QMT_PATH", "")

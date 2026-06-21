@@ -22,12 +22,6 @@ export const queuedTasksApi = {
   list: () => api.get('/system/queued-tasks'),
 }
 
-// Data settings (legacy compatibility — now backed by system_settings)
-export const dataSettingsApi = {
-  get: () => api.get('/data/settings'),
-  update: (data: any) => api.put('/data/settings', data),
-}
-
 // Data sources
 export const dataSourcesApi = {
   list: () => api.get('/data/sources'),

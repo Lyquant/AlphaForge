@@ -29,6 +29,25 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+logger = logging.getLogger(__name__)
+
+
+def _get_trading_setting(key: str, default=None):
+    """Read a trading setting from DB, falling back to code default."""
+    try:
+        from backend.system.settings import get_trading_settings
+        ts = get_trading_settings()
+        parts = key.split(".")
+        cur = ts
+        for p in parts:
+            if isinstance(cur, dict) and p in cur:
+                cur = cur[p]
+            else:
+                return default
+        return cur
+    except Exception:
+        return default
+
 # Per-account lock to prevent concurrent read-modify-write races
 _account_locks: dict[str, threading.Lock] = {}
 _locks_lock = threading.Lock()
@@ -42,8 +61,6 @@ def _account_lock(account_id: str) -> threading.Lock:
 
 from backend.core.db import execute, execute_one, query
 from backend.factors.combiner import combine_factors
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/paper", tags=["paper-engine"])
 
@@ -319,8 +336,12 @@ class PaperAccountState:
 # Trade execution
 # ---------------------------------------------------------------------------
 
-COST_RATE = 0.001  # 0.1% round-trip transaction cost
-LOT_SIZE = 100     # A-share lot size
+LOT_SIZE = 100     # A-share lot size (fixed by exchange rules)
+
+
+def _get_cost_rate() -> float:
+    """Get transaction cost rate from settings, falling back to code default."""
+    return _get_trading_setting("paper.cost_rate", 0.001)
 
 
 def _round_lot(qty: int) -> int:
@@ -360,7 +381,7 @@ def execute_rebalance(
             if available > 0:
                 price = price_map.get(symbol, 0)
                 if price > 0:
-                    proceeds = available * price * (1 - COST_RATE)
+                    proceeds = available * price * (1 - _get_cost_rate())
                     cash += proceeds
                     orders.append({
                         "date": trade_date,
@@ -369,8 +390,8 @@ def execute_rebalance(
                         "qty": available,
                         "price": price,
                         "proceeds": round(proceeds, 2),
-                        "cost": round(available * price * COST_RATE, 2),
-                        "pnl": round((price - pos["avg_cost"]) * available - available * price * COST_RATE, 2),
+                        "cost": round(available * price * _get_cost_rate(), 2),
+                        "pnl": round((price - pos["avg_cost"]) * available - available * price * _get_cost_rate(), 2),
                     })
                     del positions[symbol]
             elif available == 0 and pos["qty"] > 0:
@@ -393,7 +414,7 @@ def execute_rebalance(
             if price > 0:
                 qty = _round_lot(int(per_stock / price))
                 if qty > 0:
-                    cost = qty * price * (1 + COST_RATE)
+                    cost = qty * price * (1 + _get_cost_rate())
                     if cost <= cash:
                         cash -= cost
                         if symbol in positions:
@@ -410,7 +431,7 @@ def execute_rebalance(
                             "side": "buy",
                             "qty": qty,
                             "price": price,
-                            "cost": round(qty * price * COST_RATE, 2),
+                            "cost": round(qty * price * _get_cost_rate(), 2),
                             "amount": round(qty * price, 2),
                         })
 
@@ -832,7 +853,7 @@ async def get_today_signals(account_id: str):
             for s, v in sorted(top_stocks.items(), key=lambda x: x[1], reverse=True)
         ],
         "top_n": config["top_n"],
-        "cash_buffer_pct": 5.0,
+        "cash_buffer_pct": _get_trading_setting("paper.cash_buffer_pct", 5.0),
         "prices": {s: round(p, 4) for s, p in price_map.items() if s in top_stocks},
     }
 

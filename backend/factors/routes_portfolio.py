@@ -19,6 +19,28 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _to_python_native(obj):
+    """Recursively convert numpy types to Python native types for JSON serialization."""
+    if isinstance(obj, dict):
+        return {k: _to_python_native(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [_to_python_native(v) for v in obj]
+    elif isinstance(obj, (np.integer,)):
+        return int(obj)
+    elif isinstance(obj, (np.floating, float)):
+        # Handle NaN and Inf
+        if np.isnan(obj) or np.isinf(obj):
+            return None
+        return float(obj)
+    elif isinstance(obj, np.ndarray):
+        return [_to_python_native(v) for v in obj.tolist()]
+    elif isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    elif isinstance(obj, pd.Timestamp):
+        return str(obj)
+    return obj
+
+
 @router.post("/portfolio")
 def build_factor_portfolio(req: PortfolioRequest):
     """Build a factor portfolio: combine factors → backtest → return metrics + signals.
@@ -350,7 +372,7 @@ def build_factor_portfolio(req: PortfolioRequest):
         dates=[r["date"] for r in pv_records],
     )
 
-    return {
+    return _to_python_native({
         "status": "completed",
         "stock_pool": req.stock_pool,
         "pool_universe_size": len(pool_symbols),
@@ -381,7 +403,7 @@ def build_factor_portfolio(req: PortfolioRequest):
         "portfolio_value": pv_records,  # Full curve (not truncated)
         "recent_signals": recent_signals,
         "ic_scores": {k: round(v, 4) for k, v in ic_scores.items()},
-    }
+    })
 
 
 # ── Strategy Backtest ────────────────────────────────────────────────
@@ -610,7 +632,7 @@ def strategy_backtest(req: StrategyBacktestRequest):
         except Exception:
             logger.debug("Workflow stage auto-advance failed", exc_info=True)
 
-    return _sanitize({
+    return _to_python_native({
         "status": "completed",
         "factors_used": available,
         "method": req.method,

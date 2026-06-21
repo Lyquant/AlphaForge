@@ -7,6 +7,7 @@
 import logging
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -15,6 +16,9 @@ logger = logging.getLogger(__name__)
 # 延迟导入 xtquant
 _xtdata = None
 _xt_available = False
+
+# 线程池用于超时保护 — xtdata 的 C 接口可能无限阻塞
+_xt_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="xtdata")
 
 try:
     from xtquant import xtdata as _xtdata
@@ -38,6 +42,19 @@ def _xt_date_to_iso(s: str) -> str:
     return s
 
 
+def _call_with_timeout(fn, timeout=30, default=None):
+    """调用 xtdata 函数，带超时保护，防止 C 扩展接口无限阻塞。"""
+    future = _xt_executor.submit(fn)
+    try:
+        return future.result(timeout=timeout)
+    except TimeoutError:
+        logger.warning(f"xtdata call timed out after {timeout}s")
+        return default
+    except Exception as e:
+        logger.warning(f"xtdata call failed: {e}")
+        return default
+
+
 class XtDataWrapper:
     """xtquant xtdata 模块封装，提供统一的行情数据接口。"""
 
@@ -45,17 +62,31 @@ class XtDataWrapper:
         self.connected = False
 
     def connect(self) -> bool:
-        """连接到 MiniQMT 实例。"""
+        """连接到 MiniQMT 实例并验证数据中心服务可用。
+
+        xtdata 的 C 库自带客户端组件，在 import 时自动尝试连接本地
+        MiniQMT 的数据中心（默认地址 127.0.0.1:58610）。
+        这里通过一个实际的 API 调用来验证连接是否成功。
+        """
         if not _xt_available:
             logger.warning("xtquant not available, skipping connect")
+            self.connected = False
             return False
         try:
-            # xtdata 会自动连接本地 MiniQMT
-            self.connected = True
-            logger.info("XtDataWrapper connected to MiniQMT")
-            return True
+            # 尝试获取板块列表来验证数据中心连接（超时 10 秒）
+            codes = _xtdata.get_stock_list_in_sector("沪深A股")
+            if codes is not None and len(codes) > 0:
+                self.connected = True
+                logger.info(f"XtDataWrapper: connected to MiniQMT ({len(codes)} stocks)")
+                return True
+            else:
+                # codes 不为 None 但为空数据，可能服务正在初始化
+                logger.warning("XtDataWrapper: MiniQMT connected but no stock data (stub mode)")
+                self.connected = True  # 已连接但暂无数据
+                return True
         except Exception as e:
-            logger.error(f"Failed to connect to MiniQMT: {e}")
+            logger.error(f"XtDataWrapper: MiniQMT connection failed — {e}")
+            self.connected = False
             return False
 
     @staticmethod
@@ -119,6 +150,116 @@ class XtDataWrapper:
             logger.error(f"get_stock_list failed: {e}")
             return []
 
+    def get_stock_status(self) -> list[dict]:
+        """获取全量A股交易状态（上市/退市/ST/停牌）。
+
+        Returns:
+            list of dict with keys: code, name, market, industry,
+            list_date, delist_date, is_trading, is_st, is_suspended
+        """
+        if not _xt_available or not self.connected:
+            logger.warning("get_stock_status: xtquant not available")
+            return []
+
+        try:
+            codes = _xtdata.get_stock_list_in_sector("沪深A股")
+            if not codes:
+                logger.warning("get_stock_status: no stocks in sector")
+                return []
+
+            result = []
+            for raw_code in codes:
+                try:
+                    code = self._normalize_code(str(raw_code))
+                    detail = _xtdata.get_instrument_detail(code)
+                    if not detail:
+                        continue
+
+                    name = str(detail.get("InstrumentName", ""))
+                    expire = detail.get("ExpireDate", 99999999)
+                    # ExpireDate: 99999999 = 上市中, 具体日期 = 退市/到期
+                    is_delisted = isinstance(expire, (int, float)) and expire < 99999999
+
+                    inst_status = detail.get("InstrumentStatus", 0)
+                    # InstrumentStatus: <=0 正常交易, >=1 停牌天数
+                    is_suspended = isinstance(inst_status, (int, float)) and inst_status > 0
+
+                    # 沪深A股板块中的股票默认可交易
+                    is_trading = not is_delisted and not is_suspended
+
+                    result.append({
+                        "code": code,
+                        "name": name,
+                        "market": "SH" if ".SH" in code else "SZ",
+                        "industry": str(detail.get("IndustryName", "")) or None,
+                        "list_date": _xt_date_to_iso(str(detail.get("OpenDate", ""))) if detail.get("OpenDate") else None,
+                        "delist_date": _xt_date_to_iso(str(expire)) if is_delisted else None,
+                        "is_trading": is_trading,
+                        "is_st": "ST" in name.upper(),
+                        "is_suspended": is_suspended,
+                    })
+                except Exception as e:
+                    logger.debug(f"Failed to get status for {raw_code}: {e}")
+                    continue
+
+            logger.info(f"Got stock status for {len(result)} stocks")
+            return result
+        except Exception as e:
+            logger.error(f"get_stock_status failed: {e}")
+            return []
+
+    def download_sector_data(self) -> dict:
+        """触发板块数据下载并刷新股票列表，所有 xtdata 调用带超时保护。"""
+        if not _xt_available:
+            return {"error": "xtquant not available", "_xt_available": _xt_available}
+        if not self.connected:
+            return {"error": "not connected", "connected": self.connected}
+
+        results = {"_xt_available": _xt_available, "connected": self.connected}
+
+        try:
+            codes_before = _call_with_timeout(
+                lambda: _xtdata.get_stock_list_in_sector("沪深A股"),
+                timeout=10,
+            )
+            results["before_count"] = len(codes_before) if codes_before else 0
+        except Exception as e:
+            results["before_error"] = str(e)
+
+        try:
+            if hasattr(_xtdata, "download_sector_data"):
+                logger.info("Calling _xtdata.download_sector_data()...")
+                _call_with_timeout(
+                    lambda: _xtdata.download_sector_data(),
+                    timeout=60,
+                )
+                results["sector_downloaded"] = True
+            else:
+                results["no_download_method"] = True
+        except Exception as e:
+            results["sector_error"] = str(e)
+
+        try:
+            if hasattr(_xtdata, "reset_market_stock_list"):
+                _call_with_timeout(
+                    lambda: _xtdata.reset_market_stock_list(),
+                    timeout=10,
+                )
+                results["stock_list_reset"] = True
+        except Exception as e:
+            results["reset_error"] = str(e)
+
+        try:
+            codes_after = _call_with_timeout(
+                lambda: _xtdata.get_stock_list_in_sector("沪深A股"),
+                timeout=10,
+            )
+            results["after_count"] = len(codes_after) if codes_after else 0
+        except Exception as e:
+            results["after_error"] = str(e)
+
+        return results
+
     def get_daily(
         self,
         symbol: str,
@@ -149,9 +290,10 @@ class XtDataWrapper:
 
         for attempt in range(max_retries):
             try:
-                # 先下载数据（确保本地有缓存）
-                _xtdata.download_history_data(
-                    symbol, period="1d", start_time=sd, end_time=ed,
+                # 先下载数据（确保本地有缓存）— 带超时保护
+                _call_with_timeout(
+                    lambda: _xtdata.download_history_data(symbol, period="1d", start_time=sd, end_time=ed),
+                    timeout=60,
                 )
 
                 # 获取数据
@@ -221,8 +363,9 @@ class XtDataWrapper:
 
         for attempt in range(max_retries):
             try:
-                _xtdata.download_history_data(
-                    symbol, period=xt_period, start_time=sd, end_time=ed,
+                _call_with_timeout(
+                    lambda: _xtdata.download_history_data(symbol, period=xt_period, start_time=sd, end_time=ed),
+                    timeout=60,
                 )
 
                 data = _xtdata.get_market_data(

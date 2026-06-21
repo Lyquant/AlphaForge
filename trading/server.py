@@ -5,6 +5,8 @@ Supports N live + N paper accounts via EngineManager.
 """
 
 import logging
+import os
+import platform
 import signal
 import sys
 from pathlib import Path
@@ -20,6 +22,46 @@ logging.basicConfig(
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+def _register_with_backend():
+    """Register with the backend to obtain a JWT token.
+
+    Mirrors the worker registration pattern:
+    1. POST /api/trading/auth/register with X-Trading-Secret
+    2. Receive JWT token
+    3. Store for use in backend-to-QMT communication
+
+    Falls back to legacy behavior if TRADING_SECRET is not set.
+    """
+    backend_url = os.environ.get("BACKEND_URL", "").rstrip("/")
+    trading_secret = os.environ.get("TRADING_SECRET", "")
+
+    if not backend_url or not trading_secret:
+        logger.info("Backend registration skipped (BACKEND_URL or TRADING_SECRET not set)")
+        return
+
+    try:
+        import requests
+        resp = requests.post(
+            f"{backend_url}/api/trading/auth/register",
+            json={
+                "name": "qmt-terminal",
+                "hostname": platform.node(),
+                "system_info": {"os": platform.system(), "python": platform.python_version()},
+            },
+            headers={"X-Trading-Secret": trading_secret},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            logger.info("Registered with backend: %s (%s)", data.get("name"), data.get("node_id"))
+            # JWT token is stored but not needed locally — backend-to-QMT requests
+            # are sent FROM the backend, not from QMT. QMT just validates them.
+        else:
+            logger.warning("Backend registration failed: %s %s", resp.status_code, resp.text)
+    except Exception as e:
+        logger.warning("Backend registration failed: %s", e)
 
 
 def main():
@@ -48,6 +90,9 @@ def main():
     # 4. Start schedulers for each slot
     for slot in engine_manager.slots.values():
         slot.start_scheduler()
+
+    # 4.5. Register with backend (obtain JWT for backend→QMT auth)
+    _register_with_backend()
 
     # 5. Graceful shutdown
     def shutdown(signum, frame):

@@ -44,16 +44,51 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 # ---------------------------------------------------------------------------
-# Config
+# Config — reads from env vars with optional backend settings fetch
 # ---------------------------------------------------------------------------
 
 SERVER_URL = os.environ.get("SERVER_URL", "").rstrip("/")
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "")
 NODE_NAME = os.environ.get("NODE_NAME", f"worker-{uuid.uuid4().hex[:6]}")
-POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "3"))
-HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", "30"))
-TASK_TIMEOUT = int(os.environ.get("TASK_TIMEOUT", "1800"))  # 30 minutes default
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
+
+# Worker defaults — read from backend settings if available, else env, else hardcoded
+_DEFAULT_POLL_INTERVAL = 3
+_DEFAULT_HEARTBEAT_INTERVAL = 30
+_DEFAULT_TASK_TIMEOUT = 3600  # 60 minutes
+_DEFAULT_MAX_ERRORS = 20
+
+
+def _fetch_worker_settings() -> dict:
+    """Fetch worker settings from backend API. Returns empty dict on failure."""
+    try:
+        resp = httpx.get(
+            f"{SERVER_URL}/api/system/settings/worker",
+            headers={"X-Worker-Token": WORKER_SECRET},
+            timeout=5,
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return {}
+
+
+def _config_int(env_key: str, settings_key: str, default: int) -> int:
+    """Read an int config: env var > backend settings > default."""
+    env_val = os.environ.get(env_key)
+    if env_val:
+        return int(env_val)
+    settings = _fetch_worker_settings()
+    if settings and settings_key in settings:
+        return int(settings[settings_key])
+    return default
+
+
+POLL_INTERVAL = _config_int("POLL_INTERVAL", "poll_interval_seconds", _DEFAULT_POLL_INTERVAL)
+HEARTBEAT_INTERVAL = _config_int("HEARTBEAT_INTERVAL", "heartbeat_interval_seconds", _DEFAULT_HEARTBEAT_INTERVAL)
+TASK_TIMEOUT = _config_int("TASK_TIMEOUT", "task_timeout_seconds", _DEFAULT_TASK_TIMEOUT)
+MAX_ERRORS = _config_int("MAX_ERRORS", "max_errors", _DEFAULT_MAX_ERRORS)
 
 running = True
 _current_task_id: str | None = None  # tracked for graceful shutdown
@@ -479,7 +514,6 @@ def run():
     last_heartbeat = time.time()
     last_task_time = time.time()
     poll_errors = 0
-    max_poll_errors = 20
 
     logger.info("Worker started — polling every %ds, heartbeat every %ds", POLL_INTERVAL, HEARTBEAT_INTERVAL)
 
@@ -506,14 +540,14 @@ def run():
                     time.sleep(POLL_INTERVAL)
             except Exception as e:
                 poll_errors += 1
-                if poll_errors >= max_poll_errors:
+                if poll_errors >= MAX_ERRORS:
                     logger.error("Too many consecutive poll errors (%d), shutting down", poll_errors)
                     running = False
                     break
                 # Exponential backoff with jitter
                 import random
                 backoff = min(POLL_INTERVAL * (2 ** poll_errors), 60) + random.uniform(0, 2)
-                logger.warning("Poll error %d/%d: %s, backing off %.1fs", poll_errors, max_poll_errors, e, backoff)
+                logger.warning("Poll error %d/%d: %s, backing off %.1fs", poll_errors, MAX_ERRORS, e, backoff)
                 time.sleep(backoff)
         else:
             time.sleep(0.5)

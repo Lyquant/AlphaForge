@@ -8,6 +8,8 @@ import type { Pool } from '@/types'
 const router = useRouter()
 const showCreate = ref(false)
 const form = ref({ name: '', description: '', pool_type: 'manual', symbols: '' })
+const viewMode = ref<'pools' | 'status'>('pools')
+const statusFilter = ref<'active' | 'st' | 'suspended' | 'delisted'>('active')
 
 const { items: pools, loading, searchQuery, filtered, load: loadPools } = useListData<Pool>(
   () => poolsApi.list(),
@@ -29,8 +31,33 @@ const filteredByType = computed(() => {
   return result
 })
 
+// Stock status data
+const statusStocks = ref<any[]>([])
+const statusLoading = ref(false)
+
+async function loadStatus() {
+  statusLoading.value = true
+  try {
+    const params: any = {}
+    if (statusFilter.value === 'st') params.st = true
+    else if (statusFilter.value === 'suspended') params.suspended = true
+    else if (statusFilter.value === 'delisted') params.delisted = true
+    const resp = await poolsApi.getStockStatus(params)
+    statusStocks.value = resp.stocks || []
+  } catch {
+    statusStocks.value = []
+  }
+  statusLoading.value = false
+}
+
+function fmtDate(d: string) {
+  if (!d) return '-'
+  return d.slice(0, 10)
+}
+
 const typeLabel = (t: string) => ({ manual: 'Manual', index: 'Index', sector: 'Sector' }[t] || t)
 const typeBadgeColor = (t: string) => ({ manual: 'blue', index: 'purple', sector: 'green' }[t] || 'blue')
+const isQMTPool = (p: Pool) => p.id.startsWith('pool_qmt_') || p.name.startsWith('qmt_')
 
 function openCreate() {
   form.value = { name: '', description: '', pool_type: 'manual', symbols: '' }
@@ -63,12 +90,21 @@ async function doDelete(pool: Pool) {
   }
 }
 
-function fmtDate(d: string) {
-  if (!d) return '-'
-  return d.slice(0, 10)
+const syncingQMT = ref(false)
+async function doSyncQMTPools() {
+  syncingQMT.value = true
+  try {
+    const resp = await poolsApi.syncQMTPools()
+    const count = resp.pools?.length || 0
+    alert(`Synced ${count} QMT pools`)
+    await loadPools()
+  } catch (e: any) {
+    alert(e.response?.data?.detail || 'Failed to sync QMT pools. Is QMT server connected?')
+  }
+  syncingQMT.value = false
 }
 
-onMounted(loadPools)
+onMounted(() => { loadPools(); loadStatus() })
 </script>
 
 <template>
@@ -76,54 +112,103 @@ onMounted(loadPools)
     <div class="page-header">
       <h2>Stock Pools</h2>
       <div class="header-actions">
-        <button class="btn btn-primary btn-sm" @click="openCreate">+ New Pool</button>
+        <button v-if="viewMode === 'pools'" class="btn btn-xs btn-info" :disabled="syncingQMT" @click="doSyncQMTPools">{{ syncingQMT ? 'Syncing...' : 'Sync QMT Pools' }}</button>
+        <button class="btn btn-xs" :class="{ 'btn-primary': viewMode === 'pools' }" @click="viewMode = 'pools'">Pools</button>
+        <button class="btn btn-xs" :class="{ 'btn-primary': viewMode === 'status' }" @click="viewMode = 'status'; loadStatus()">Stock Status</button>
+        <button v-if="viewMode === 'pools'" class="btn btn-primary btn-sm" @click="openCreate">+ New Pool</button>
       </div>
     </div>
 
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <input v-model="searchQuery" type="text" class="search-input" placeholder="Search pools..." />
-        <select v-model="typeFilter" class="select-sm">
-          <option value="">All Types</option>
-          <option value="manual">Manual</option>
-          <option value="index">Index</option>
-          <option value="sector">Sector</option>
-        </select>
+    <!-- Pool List View -->
+    <template v-if="viewMode === 'pools'">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input v-model="searchQuery" type="text" class="search-input" placeholder="Search pools..." />
+          <select v-model="typeFilter" class="select-sm">
+            <option value="">All Types</option>
+            <option value="manual">Manual</option>
+            <option value="index">Index</option>
+            <option value="sector">Sector</option>
+          </select>
+        </div>
+        <span class="count-label">Total: {{ filteredByType.length }} pools</span>
       </div>
-      <span class="count-label">Total: {{ filteredByType.length }} pools</span>
-    </div>
 
-    <div class="card table-card">
-      <table class="af">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Type</th>
-            <th>Symbols</th>
-            <th>Description</th>
-            <th>Created</th>
-            <th style="width:140px">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="pool in filteredByType" :key="pool.id">
-            <td class="name-cell">
-              <span class="name-link" @click="openDetail(pool)">{{ pool.name }}</span>
-            </td>
-            <td><span class="badge" :class="typeBadgeColor(pool.pool_type)">{{ typeLabel(pool.pool_type) }}</span></td>
-            <td class="mono">{{ pool.symbol_count }}</td>
-            <td class="desc-cell">{{ pool.description || '—' }}</td>
-            <td class="mono">{{ fmtDate(pool.created_at) }}</td>
-            <td class="actions-cell" @click.stop>
-              <button class="btn btn-xs btn-info" @click="openDetail(pool)">View</button>
-              <button class="btn btn-xs btn-danger" @click="doDelete(pool)">Del</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-if="filteredByType.length === 0 && pools.length > 0" class="empty">No matching pools.</p>
-      <p v-else class="empty">No stock pools yet. Click "+ New Pool" to create one.</p>
-    </div>
+      <div class="card table-card">
+        <table class="af">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Symbols</th>
+              <th>Description</th>
+              <th>Created</th>
+              <th style="width:140px">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="pool in filteredByType" :key="pool.id">
+              <td class="name-cell">
+                <span class="name-link" @click="openDetail(pool)">{{ pool.name }}</span>
+                <span v-if="isQMTPool(pool)" class="qmt-badge">QMT</span>
+              </td>
+              <td><span class="badge" :class="typeBadgeColor(pool.pool_type)">{{ typeLabel(pool.pool_type) }}</span></td>
+              <td class="mono">{{ pool.symbol_count }}</td>
+              <td class="desc-cell">{{ pool.description || '—' }}</td>
+              <td class="mono">{{ fmtDate(pool.created_at) }}</td>
+              <td class="actions-cell" @click.stop>
+                <button class="btn btn-xs btn-info" @click="openDetail(pool)">View</button>
+                <button v-if="!isQMTPool(pool)" class="btn btn-xs btn-danger" @click="doDelete(pool)">Del</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="filteredByType.length === 0 && pools.length > 0" class="empty">No matching pools.</p>
+        <p v-else-if="pools.length === 0 && filteredByType.length === 0" class="empty">No stock pools yet. QMT pools will appear after first data sync. Click "+ New Pool" to create a manual pool.</p>
+      </div>
+    </template>
+
+    <!-- Stock Status View -->
+    <template v-else>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <select v-model="statusFilter" class="select-sm" @change="loadStatus()">
+            <option value="active">Active (non-ST)</option>
+            <option value="st">ST Stocks</option>
+            <option value="suspended">Suspended</option>
+            <option value="delisted">Delisted</option>
+          </select>
+        </div>
+        <span class="count-label">Total: {{ statusStocks.length }} stocks</span>
+      </div>
+
+      <div class="card table-card">
+        <table class="af">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Name</th>
+              <th>Market</th>
+              <th>Industry</th>
+              <th>List Date</th>
+              <th>Delist Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in statusStocks" :key="s.code">
+              <td class="mono">{{ s.code }}</td>
+              <td>{{ s.name }}</td>
+              <td>{{ s.market }}</td>
+              <td>{{ s.industry || '—' }}</td>
+              <td class="mono">{{ fmtDate(s.list_date) }}</td>
+              <td class="mono">{{ fmtDate(s.delist_date) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="statusStocks.length === 0 && !statusLoading" class="empty">No stocks in this category.</p>
+        <p v-if="statusLoading" class="empty">Loading...</p>
+      </div>
+    </template>
 
     <!-- Create Pool Modal -->
     <div v-if="showCreate" class="modal-overlay" @click.self="showCreate = false">
@@ -188,6 +273,7 @@ onMounted(loadPools)
 .badge.blue { background: #dbeafe; color: #1e40af; }
 .badge.purple { background: #ede9fe; color: #6d28d9; }
 .badge.green { background: #d1fae5; color: #065f46; }
+.qmt-badge { font-size: 9px; padding: 1px 4px; border-radius: 3px; font-weight: 600; background: #f0fdf4; color: #16a34a; margin-left: 4px; vertical-align: middle; }
 
 .empty { color: var(--text2); text-align: center; padding: 30px; font-size: 13px; }
 

@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 from backend.factors.library.price_volume_numpy import (
     compute_momentum_numpy, compute_reversal_numpy, compute_volatility_numpy,
-    compute_turnover_numpy, compute_volume_price_numpy,
+    compute_turnover_numpy, compute_volume_price_numpy, compute_custom_research_numpy,
 )
 from backend.factors.library.technical_numpy import (
     compute_moving_averages_numpy, compute_macd_numpy, compute_rsi_numpy,
@@ -64,6 +64,8 @@ from backend.factors.library.fundamental_numpy import (
     compute_valuation_numpy, compute_size_numpy, compute_quality_numpy,
     compute_growth_numpy, compute_leverage_numpy,
 )
+from backend.factors.library.alpha101 import compute_alpha101
+from backend.factors.library.alpha101_numpy import compute_alpha101_numpy
 
 FACTOR_GROUPS = [
     {
@@ -126,6 +128,21 @@ FACTOR_GROUPS = [
         "numpy_compute": compute_kdj_numpy,
         "prefixes": ["kdj_"],
     },
+    # ── Custom research-based A-share factors (2024-2025 proven) ────────
+    {
+        "name": "custom_research",
+        "compute": compute_momentum,
+        "numpy_compute": compute_custom_research_numpy,
+        "prefixes": ["day_night_mom_", "industry_mom_", "extreme_rev_", "residual_vol_", "bp_quantile"],
+    },
+    {
+        "name": "custom_value",
+        "compute": compute_valuation,
+        "numpy_compute": compute_valuation_numpy,
+        "prefixes": ["bp_quantile_"],
+        "factor_type": "cross_sectional",
+        "fundamental": True,
+    },
     # ── Cross-sectional / fundamental factor groups ─────────────────────
     # These load data from fundamental tables (valuation, financial indicators)
     # and compute factors per date across all stocks.
@@ -168,6 +185,52 @@ FACTOR_GROUPS = [
         "prefixes": ["debt_to_asset", "current_ratio", "quick_ratio"],
         "factor_type": "cross_sectional",
         "fundamental": True,
+    },
+    # ── Alpha101 factors (WorldQuant, Kakushadze 2016) ─────────────────
+    # Note: Per-factor compute handles memory efficiently — no need to split.
+    {
+        "name": "alpha101",
+        "compute": compute_alpha101,
+        "numpy_compute": compute_alpha101_numpy,
+        "prefixes": [f"alpha_{i:03d}" for i in range(1, 102)],
+        "factor_type": "time_series",
+        "fundamental": False,
+    },
+    # ── A-share Optimized Custom Factors ────────────────────────────────
+    # Research-backed factors designed for concentrated portfolios (3-5 stocks)
+    # with target IC > 0.03. Computed per-factor via _compute_one_factor.
+    {
+        "name": "custom_ashare",
+        "compute": lambda df: {},
+        "numpy_compute": lambda **kw: {},
+        "prefixes": [
+            "momentum_risk_adj_20",
+            "momentum_40",
+            "momentum_ma_cross_5_20",
+            "momentum_ma_cross_10_30",
+            "momentum_ewm_cross_10_30",
+            "reversal_volume_weighted_5",
+            "reversal_intraday_extreme",
+            "reversal_week_20",
+            "reversal_gap_1",
+            "cv_volatility_20",
+            "vol_inverse_10",
+            "vol_range_10",
+            "vol_variance_ratio_5_20",
+            "volume_surge_3",
+            "volume_divergence_10",
+            "volume_divergence_20",
+            "dollar_volume_trend_20",
+            "quality_stability_20",
+            "quality_up_volume_ratio_20",
+            "value_range_position_20",
+            "value_range_position_40",
+            "combo_mom_rev_10_5",
+            "combo_breakout_20",
+            "serial_correlation_5",
+        ],
+        "factor_type": "time_series",
+        "fundamental": False,
     },
 ]
 
@@ -550,6 +613,13 @@ class FactorPipeline:
                             factors = np_compute(cols["close"])
                         elif group["name"] == "kdj":
                             factors = np_compute(cols["high"], cols["low"], cols["close"])
+                        elif group["name"] == "alpha101":
+                            factors = np_compute(
+                                cols["close"], cols["open"], cols["high"],
+                                cols["low"], cols["volume"], cols.get("amount"),
+                            )
+                        elif group["name"] == "custom_research":
+                            factors = np_compute(cols["close"], cols["open"], cols["high"], cols["low"])
                         else:
                             factors = {}
 

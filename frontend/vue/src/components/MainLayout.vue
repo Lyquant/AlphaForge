@@ -169,7 +169,6 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'DataOverview', label: 'Data Overview', path: '/data-overview', icon: 'download' },
       { key: 'FundamentalData', label: 'Fundamental Data', path: '/fundamental-data', icon: 'quality' },
       { key: 'FinancialOverview', label: 'Financial Data', path: '/financial', icon: 'data' },
-      { key: 'DataSettings', label: 'Settings', path: '/data-settings', icon: 'config' },
       { key: 'DataHistory', label: 'Sync History', path: '/data-history', icon: 'history' },
       { key: 'StockPools', label: 'Stock Pools', path: '/data-pools', icon: 'strategies' },
     ] },
@@ -247,7 +246,6 @@ const activeKey = computed(() => {
   if (route.path.startsWith('/data-pools/')) return 'StockPools'
   if (route.path === '/fundamental-data') return 'FundamentalData'
   if (route.path === '/data-overview') return 'DataOverview'
-  if (route.path === '/data-settings') return 'DataSettings'
   if (route.path === '/data-history') return 'DataHistory'
   if (route.path === '/financial') return 'FinancialOverview'
   return route.name as string || 'FactorRegistry'

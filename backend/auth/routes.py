@@ -34,10 +34,29 @@ from backend.auth import (
 
 logger = logging.getLogger(__name__)
 
-# Simple in-memory rate limiter: 10 attempts per IP per 60s window
+# Simple in-memory rate limiter — reads from settings at module load
 _rate_limit = defaultdict(list)  # ip -> [timestamps]
-_RATE_LIMIT_MAX = 10
-_RATE_LIMIT_WINDOW = 60  # seconds
+
+
+def _get_auth_setting(key: str, default=None):
+    """Read an auth setting from DB, falling back to code default."""
+    try:
+        from backend.system.settings import get_auth_settings
+        auth = get_auth_settings()
+        parts = key.split(".")
+        cur = auth
+        for p in parts:
+            if isinstance(cur, dict) and p in cur:
+                cur = cur[p]
+            else:
+                return default
+        return cur
+    except Exception:
+        return default
+
+
+_RATE_LIMIT_MAX = int(_get_auth_setting("rate_limit_max", 10))
+_RATE_LIMIT_WINDOW = int(_get_auth_setting("rate_limit_window_seconds", 60))
 _RATE_LIMIT_MAX_IPS = 5_000  # Cap memory usage
 
 

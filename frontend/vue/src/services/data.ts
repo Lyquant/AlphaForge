@@ -28,11 +28,6 @@ export const syncApi = {
   deleteHistory: (id: number) => api.delete(`/data/sync-history/${id}`),
 }
 
-export const settingsApi = {
-  get: () => api.get('/data/settings').then(r => (r as any) as any),
-  update: (data: object) => api.put('/data/settings', data),
-}
-
 export const catalogApi = {
   list: (offset = 0, limit = 50, type?: string) => api.get('/data/catalog', { params: { offset, limit, type: type || '' } }).then(r => (r as any) as { assets: any[]; total: number; summary: any }),
   summary: () => api.get('/data/catalog/summary'),
@@ -47,6 +42,9 @@ export const poolsApi = {
   delete: (id: string) => api.delete(`/data/pools/${id}`),
   addSymbols: (id: string, symbols: string[]) => api.post(`/data/pools/${id}/symbols`, symbols),
   removeSymbol: (id: string, symbol: string) => api.delete(`/data/pools/${id}/symbols/${symbol}`),
+  getStockStatus: (params?: { st?: boolean; suspended?: boolean; delisted?: boolean }) =>
+    api.get('/data/pools/stock-status', { params }).then(r => (r as any) as { stocks: any[]; total: number }),
+  syncQMTPools: () => api.post('/data/pools/sync-qmt-pools').then(r => (r as any) as { pools: any[] }),
 }
 
 export const financialApi = {

@@ -29,7 +29,6 @@ from backend.data_sources.repository import (
     record_financial_update,
     record_sync_history,
     start_sync_run,
-    update_settings,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,8 +259,30 @@ def _bulk_latest_dates(symbols: list[str], target: str) -> dict[str, str | None]
 
 
 def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt_url: str, minute_freq: str = "5m") -> None:
-    """Pull data from QMT and persist to PostgreSQL in a background thread."""
+    """Pull data from QMT and persist to PostgreSQL in a background thread.
+
+    Rate-limited to prevent QMT server socket exhaustion:
+    - Processes symbols in batches
+    - Small delay between requests
+    - Configurable via system_settings (key='data', path='sync_limits')
+    """
     import httpx
+
+    # Read sync limits from settings
+    try:
+        from backend.system.settings import _get_section
+        data = _get_section("data")
+        limits = data.get("sync_limits", {})
+        frequencies = data.get("frequencies", {})
+    except Exception:
+        limits = {}
+        frequencies = {}
+    batch_size = limits.get("batch_size", 50)
+    request_delay = limits.get("request_delay_seconds", 0.1)
+    http_timeout = limits.get("http_timeout_seconds", 30)
+    # Get retention_days from frequencies config
+    freq_config = frequencies.get(freq, {})
+    retention_days = freq_config.get("retention_days", 730 if freq == "daily" else 30)
 
     state = _sync_state[freq]
     state["status"] = "running"
@@ -271,6 +292,8 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
 
     incremental = not start_date
     total_symbols = len(symbols) if symbols else 0
+
+    logger.info(f"_qmt_sync: freq={freq}, start_date={start_date}, end_date={end_date}, incremental={incremental}, symbols={total_symbols}")
 
     # Insert running history record immediately
     run_id = start_sync_run(freq, total_symbols) if total_symbols > 0 else 0
@@ -284,8 +307,8 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
         invalidate_data_cache()
         return
 
-    state["message"] = f"Syncing {freq} data for {total_symbols} symbols..."
-    default_start = (date.today() - __import__("datetime", fromlist=["timedelta"]).timedelta(days=30)).strftime("%Y%m%d")
+    state["message"] = f"Syncing {freq} data for {total_symbols} symbols (batch={batch_size}, delay={request_delay}s)..."
+    default_start = (date.today() - __import__("datetime", fromlist=["timedelta"]).timedelta(days=retention_days)).strftime("%Y%m%d")
 
     from backend.core.config import get_qmt_headers
     qmt_h = get_qmt_headers()
@@ -325,14 +348,18 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
             logger.error(f"Batch write failed for {freq} ({len(pending_bars)} rows): {e}")
             pending_bars.clear()
 
-    with httpx.Client(timeout=120) as http_client:
+    # Use httpx.Client with connection limits to prevent socket exhaustion
+    limits_config = httpx.Limits(max_connections=3, max_keepalive_connections=2)
+    with httpx.Client(timeout=http_timeout, limits=limits_config) as http_client:
         for i, symbol in enumerate(symbols, 1):
-            if i % 50 == 0:
-                pass  # no cancellation check needed for simplified version
-
-            if i % 100 == 0 or i == total_symbols:
+            if i % batch_size == 0:
                 state["progress"] = round(i / total_symbols * 100, 1)
                 state["message"] = f"{i}/{total_symbols} symbols"
+                # Flush pending bars at batch boundaries
+                _flush_bars()
+                # Small delay between batches to let QMT clean up connections
+                if request_delay > 0:
+                    time.sleep(request_delay)
 
             if incremental:
                 latest = latest_dates.get(symbol)
@@ -402,13 +429,15 @@ def _qmt_sync(freq: str, symbols: list[str], start_date: str, end_date: str, qmt
                                 ))
                         stored_bars += len(bars)
                         log_lines.append(f"{symbol}->{len(bars)}")
-                        if i % 100 == 0 and pending_bars:
-                            _flush_bars()
                     else:
                         empty_count += 1
                 else:
                     fail_count += 1
                     sync_errors.append(f"{symbol}: HTTP {resp.status_code}")
+
+                # Small delay between individual requests to prevent QMT overload
+                if request_delay > 0 and i % 10 == 0:
+                    time.sleep(request_delay)
             except Exception as e:
                 fail_count += 1
                 sync_errors.append(f"{symbol}: {e}")
@@ -476,21 +505,176 @@ def _get_qmt_url() -> str:
     return "http://127.0.0.1:9000"
 
 
-def _execute_sync(freq: str):
+def _upsert_stock_status(stocks: list[dict]) -> None:
+    """Batch upsert stock status into stock_status table."""
+    if not stocks:
+        return
+    ts = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    rows = []
+    for s in stocks:
+        rows.append((
+            s["code"],
+            s.get("name"),
+            s.get("market"),
+            s.get("industry"),
+            s.get("list_date"),
+            s.get("delist_date"),
+            bool(s.get("is_trading", True)),
+            bool(s.get("is_st", False)),
+            bool(s.get("is_suspended", False)),
+            ts,
+        ))
+    from backend.core.db import execute_values
+    # Use execute_values with %s placeholder for each row tuple
+    execute_values(
+        """INSERT INTO stock_status
+           (code, name, market, industry, list_date, delist_date,
+            is_trading, is_st, is_suspended, updated_at)
+           VALUES %s
+           ON CONFLICT (code) DO UPDATE SET
+               name = EXCLUDED.name,
+               market = EXCLUDED.market,
+               industry = EXCLUDED.industry,
+               list_date = EXCLUDED.list_date,
+               delist_date = EXCLUDED.delist_date,
+               is_trading = EXCLUDED.is_trading,
+               is_st = EXCLUDED.is_st,
+               is_suspended = EXCLUDED.is_suspended,
+               updated_at = EXCLUDED.updated_at""",
+        rows,
+    )
+
+
+def _sync_qmt_sector_pools(qmt_url: str) -> None:
+    """Sync QMT sector pools into stock_pools table.
+
+    For each QMT sector (沪深A股, 沪深300, etc.), create/update a stock_pools
+    entry with pool_type='sector' and name='qmt_<sector>'.
+    Falls back to AKShare if QMT returns empty data.
+    """
+    import httpx as _httpx2
+    from backend.core.config import get_qmt_headers
+
+    ts = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    pools_created = 0
+
+    # 1. Try QMT first
+    try:
+        resp = _httpx2.get(f"{qmt_url}/api/history/sectors", headers=get_qmt_headers(), timeout=15)
+        if resp.status_code == 200:
+            sectors = resp.json().get("sectors", [])
+            for sector in sectors:
+                sector_name = sector.get("name", "")
+                if not sector_name:
+                    continue
+                pool_name = f"qmt_{sector_name}"
+                pool_id = f"pool_qmt_{sector_name}"
+
+                # Fetch stocks for this sector
+                try:
+                    resp = _httpx2.get(
+                        f"{qmt_url}/api/history/universe",
+                        params={"sector": sector_name},
+                        headers=get_qmt_headers(),
+                        timeout=60,
+                    )
+                    if resp.status_code == 200:
+                        stocks = resp.json().get("stocks", [])
+                        symbols = [s["code"] for s in stocks if s.get("code")]
+                        if symbols:
+                            _upsert_pool(pool_id, pool_name, f"QMT {sector_name}", symbols, ts)
+                            pools_created += 1
+                            continue
+                except Exception as e:
+                    logger.warning(f"Failed to fetch stocks for sector '{sector_name}': {e}")
+    except Exception:
+        logger.warning("Failed to fetch QMT sectors")
+
+    # 2. If no pools created from QMT, fallback to AKShare
+    if pools_created == 0:
+        logger.info("QMT returned no data, falling back to AKShare")
+        try:
+            from backend.data_sources.sources.akshare_source import get_stock_list, get_stock_status
+            # Get stock list from AKShare
+            stocks = get_stock_list()
+            if stocks:
+                symbols = [s["code"] for s in stocks]
+                _upsert_pool("pool_akshare_all", "akshare_all", "AKShare 沪深A股 (备用)", symbols, ts)
+                pools_created += 1
+                logger.info(f"AKShare: created pool with {len(symbols)} stocks")
+
+            # Also sync stock status
+            status_list = get_stock_status()
+            if status_list:
+                _upsert_stock_status(status_list)
+                logger.info(f"AKShare: synced status for {len(status_list)} stocks")
+        except Exception as e:
+            logger.error(f"AKShare fallback failed: {e}")
+
+    logger.info(f"Pool sync completed: {pools_created} pools")
+
+
+def _upsert_pool(pool_id: str, pool_name: str, description: str, symbols: list[str], ts: str) -> None:
+    """Create or update a stock pool."""
+    symbols_json = json.dumps(symbols)
+    existing = query("SELECT id FROM stock_pools WHERE id = %s OR name = %s", (pool_id, pool_name))
+    if existing:
+        execute(
+            "UPDATE stock_pools SET symbols = %s, symbol_count = %s, updated_at = %s WHERE id = %s",
+            (symbols_json, len(symbols), ts, existing[0]["id"]),
+        )
+    else:
+        execute(
+            """INSERT INTO stock_pools (id, name, description, pool_type, symbols, symbol_count, created_at, updated_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+            (pool_id, pool_name, description, "sector", symbols_json, len(symbols), ts, ts),
+        )
+
+
+
+
+def _execute_sync(freq: str, start_date: str = "", end_date: str = ""):
     """Start a sync in a background thread."""
     if _sync_state[freq]["status"] == "running":
         return  # already running
 
     qmt_url = _get_qmt_url()
-    today = date.today().strftime("%Y%m%d")
+    today = end_date or date.today().strftime("%Y%m%d")
 
-    # Get symbols from DB, fall back to QMT universe if empty
+    # Sync stock status from QMT first
+    import httpx as _httpx
+    from backend.core.config import get_qmt_headers
+    try:
+        resp = _httpx.get(f"{qmt_url}/api/stock/status", headers=get_qmt_headers(), timeout=60)
+        if resp.status_code == 200:
+            stocks = resp.json().get("stocks", [])
+            if stocks:
+                _upsert_stock_status(stocks)
+                logger.info(f"Stock status synced: {len(stocks)} stocks")
+    except Exception as e:
+        logger.warning(f"Stock status sync failed: {e}")
+
+    # Sync QMT sector pools (沪深A股, 沪深300, etc.)
+    try:
+        _sync_qmt_sector_pools(qmt_url)
+    except Exception as e:
+        logger.warning(f"QMT sector pool sync failed: {e}")
+
+    # Get symbols: prefer stock_status (active trading stocks)
     symbols: list[str] = []
     try:
-        rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")
-        symbols = [r["symbol"] for r in rows] if rows else []
+        rows = query("SELECT code FROM stock_status WHERE is_trading = TRUE ORDER BY code")
+        symbols = [r["code"] for r in rows] if rows else []
     except Exception:
-        logger.warning("Failed to query symbols from daily_bars")
+        logger.warning("Failed to query symbols from stock_status")
+
+    # Fallback: if stock_status is empty, use old chain
+    if not symbols:
+        try:
+            rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")
+            symbols = [r["symbol"] for r in rows] if rows else []
+        except Exception:
+            logger.warning("Failed to query symbols from daily_bars")
 
     if not symbols:
         try:
@@ -500,10 +684,8 @@ def _execute_sync(freq: str):
             logger.warning("Failed to query symbols from fundamental_stock_info")
 
     if not symbols:
-        import httpx
-        from backend.core.config import get_qmt_headers
         try:
-            resp = httpx.get(f"{qmt_url}/api/history/universe", headers=get_qmt_headers(), timeout=30)
+            resp = _httpx.get(f"{qmt_url}/api/history/universe", headers=get_qmt_headers(), timeout=30)
             if resp.status_code == 200:
                 stocks = resp.json().get("stocks", [])
                 symbols = [s["code"] for s in stocks if s.get("code")]
@@ -516,7 +698,7 @@ def _execute_sync(freq: str):
 
     thread = threading.Thread(
         target=_qmt_sync,
-        args=(freq, symbols, "", today, qmt_url, "5m"),
+        args=(freq, symbols, start_date, today, qmt_url, "5m"),
         daemon=True,
     )
     thread.start()
@@ -648,12 +830,164 @@ def _qmt_sync_financial(symbols: list[str], qmt_url: str, report_type: str = "an
     logger.info(f"Financial sync completed: {state['message']} in {duration}s")
 
 
+def _akshare_sync_financial(symbols: list[str]) -> None:
+    """Pull financial/valuation data from AKShare and persist to PostgreSQL."""
+    from backend.data_sources.sources.akshare_source import get_financial_data
+
+    state = _FINANCIAL_SYNC_STATE
+    state["status"] = "running"
+    state["progress"] = 0.0
+    state["message"] = "Starting AKShare financial data sync..."
+    state["last_sync"] = None
+
+    total = len(symbols)
+    if total == 0:
+        state["status"] = "completed"
+        state["progress"] = 100.0
+        state["message"] = "No symbols to sync"
+        state["last_sync"] = datetime.utcnow().isoformat()
+        return
+
+    sync_start = time.time()
+    counts = {"balance_sheet": 0, "income_statement": 0, "cash_flow": 0, "indicators": 0}
+
+    for i, symbol in enumerate(symbols, 1):
+        if i % 10 == 0:
+            state["progress"] = round(i / total * 100, 1)
+            state["message"] = f"{i}/{total} — {symbol}"
+            _save_financial_sync_state()
+
+        try:
+            data = get_financial_data(symbol)
+
+            # Save balance sheet
+            balance_records = data.get("balance_sheet", [])
+            if balance_records:
+                _save_financial_records_pg("fundamental_balance_sheet", symbol, balance_records)
+                counts["balance_sheet"] += len(balance_records)
+
+            # Save income statement
+            income_records = data.get("income_statement", [])
+            if income_records:
+                _save_financial_records_pg("fundamental_income_statement", symbol, income_records)
+                counts["income_statement"] += len(income_records)
+
+            # Save cash flow
+            cashflow_records = data.get("cash_flow", [])
+            if cashflow_records:
+                _save_financial_records_pg("fundamental_cash_flow", symbol, cashflow_records)
+                counts["cash_flow"] += len(cashflow_records)
+
+            # Save financial indicators
+            indicator_records = data.get("indicators", [])
+            if indicator_records:
+                _save_financial_records_pg("fundamental_financial_indicators", symbol, indicator_records)
+                counts["indicators"] += len(indicator_records)
+
+        except Exception as e:
+            logger.warning(f"[financial-akshare] {symbol}: {e}")
+            continue
+
+    duration = int(time.time() - sync_start)
+    state["status"] = "completed"
+    state["progress"] = 100.0
+    state["message"] = f"Saved {sum(counts.values())} records ({', '.join(f'{k}: {v}' for k, v in counts.items())}) in {duration}s"
+    state["last_sync"] = datetime.utcnow().isoformat()
+    _save_financial_sync_state()
+
+    # Record to DB
+    for dtype, cnt in counts.items():
+        if cnt > 0:
+            record_financial_update(dtype, f"batch_{dtype}", cnt, "completed")
+
+    logger.info(f"AKShare financial sync completed: {state['message']}")
+
+
+def _save_financial_records_pg(table: str, symbol: str, records: list[dict]) -> None:
+    """Save financial records to PostgreSQL."""
+    if not records:
+        return
+
+    from backend.core.db import execute
+    import math
+
+    saved = 0
+    failed = 0
+    # Convert records to a format suitable for DB insertion
+    # This is a simplified version - may need adjustment based on actual schema
+    for record in records:
+        try:
+            # Extract date if available - handle various column names from different data sources
+            report_date = (
+                record.get("report_date") or
+                record.get("date") or
+                record.get("报告期") or
+                record.get("报告日") or  # AKShare uses this
+                record.get("REPORT_DATE") or
+                record.get("REPORTDAT")
+            )
+            if not report_date:
+                failed += 1
+                continue
+
+            # Convert date format if needed (e.g., "20260331" -> "2026-03-31")
+            if isinstance(report_date, str) and len(report_date) == 8 and report_date.isdigit():
+                report_date = f"{report_date[:4]}-{report_date[4:6]}-{report_date[6:8]}"
+
+            # Clean the record - convert NaN/Infinity to None and ensure all values are JSON-serializable
+            clean_record = {}
+            for k, v in record.items():
+                if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                    clean_record[k] = None
+                elif isinstance(v, (int, float, str, bool, type(None))):
+                    clean_record[k] = v
+                else:
+                    # Convert other types to string
+                    clean_record[k] = str(v)
+
+            # Convert to JSON for storage
+            record_json = json.dumps(clean_record, default=str, ensure_ascii=False)
+
+            # Insert or update
+            execute(
+                f"""INSERT INTO {table} (code, report_date, report_type, data, created_at)
+                    VALUES (%s, %s, %s, %s, NOW())
+                    ON CONFLICT (code, report_date, report_type)
+                    DO UPDATE SET data = EXCLUDED.data, created_at = NOW()""",
+                (symbol, report_date, "annual", record_json),
+            )
+            saved += 1
+        except Exception as e:
+            failed += 1
+            logger.warning(f"Failed to save {table} record for {symbol}: {e} - record keys: {list(record.keys())[:5]}")
+
+    if saved > 0 or failed > 0:
+        logger.info(f"Saved {saved} records to {table} for {symbol} ({failed} failed)")
+
+
+def _save_financial_sync_state() -> None:
+    """Save financial sync state to DB."""
+    try:
+        from backend.core.db import execute
+        execute(
+            "UPDATE system_settings SET value = %s, updated_at = NOW() WHERE key = 'financial_sync_state'",
+            (json.dumps(_FINANCIAL_SYNC_STATE),),
+        )
+    except Exception:
+        pass
+
+
 def _execute_financial_sync(report_type: str = "annual"):
     """Start financial data sync in background thread."""
     if _FINANCIAL_SYNC_STATE["status"] == "running":
         return
 
-    qmt_url = _get_qmt_url()
+    # Check config center for data source
+    from backend.system.settings import _get_section
+    data_settings = _get_section("data")
+    sources = data_settings.get("sources", {})
+    fundamental_source = sources.get("fundamental", {}).get("primary", "qmt")
+
     # Get symbols from the stock pool or default universe
     try:
         rows = query("SELECT DISTINCT symbol FROM daily_bars ORDER BY symbol")
@@ -672,11 +1006,21 @@ def _execute_financial_sync(report_type: str = "annual"):
         state["last_sync"] = datetime.utcnow().isoformat()
         return
 
-    thread = threading.Thread(
-        target=_qmt_sync_financial,
-        args=(symbols, qmt_url, report_type),
-        daemon=True,
-    )
+    # Choose data source based on config
+    if fundamental_source == "akshare":
+        thread = threading.Thread(
+            target=_akshare_sync_financial,
+            args=(symbols,),
+            daemon=True,
+        )
+    else:
+        qmt_url = _get_qmt_url()
+        thread = threading.Thread(
+            target=_qmt_sync_financial,
+            args=(symbols, qmt_url, report_type),
+            daemon=True,
+        )
+
     thread.start()
 
 
@@ -724,6 +1068,8 @@ async def catalog_stats():
 
 class SyncRequest(BaseModel):
     frequency: str = "daily"
+    start_date: str = ""  # If provided, force sync from this date (YYYYMMDD)
+    end_date: str = ""    # If provided, force sync to this date (YYYYMMDD)
 
 
 @router.post("/sync")
@@ -733,8 +1079,9 @@ async def trigger_sync(payload: SyncRequest):
         raise HTTPException(status_code=400, detail=f"Invalid frequency. Allowed: {_VALID_TARGETS}")
     if _sync_state[payload.frequency]["status"] == "running":
         raise HTTPException(status_code=409, detail="Sync already running for this frequency")
-    _execute_sync(payload.frequency)
-    return {"ok": True, "frequency": payload.frequency}
+    logger.info(f"Triggering sync: freq={payload.frequency}, start_date={payload.start_date}, end_date={payload.end_date}")
+    _execute_sync(payload.frequency, payload.start_date, payload.end_date)
+    return {"ok": True, "frequency": payload.frequency, "start_date": payload.start_date, "end_date": payload.end_date}
 
 
 @router.get("/sync-status")
@@ -758,39 +1105,6 @@ async def get_sync_status():
             "last_sync": s["last_sync"],
         })
     return result
-
-
-# ── Settings endpoints ──
-
-class FreqConfig(BaseModel):
-    auto_sync: bool = True
-    retention_days: int = 365
-
-
-class SettingsResponse(BaseModel):
-    frequencies: dict[str, FreqConfig] = {
-        "daily": FreqConfig(retention_days=730, auto_sync=True),
-        "minute": FreqConfig(retention_days=90, auto_sync=True),
-        "tick": FreqConfig(retention_days=30, auto_sync=False),
-    }
-
-
-class SettingsUpdate(BaseModel):
-    frequencies: dict[str, FreqConfig] = {
-        "daily": FreqConfig(retention_days=730, auto_sync=True),
-        "minute": FreqConfig(retention_days=90, auto_sync=True),
-        "tick": FreqConfig(retention_days=30, auto_sync=False),
-    }
-
-
-@router.get("/settings", response_model=SettingsResponse)
-async def get_data_settings():
-    return get_settings()
-
-
-@router.put("/settings", response_model=SettingsResponse)
-async def update_data_settings(payload: SettingsUpdate):
-    return update_settings(payload.model_dump())
 
 
 # ── History ──
@@ -1036,28 +1350,116 @@ async def get_daily_history(
 
 # ── Auto-sync background thread ──
 
+# Shared state for schedule status monitoring
+_sync_status = {
+    "running": False,
+    "last_sync_time": None,
+    "last_sync_frequency": None,
+    "last_sync_status": None,
+    "last_error": None,
+    "total_syncs": 0,
+}
+
+
 def _auto_sync_loop():
-    """Background thread: run daily + minute sync after market close (16:00)."""
+    """Background thread: run daily + minute sync after market close.
+
+    Schedule is read from system_settings (key='data', path='schedule'):
+    - sync_time_utc: UTC hour to trigger sync (default 08 = 16:00 CST)
+    - sync_on_weekend: whether to sync on weekends (default False)
+    - sync_on_startup: run once on startup (default True)
+    """
     import time as _time
-    _CHECK_INTERVAL = 3600
+    _CHECK_INTERVAL = 300  # Check every 5 minutes
     _last_sync_day = ""
+
+    # Startup sync
+    try:
+        from backend.system.settings import _get_section
+        data = _get_section("data")
+        schedule = data.get("schedule", {})
+        if schedule.get("sync_on_startup", True):
+            logger.info("Auto-sync: startup sync triggered")
+            _sync_status["running"] = True
+            for f in ("daily", "minute"):
+                freqs = data.get("frequencies", {})
+                if freqs.get(f, {}).get("auto_sync", True):
+                    try:
+                        _execute_sync(f)
+                        _sync_status["last_sync_time"] = datetime.now().isoformat()
+                        _sync_status["last_sync_frequency"] = f
+                        _sync_status["last_sync_status"] = "ok"
+                        _sync_status["total_syncs"] += 1
+                        logger.info(f"Auto-sync: startup {f} sync completed")
+                    except Exception as e:
+                        _sync_status["last_error"] = str(e)
+                        _sync_status["last_sync_status"] = f"failed: {e}"
+                        logger.warning(f"Auto-sync: startup {f} sync failed: {e}")
+            _sync_status["running"] = False
+    except Exception as e:
+        logger.warning(f"Auto-sync startup sync failed: {e}")
 
     while True:
         try:
             today = date.today().isoformat()
             now = datetime.now()
-            if (now.hour >= 16 and _last_sync_day != today and now.weekday() < 5):
-                settings = get_settings()
-                freqs = settings.get("frequencies", {})
+
+            # Read schedule from settings
+            from backend.system.settings import _get_section
+            data = _get_section("data")
+            schedule = data.get("schedule", {})
+            sync_hour = int(schedule.get("sync_time_utc", "08:00").split(":")[0])
+            sync_weekend = schedule.get("sync_on_weekend", False)
+            weekday_ok = now.weekday() < 5 or sync_weekend
+
+            if (now.hour >= sync_hour and _last_sync_day != today and weekday_ok):
+                freqs = data.get("frequencies", {})
+                _sync_status["running"] = True
                 for f in ("daily", "minute"):
                     cfg = freqs.get(f, {})
                     if cfg.get("auto_sync", True):
                         logger.info(f"Auto-sync: triggering {f} sync for {today}")
-                        _execute_sync(f)
+                        try:
+                            _execute_sync(f)
+                            _sync_status["last_sync_time"] = datetime.now().isoformat()
+                            _sync_status["last_sync_frequency"] = f
+                            _sync_status["last_sync_status"] = "ok"
+                            _sync_status["total_syncs"] += 1
+                        except Exception as e:
+                            _sync_status["last_error"] = str(e)
+                            _sync_status["last_sync_status"] = f"failed: {e}"
+                            logger.warning(f"Auto-sync {f} failed: {e}")
+                _sync_status["running"] = False
                 _last_sync_day = today
         except Exception as e:
+            _sync_status["last_error"] = str(e)
+            _sync_status["running"] = False
             logger.warning(f"Auto-sync check failed: {e}")
         _time.sleep(_CHECK_INTERVAL)
+
+
+def trigger_sync(frequency: str = "daily") -> dict:
+    """Manually trigger a data sync. Returns status."""
+    global _sync_status
+    try:
+        _sync_status["running"] = True
+        _execute_sync(frequency)
+        _sync_status["last_sync_time"] = datetime.now().isoformat()
+        _sync_status["last_sync_frequency"] = frequency
+        _sync_status["last_sync_status"] = "ok"
+        _sync_status["total_syncs"] += 1
+        _sync_status["running"] = False
+        return {"status": "ok", "frequency": frequency}
+    except Exception as e:
+        _sync_status["last_error"] = str(e)
+        _sync_status["last_sync_status"] = f"failed: {e}"
+        _sync_status["running"] = False
+        return {"status": "error", "frequency": frequency, "error": str(e)}
+
+
+def get_sync_status() -> dict:
+    """Return current sync status."""
+    return dict(_sync_status)
 
 
 def start_auto_sync():
@@ -1204,3 +1606,20 @@ def verify_data_sources():
         "sources": source_status,
         "table_map_count": len(TABLE_MAP),
     }
+
+
+# ── Manual sync & schedule status API ──
+
+@router.post("/sync/{frequency}")
+async def manual_sync(frequency: str = "daily"):
+    """Manually trigger a data sync (daily/minute)."""
+    if frequency not in ("daily", "minute", "tick"):
+        raise HTTPException(status_code=400, detail=f"Unknown frequency: {frequency}")
+    result = trigger_sync(frequency)
+    return result
+
+
+@router.get("/sync/status")
+async def sync_status():
+    """Return current sync status."""
+    return get_sync_status()
