@@ -585,37 +585,41 @@ def _factor_needs_compute(factor_name: str, n_dates: int, n_symbols: int) -> boo
 
 def _compute_factor_ic_one(factor_name: str, factor_series: pd.Series,
                            fwd: pd.Series, stock_pool: str) -> Optional[dict]:
-    """Compute IC for a single factor."""
+    """Compute IC for a single factor — vectorized with groupby."""
     from scipy.stats import spearmanr
 
     aligned = pd.DataFrame({"factor": factor_series, "fwd": fwd}).dropna()
     if len(aligned) < 30:
         return None
 
-    dates = aligned.index.get_level_values("date").unique()
-    ics = []
-    for d in dates:
-        day_data = aligned.loc[(slice(d, d), slice(None)), :]
-        if len(day_data) < 10:
-            continue
-        try:
-            ic, _ = spearmanr(day_data["factor"], day_data["fwd"])
-            if not np.isnan(ic):
-                ics.append(ic)
-        except Exception:
-            continue
+    # Vectorized: rank within each date, then compute cross-sectional correlation
+    aligned["factor_rank"] = aligned.groupby(level="date")["factor"].rank()
+    aligned["fwd_rank"] = aligned.groupby(level="date")["fwd"].rank()
 
-    if not ics:
+    # Pearson correlation of ranks = Spearman correlation
+    grouped = aligned.groupby(level="date")
+    valid_groups = grouped.filter(lambda x: len(x) >= 10)
+    if len(valid_groups) < 5:
         return None
 
-    ic_arr = np.array(ics)
+    # Efficient correlation computation
+    cov = valid_groups["factor_rank"].cov(valid_groups["fwd_rank"])
+    std_f = valid_groups["factor_rank"].std()
+    std_r = valid_groups["fwd_rank"].std()
+    ics = cov / (std_f * std_r + 1e-12)
+    ics = ics.dropna()
+
+    if len(ics) < 5:
+        return None
+
+    ic_arr = ics.values
     return {
         "factor_name": factor_name, "stock_pool": stock_pool,
         "ic_mean": float(np.mean(ic_arr)), "ic_std": float(np.std(ic_arr)),
         "ic_ir": float(np.mean(ic_arr) / (np.std(ic_arr) + 1e-12)),
         "ic_positive_ratio": float(np.mean(ic_arr > 0)),
         "symbol_count": int(factor_series.index.get_level_values("symbol").nunique()),
-        "date_count": int(len(dates)),
+        "date_count": int(len(ics)),
     }
 
 
