@@ -11,13 +11,28 @@ import numpy as np
 
 
 def rolling_mean(data: np.ndarray, window: int) -> np.ndarray:
-    """Rolling mean along axis=0 (dates). Uses cumsum trick for O(1) per element."""
+    """Rolling mean along axis=0 (dates). Handles NaN values."""
     n_dates, n_symbols = data.shape
     result = np.full_like(data, np.nan)
+
+    # Handle NaN values — cumsum with NaN propagates, so fill NaN with 0
+    valid = ~np.isnan(data)
+    data_filled = np.where(valid, data, 0.0)
+
     cumsum = np.zeros((n_dates + 1, n_symbols), dtype=np.float64)
-    np.cumsum(data, axis=0, out=cumsum[1:])
     cumsum[0] = 0
-    result[window - 1:] = (cumsum[window:] - cumsum[:-window]) / window
+    np.cumsum(data_filled, axis=0, out=cumsum[1:])
+
+    cum_valid = np.zeros((n_dates + 1, n_symbols), dtype=np.float64)
+    np.cumsum(valid.astype(np.float64), axis=0, out=cum_valid[1:])
+
+    sum_x = cumsum[window:] - cumsum[:-window]
+    count = cum_valid[window:] - cum_valid[:-window]
+
+    mask = count >= 1
+    mean = np.full_like(sum_x, np.nan)
+    mean[mask] = sum_x[mask] / count[mask]
+    result[window - 1:] = mean
     return result
 
 
