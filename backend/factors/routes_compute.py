@@ -371,6 +371,12 @@ def _compute_one_factor(factor_name: str, cols: dict) -> Optional[np.ndarray]:
             return _compute_alpha_one(factor_name, close, open_, high, low, volume, amount,
                                        vwap, returns, adv20, adv50, dv)
 
+        # Custom research factors (delegate to numpy batch function)
+        if factor_name.startswith(("day_night_mom_", "industry_mom_", "extreme_rev_", "residual_vol_", "bp_quantile")):
+            from backend.factors.library.price_volume_numpy import compute_custom_research_numpy
+            result = compute_custom_research_numpy(close, open_, high, low)
+            return result.get(factor_name)
+
         return None
     except Exception as e:
         logger.debug(f"Factor {factor_name} compute failed: {e}")
@@ -550,13 +556,17 @@ def _get_all_factors() -> list[dict]:
     registered = {r["factor_name"] for r in (rows or [])}
 
     # Build factor list from groups + registered names
+    # Match registered factor names against group prefixes (e.g. "day_night_mom_5" matches prefix "day_night_mom_")
     factors = []
+    matched_names = set()
     for group in FACTOR_GROUPS:
         if group.get("fundamental"):
             continue
         for prefix in group.get("prefixes", []):
-            if prefix in registered:
-                factors.append({"name": prefix, "group": group["name"]})
+            for fname in sorted(registered):
+                if fname.startswith(prefix):
+                    factors.append({"name": fname, "group": group["name"]})
+                    matched_names.add(fname)
 
     return factors
 
