@@ -291,6 +291,7 @@ _PUBLIC_READ_PATHS = {
     "/api/auth/me",              # any authenticated user can check their own identity
     "/api/auth/permissions/me",  # users can always check their own permissions
     "/api/system/health",        # system health status (read-only, all users)
+    "/api/data/history/daily",   # worker fetch training data (read-only)
 }
 
 _PUBLIC_WRITE_PREFIXES = (
