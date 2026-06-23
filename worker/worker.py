@@ -90,6 +90,27 @@ HEARTBEAT_INTERVAL = _config_int("HEARTBEAT_INTERVAL", "heartbeat_interval_secon
 TASK_TIMEOUT = _config_int("TASK_TIMEOUT", "task_timeout_seconds", _DEFAULT_TASK_TIMEOUT)
 MAX_ERRORS = _config_int("MAX_ERRORS", "max_errors", _DEFAULT_MAX_ERRORS)
 
+# ── Local data management ──
+MODELS_DIR = Path.home() / ".alphaforge" / "training" / "models"
+
+
+def cleanup_old_data():
+    """Remove stale local model files already uploaded to server.
+    .pt files older than 24h are deleted — they are safe on the server."""
+    now = time.time()
+    models_dir = Path(MODELS_DIR)
+    if models_dir.is_dir():
+        for f in models_dir.iterdir():
+            if f.suffix == ".pt" and f.is_file():
+                age_hours = (now - f.stat().st_mtime) / 3600
+                if age_hours > 24:
+                    try:
+                        f.unlink()
+                        logger.info("Cleaned stale model: %s (%.1fh)", f.name, age_hours)
+                    except OSError:
+                        pass
+
+
 running = True
 _current_task_id: str | None = None  # tracked for graceful shutdown
 _task_id_lock = threading.Lock()
@@ -304,7 +325,8 @@ class WorkerClient:
             return False
 
     def upload_model(self, task_id: str, artifact_path: str) -> str:
-        """Upload a trained model file to the server. Returns server-side path."""
+        """Upload a trained model file to the server. Returns server-side path.
+        Deletes local file after successful upload to prevent disk bloat."""
         if not artifact_path or not os.path.isfile(artifact_path):
             return ""
         try:
@@ -319,6 +341,12 @@ class WorkerClient:
                 if resp.status_code == 200:
                     data = resp.json()
                     logger.info("Uploaded model for %s: %s (%d bytes)", task_id, data.get("path", ""), data.get("size", 0))
+                    # Clean up local file after successful upload
+                    try:
+                        os.remove(artifact_path)
+                        logger.debug("Deleted local model %s", artifact_path)
+                    except OSError:
+                        pass
                     return data.get("path", "")
                 else:
                     logger.warning("Model upload failed: %s", resp.text)
@@ -539,6 +567,7 @@ def run():
 
     last_heartbeat = time.time()
     last_task_time = time.time()
+    last_cleanup = time.time()
     poll_errors = 0
 
     logger.info("Worker started — polling every %ds, heartbeat every %ds", POLL_INTERVAL, HEARTBEAT_INTERVAL)
@@ -552,6 +581,11 @@ def run():
             if not ok:
                 logger.warning("Heartbeat failed")
             last_heartbeat = now
+
+        # Cleanup stale local models every 6 hours
+        if now - last_cleanup >= 21600:
+            cleanup_old_data()
+            last_cleanup = now
 
         # Poll for task
         if now - last_task_time >= POLL_INTERVAL:
