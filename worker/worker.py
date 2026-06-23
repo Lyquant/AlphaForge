@@ -303,6 +303,30 @@ class WorkerClient:
         except Exception:
             return False
 
+    def upload_model(self, task_id: str, artifact_path: str) -> str:
+        """Upload a trained model file to the server. Returns server-side path."""
+        if not artifact_path or not os.path.isfile(artifact_path):
+            return ""
+        try:
+            with open(artifact_path, "rb") as f:
+                files = {"file": (f"{task_id}.pt", f, "application/octet-stream")}
+                resp = self.client.post(
+                    f"{self.base}/api/training/nodes/{self.node_id}/upload-model",
+                    params={"task_id": task_id},
+                    files=files,
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    logger.info("Uploaded model for %s: %s (%d bytes)", task_id, data.get("path", ""), data.get("size", 0))
+                    return data.get("path", "")
+                else:
+                    logger.warning("Model upload failed: %s", resp.text)
+                    return ""
+        except Exception as e:
+            logger.error("Model upload error: %s", e)
+            return ""
+
     def report_result(self, task_id: str, status: str, metrics: dict, error: str, duration: float,
                       artifact_path: str = "") -> bool:
         if not self.node_id:
@@ -458,8 +482,10 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
         metrics = result.get("metrics", {})
         artifacts = result.get("artifacts", [])
         artifact_path = artifacts[0] if artifacts else ""
-        logger.info("Task %s completed in %.1fs", task_id, duration)
-        client.report_result(task_id, "completed", metrics, "", duration, artifact_path)
+        # Upload model file to server before reporting result
+        server_path = client.upload_model(task_id, artifact_path) if artifact_path else ""
+        logger.info("Task %s completed in %.1fs (model: %s)", task_id, duration, server_path or "none")
+        client.report_result(task_id, "completed", metrics, "", duration, server_path or artifact_path)
     except TimeoutError as e:
         duration = time.time() - start_time
         logger.error("Task %s timed out: %s", task_id, e)

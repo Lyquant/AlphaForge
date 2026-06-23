@@ -20,7 +20,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel, Field
 
 from backend.core.db import _connection, execute, execute_one, query, transaction
@@ -398,6 +398,29 @@ async def report_progress(node_id: str, body: NodeProgress):
         (body.progress, body.task_id),
     )
     return {"ok": True, "task_id": body.task_id, "progress": body.progress}
+
+
+@router.post("/{node_id}/upload-model")
+async def upload_model(node_id: str, task_id: str = Query(...), file: UploadFile = File(...)):
+    """Upload a trained model file from worker to server storage."""
+    from pathlib import Path
+
+    # Validate node exists
+    row = execute_one("SELECT id FROM training_nodes WHERE id = %s", (node_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="Node not found")
+
+    # Create storage directory
+    model_dir = Path("/home/ubuntu/AlphaForge/backend/data/runtime/models")
+    model_dir.mkdir(parents=True, exist_ok=True)
+
+    # Save file with task_id as name
+    file_path = model_dir / f"{task_id}.pt"
+    content = await file.read()
+    file_path.write_bytes(content)
+
+    logger.info("Uploaded model for task %s to %s (%d bytes)", task_id, file_path, len(content))
+    return {"ok": True, "path": str(file_path), "size": len(content)}
 
 
 @router.post("/{node_id}/result")
