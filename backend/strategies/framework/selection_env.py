@@ -108,7 +108,11 @@ class StockSelectionEnv(gym.Env):
         selected_indices = np.argsort(action)[-self.top_n :]
         selected_stocks = [self.universe[i] for i in selected_indices]
 
-        self._rebalance(selected_stocks, current_date)
+        # Only rebalance if portfolio is empty or selection changed
+        current_holdings = {s for s, qty in self.positions.items() if qty > 0}
+        target_set = set(selected_stocks)
+        if not current_holdings or current_holdings != target_set:
+            self._rebalance(selected_stocks, current_date)
         self._update_portfolio_value(current_date)
 
         current_return = (self.portfolio_value - prev_value) / prev_value if prev_value > 0 else 0.0

@@ -119,7 +119,13 @@ class StockSelectionEnv(gym.Env):
         selected_stocks = [self.universe[i] for i in selected_indices]
 
         prev_value = self.portfolio_value
-        self._rebalance(selected_stocks, current_date)
+
+        # Only rebalance if portfolio is empty or selection changed
+        current_holdings = {s for s, qty in self.positions.items() if qty > 0}
+        target_set = set(selected_stocks)
+        if not current_holdings or current_holdings != target_set:
+            self._rebalance(selected_stocks, current_date)
+
         self.portfolio_value = self._calc_portfolio_value(current_date)
 
         current_return = (self.portfolio_value - prev_value) / prev_value if prev_value > 0 else 0.0
@@ -169,13 +175,21 @@ class StockSelectionEnv(gym.Env):
                             self.cash -= cost
 
     def _compute_reward(self, daily_return: float, n_trades: int) -> float:
-        """Reward = daily return rate, penalized for volatility and excessive trading."""
+        """Reward = daily return rate, with improved shaping."""
+        # Base reward: portfolio return
         reward = daily_return
-        # Penalize high volatility
-        if len(self.daily_returns) > 5:
-            reward -= 0.5 * np.std(self.daily_returns[-20:])
-        # Penalize excessive trading
-        reward -= n_trades * self.transaction_cost * 0.1
+
+        # Penalty for excessive trading (only if too many trades)
+        if n_trades > self.top_n * 2:
+            reward -= n_trades * self.transaction_cost * 0.5
+
+        # Small penalty for large recent drawdowns
+        if len(self.daily_returns) > 20:
+            recent = self.daily_returns[-20:]
+            cum_ret = np.prod(1 + np.array(recent)) - 1
+            if cum_ret < -0.1:  # penalize if recent drawdown > 10%
+                reward -= 0.1 * abs(cum_ret)
+
         return float(reward)
 
     def get_metrics(self) -> Dict[str, float]:
