@@ -958,9 +958,9 @@ if __name__ == "__main__":
     # Show factor group info
     batch_size = _get_dynamic_factor_batch_size()
     batches = _make_factor_batches(batch_size)
-    print(f"\nTotal factors: {_TOTAL_FACTOR_COUNT}")
-    print(f"Dynamic batch size: {batch_size}")
-    print(f"Number of batches: {len(batches)}")
+    logger.info(f"Total factors: {_TOTAL_FACTOR_COUNT}")
+    logger.info(f"Dynamic batch size: {batch_size}")
+    logger.info(f"Number of batches: {len(batches)}")
     for i, batch in enumerate(batches):
         names = [g["name"] for g in batch]
         n_factors = sum(len(g["compute"](pd.DataFrame({
@@ -968,4 +968,4 @@ if __name__ == "__main__":
             "open": np.ones(30), "high": np.ones(30), "low": np.ones(30),
             "close": np.ones(30), "volume": np.ones(30), "amount": np.ones(30),
         }))) for g in batch)
-        print(f"  Batch {i+1} ({n_factors} factors): {', '.join(names)}")
+        logger.info(f"  Batch {i+1} ({n_factors} factors): {', '.join(names)}")
