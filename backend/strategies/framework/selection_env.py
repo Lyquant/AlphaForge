@@ -176,10 +176,20 @@ class StockSelectionEnv(gym.Env):
         self.portfolio_value = max(total, 0.0)
 
     def _compute_reward(self, daily_return: float, n_trades: int) -> float:
+        # Base reward: portfolio return
         reward = daily_return
-        if len(self.daily_returns) > 5:
-            reward -= 0.5 * np.std(self.daily_returns[-20:])
-        reward -= n_trades * self.transaction_cost * 0.1
+
+        # Penalty for excessive trading (only if too many trades)
+        if n_trades > self.top_n * 2:
+            reward -= n_trades * self.transaction_cost * 0.5
+
+        # Small penalty for large drawdowns
+        if len(self.daily_returns) > 20:
+            recent = self.daily_returns[-20:]
+            cum_ret = np.prod(1 + np.array(recent)) - 1
+            if cum_ret < -0.1:  # penalize if recent drawdown > 10%
+                reward -= 0.1 * abs(cum_ret)
+
         return float(reward)
 
     def get_metrics(self) -> Dict[str, float]:

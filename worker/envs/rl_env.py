@@ -185,16 +185,37 @@ def _build_env_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.Dat
     all_dfs = []
     price_data = {}
     for sym in universe:
-        bar_df = _fetch_daily_bars(sym)
+        bar_df = _fetch_daily_bars(sym, limit=1000)
         if bar_df is None or bar_df.empty:
             continue
         price_data[sym] = bar_df[["date", "close"]].copy()
+
+        # Compute predictive features
+        close = bar_df["close"].astype(float)
+        volume = bar_df.get("volume", pd.Series(1, index=bar_df.index)).astype(float)
+
+        # Rolling returns (predictive signal)
+        ret_5 = close.pct_change(5)
+        ret_10 = close.pct_change(10)
+        ret_20 = close.pct_change(20)
+
+        # Volatility (risk signal)
+        vol_20 = close.pct_change().rolling(20).std()
+
+        # Volume trend
+        vol_ma5 = volume.rolling(5).mean()
+        vol_ma20 = volume.rolling(20).mean()
+        vol_trend = vol_ma5 / (vol_ma20 + 1e-8)
+
+        # Composite score (momentum + volume)
+        score = (ret_5 * 0.3 + ret_10 * 0.3 + ret_20 * 0.2 - vol_20 * 0.1 + vol_trend * 0.1)
+        score = (score - score.mean()) / (score.std() + 1e-8)
+
         factor_df = bar_df.copy()
         factor_df["instrument"] = sym
-        mean_c = bar_df["close"].mean()
-        std_c = bar_df["close"].std()
-        factor_df["score"] = (bar_df["close"] - mean_c) / std_c if std_c > 0 else 0
+        factor_df["score"] = score.fillna(0)
         all_dfs.append(factor_df[["date", "instrument", "score"]])
+
     if not all_dfs:
         return None
     df = pd.concat(all_dfs, ignore_index=True)
