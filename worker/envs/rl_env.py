@@ -119,6 +119,19 @@ class RLEnv:
         env_metrics = gym_env.get_metrics() if hasattr(gym_env, "get_metrics") else {}
         training_metrics = callback.get_metrics()
 
+        # Validate on test set if available
+        test_metrics = {}
+        if hasattr(gym_env, "validate") and hasattr(gym_env, "test_dates") and gym_env.test_dates:
+            try:
+                from stable_baselines3.common.vec_env import DummyVecEnv
+                test_env = DummyVecEnv([lambda: gym_env])
+                test_model = model_class("MlpPolicy", test_env, **config)
+                test_model.set_parameters(model.get_parameters())
+                test_metrics = gym_env.validate(test_model)
+                test_env.close()
+            except Exception as e:
+                logger.warning("Validation failed: %s", e)
+
         metrics = {
             "sharpe": env_metrics.get("sharpe", 0.0),
             "total_return": env_metrics.get("total_return", 0.0),
@@ -131,6 +144,10 @@ class RLEnv:
             "loss_curve": training_metrics["loss_curve"],
             "reward_curve": training_metrics["reward_curve"],
             "training_steps": training_metrics["total_steps"],
+            # Validation metrics (out-of-sample)
+            "test_return": test_metrics.get("test_return", 0.0),
+            "test_sharpe": test_metrics.get("test_sharpe", 0.0),
+            "test_max_drawdown": test_metrics.get("test_max_drawdown", 0.0),
         }
 
         artifact_path = str(MODEL_DIR / f"{self.run_id}.pt")

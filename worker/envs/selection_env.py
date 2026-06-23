@@ -26,6 +26,7 @@ class StockSelectionEnv(gym.Env):
         initial_capital: float = 1_000_000.0,
         transaction_cost: float = 0.001,
         lookback_days: int = 20,
+        train_ratio: float = 0.8,  # 80% train, 20% test
     ):
         self.factor_data = factor_data
         self.price_data = price_data
@@ -34,6 +35,7 @@ class StockSelectionEnv(gym.Env):
         self.initial_capital = initial_capital
         self.transaction_cost = transaction_cost
         self.lookback_days = lookback_days
+        self.train_ratio = train_ratio
 
         self.n_stocks = len(universe)
         self.state_dim = self.n_stocks + 8
@@ -48,6 +50,12 @@ class StockSelectionEnv(gym.Env):
         self.cash = initial_capital
         self.portfolio_value = initial_capital
         self.daily_returns: List[float] = []
+
+        # Split dates into train and test
+        all_dates = self._get_dates()
+        split_idx = int(len(all_dates) * train_ratio)
+        self.train_dates = all_dates[:split_idx]
+        self.test_dates = all_dates[split_idx:] if split_idx < len(all_dates) else []
 
     def _get_dates(self) -> List[str]:
         dates = self.factor_data.index.get_level_values(0).unique()
@@ -213,3 +221,59 @@ class StockSelectionEnv(gym.Env):
             "win_rate": float(np.mean(returns > 0)),
             "n_trades": len(returns),
         }
+
+    def validate(self, model) -> Dict[str, float]:
+        """Validate a trained model on test set (out-of-sample)."""
+        if not self.test_dates:
+            return {"test_return": 0.0, "test_sharpe": 0.0, "test_max_drawdown": 0.0}
+
+        # Reset environment to test period
+        self.current_step = 0
+        self.positions = {symbol: 0.0 for symbol in self.universe}
+        self.cash = self.initial_capital
+        self.portfolio_value = self.initial_capital
+        self.daily_returns = []
+
+        # Run simulation on test dates
+        for date in self.test_dates:
+            state = self._get_state_for_date(date)
+            action = model.predict(state, deterministic=True)[0]
+            self._step_with_date(action, date)
+
+        return {
+            "test_return": float(np.prod(1 + np.array(self.daily_returns)) - 1),
+            "test_sharpe": float((np.mean(self.daily_returns) - 0.02/252) / (np.std(self.daily_returns) + 1e-8) * np.sqrt(252)),
+            "test_max_drawdown": float(np.min((np.cumprod(1 + np.array(self.daily_returns)) - np.maximum.accumulate(np.cumprod(1 + np.array(self.daily_returns)))) / np.maximum.accumulate(np.cumprod(1 + np.array(self.daily_returns))))) if len(self.daily_returns) > 0 else 0.0,
+        }
+
+    def _get_state_for_date(self, date: str) -> np.ndarray:
+        """Get state for a specific date (for validation)."""
+        if date not in self.factor_data.index.get_level_values(0):
+            return np.zeros(self.state_dim, dtype=np.float32)
+
+        factor_scores = np.zeros(self.n_stocks, dtype=np.float32)
+        for i, symbol in enumerate(self.universe):
+            try:
+                score = self.factor_data.loc[(date, symbol), "score"]
+                factor_scores[i] = float(score) if pd.notna(score) else 0.0
+            except (KeyError, TypeError):
+                factor_scores[i] = 0.0
+
+        market_features = np.zeros(5, dtype=np.float32)
+        portfolio_features = self._get_portfolio_features()
+        return np.concatenate([factor_scores, market_features, portfolio_features]).astype(np.float32)
+
+    def _step_with_date(self, action: np.ndarray, date: str):
+        """Execute one step with a specific date (for validation)."""
+        selected_indices = np.argsort(action)[-self.top_n:]
+        selected_stocks = [self.universe[i] for i in selected_indices]
+
+        prev_value = self.portfolio_value
+        current_holdings = {s for s, qty in self.positions.items() if qty > 0}
+        target_set = set(selected_stocks)
+        if not current_holdings or current_holdings != target_set:
+            self._rebalance(selected_stocks, date)
+
+        self.portfolio_value = self._calc_portfolio_value(date)
+        current_return = (self.portfolio_value - prev_value) / prev_value if prev_value > 0 else 0.0
+        self.daily_returns.append(current_return)
