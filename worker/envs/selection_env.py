@@ -172,15 +172,18 @@ class StockSelectionEnv(gym.Env):
         # Only rebalance if portfolio is empty or selection changed
         current_holdings = {s for s, qty in self.positions.items() if qty > 0}
         target_set = set(selected_stocks)
+        n_trades = 0
         if not current_holdings or current_holdings != target_set:
             self._rebalance(selected_stocks, current_date)
+            # Count actual trades (number of stocks that changed)
+            n_trades = len(current_holdings.symmetric_difference(target_set))
 
         self.portfolio_value = self._calc_portfolio_value(current_date)
 
         current_return = (self.portfolio_value - prev_value) / prev_value if prev_value > 0 else 0.0
         self.daily_returns.append(current_return)
 
-        reward = self._compute_reward(current_return, len(selected_stocks))
+        reward = self._compute_reward(current_return, n_trades)
         self.current_step += 1
         done = self.current_step >= len(dates) - 1
 
