@@ -285,7 +285,7 @@ async def unregister_node(node_id: str):
     return {"ok": True, "node_id": node_id}
 
 
-@router.get("", response_model=list[dict])
+@router.get("")
 async def list_nodes():
     """List all registered training worker nodes."""
     rows = query("SELECT * FROM training_nodes ORDER BY created_at DESC")
