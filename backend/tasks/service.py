@@ -22,10 +22,38 @@ _TYPE_TO_ENV: dict[str, str] = {
 
 
 def _row_to_task(row: dict) -> dict:
-    return {
+    metrics = json.loads(row["metrics_json"]) if isinstance(row.get("metrics_json"), str) else (row.get("metrics_json") or {})
+    params = json.loads(row["params_json"]) if isinstance(row.get("params_json"), str) else (row.get("params_json") or {})
+
+    # Extract structured progress info from metrics
+    progress_detail = metrics.pop("progress", None) if isinstance(metrics, dict) else None
+
+    # Build type-specific metrics views
+    task_type = row.get("type", "")
+    rl_metrics = None
+    factor_metrics = None
+
+    if task_type in ("training", "hpo") and isinstance(metrics, dict):
+        rl_keys = ["algorithm", "timesteps", "obs_dim", "action_dim", "training_steps",
+                    "loss_curve", "reward_curve", "total_return", "sharpe",
+                    "test_return", "test_sharpe", "max_drawdown"]
+        rl_data = {k: metrics.get(k) for k in rl_keys if k in metrics}
+        if rl_data.get("algorithm"):
+            rl_metrics = rl_data
+        # Remove duplicated top-level metrics that are now in rl_metrics
+        for k in rl_keys:
+            metrics.pop(k, None)
+
+    elif task_type in ("factor_mining", "factor_testing", "factor_compute") and isinstance(metrics, dict):
+        factor_keys = ["candidates_count", "ic_mean", "ic_ir", "factors_processed", "total_factors"]
+        factor_data = {k: metrics.get(k) for k in factor_keys if k in metrics}
+        if factor_data:
+            factor_metrics = factor_data
+
+    result = {
         "id": row["id"],
         "name": row["name"],
-        "type": row["type"],
+        "type": task_type,
         "env": row.get("env"),
         "status": row["status"],
         "progress": row["progress"],
@@ -34,11 +62,15 @@ def _row_to_task(row: dict) -> dict:
         "completed_at": row["completed_at"].isoformat() if row.get("completed_at") and hasattr(row["completed_at"], "isoformat") else (str(row["completed_at"]) if row.get("completed_at") else None),
         "duration_seconds": row["duration_seconds"],
         "priority": row["priority"],
-        "params": json.loads(row["params_json"]) if isinstance(row.get("params_json"), str) else (row.get("params_json") or {}),
-        "metrics": json.loads(row["metrics_json"]) if isinstance(row.get("metrics_json"), str) else (row.get("metrics_json")),
+        "params": params,
+        "metrics": metrics if metrics else None,
         "error": row.get("error"),
         "results": None,
+        "progress_detail": progress_detail,
+        "rl_metrics": rl_metrics,
+        "factor_metrics": factor_metrics,
     }
+    return result
 
 
 def _infer_env(task_type: str, params: dict) -> str:

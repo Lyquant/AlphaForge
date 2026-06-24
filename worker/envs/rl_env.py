@@ -86,11 +86,12 @@ class RLEnv:
 
             def _on_rollout_end(self):
                 self._cb.on_rollout_end(self.locals)
-                # Report progress percentage
+                # Report progress percentage with stage info
                 if self._progress_cb and self._total > 0:
                     pct = min(100, int(self.num_timesteps / self._total * 100))
+                    detail = f"Training {self.num_timesteps}/{self._total} steps"
                     try:
-                        self._progress_cb(float(pct))
+                        self._progress_cb(float(pct), stage="Training", detail=detail)
                     except Exception:
                         pass
 

@@ -311,14 +311,28 @@ class WorkerClient:
         data = resp.json()
         return data.get("task")
 
-    def report_progress(self, task_id: str, progress: float) -> bool:
+    def report_progress(self, task_id: str, progress: float, stage: str = "",
+                         stage_progress: float = 0, detail: str = "",
+                         cpu_pct: float = 0, mem_pct: float = 0,
+                         eta: float = 0) -> bool:
+        """Report task progress with structured detail."""
         if not self.node_id:
             return False
         try:
+            payload = {
+                "task_id": task_id,
+                "progress": progress,
+                "stage": stage,
+                "stage_progress": stage_progress,
+                "progress_detail": detail,
+                "worker_cpu": cpu_pct or 0,
+                "worker_memory": mem_pct or 0,
+                "eta_seconds": eta or 0,
+            }
             self._retry(
                 lambda: self.client.post(
                     f"{self.base}/api/training/nodes/{self.node_id}/progress",
-                    json={"task_id": task_id, "progress": progress},
+                    json=payload,
                 ).raise_for_status(),
                 max_retries=3,
                 base_delay=1.0,
@@ -506,7 +520,24 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
 
     try:
         start_time = time.time()
-        progress_cb = lambda pct: client.report_progress(task_id, pct)
+        env_stage = [""]
+
+        def progress_cb(pct: float, stage: str = "", detail: str = ""):
+            if stage:
+                env_stage[0] = stage
+            try:
+                import psutil
+                cpu = psutil.cpu_percent(interval=0.1)
+                mem = psutil.virtual_memory().percent
+            except Exception:
+                cpu, mem = 0, 0
+            client.report_progress(
+                task_id, pct,
+                stage=stage or env_stage[0],
+                stage_progress=pct,
+                detail=detail,
+                cpu_pct=cpu, mem_pct=mem,
+            )
         result = executor.execute(task_id, env_name, params, timeout=TASK_TIMEOUT,
                                   progress_callback=progress_cb)
         duration = result["duration_seconds"]

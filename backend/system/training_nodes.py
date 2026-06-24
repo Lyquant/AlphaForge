@@ -44,6 +44,13 @@ class NodeRegister(BaseModel):
 class NodeProgress(BaseModel):
     task_id: str
     progress: float = Field(ge=0, le=100)
+    # ── Extended progress info (optional) ──
+    stage: str = ""  # "Data Loading", "Training", "IC Evaluation", "Mining", etc.
+    stage_progress: float = Field(default=0, ge=0, le=100)  # % within current stage
+    progress_detail: str = ""  # Human-readable detail: "Training 3/5 factors..."
+    worker_cpu: float = Field(default=0, ge=0, le=100)  # CPU usage %
+    worker_memory: float = Field(default=0, ge=0, le=100)  # Memory usage %
+    eta_seconds: float = Field(default=0)  # Estimated remaining time in seconds
 
 
 class NodeResult(BaseModel):
@@ -388,15 +395,34 @@ def _claim_task_atomically(node_id: str) -> dict | None:
 
 @router.post("/{node_id}/progress")
 async def report_progress(node_id: str, body: NodeProgress):
-    """Worker reports task progress."""
+    """Worker reports task progress with structured detail."""
     task_row = execute_one("SELECT id, status FROM tasks WHERE id = %s AND node_id = %s", (body.task_id, node_id))
     if not task_row:
         raise HTTPException(status_code=404, detail="Task not found or not assigned to this node")
 
-    execute(
-        "UPDATE tasks SET progress = %s WHERE id = %s",
-        (body.progress, body.task_id),
-    )
+    # Build structured progress info
+    progress_detail = {}
+    if body.stage or body.progress_detail:
+        progress_detail["stage"] = body.stage
+        progress_detail["stage_progress"] = body.stage_progress
+        progress_detail["detail"] = body.progress_detail
+        progress_detail["eta_seconds"] = body.eta_seconds
+    if body.worker_cpu > 0 or body.worker_memory > 0:
+        progress_detail["worker"] = {
+            "cpu_pct": body.worker_cpu,
+            "memory_pct": body.worker_memory,
+        }
+
+    if progress_detail:
+        execute(
+            "UPDATE tasks SET progress = %s, metrics_json = jsonb_set(COALESCE(metrics_json::jsonb, '{}'::jsonb), '{progress}', %s::jsonb) WHERE id = %s",
+            (body.progress, json.dumps(progress_detail), body.task_id),
+        )
+    else:
+        execute(
+            "UPDATE tasks SET progress = %s WHERE id = %s",
+            (body.progress, body.task_id),
+        )
     return {"ok": True, "task_id": body.task_id, "progress": body.progress}
 
 

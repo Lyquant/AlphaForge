@@ -45,5 +45,43 @@ class TaskStats(BaseModel):
     avg_duration_by_type: dict[str, float]
 
 
+class TaskProgressDetail(BaseModel):
+    """Structured progress detail - common across all task types."""
+    stage: str = ""              # "Data Loading", "Training", "IC Evaluation", "Mining"
+    stage_progress: float = 0    # 0–100 within current stage
+    detail: str = ""             # Human-readable: "Training 3/5 factors..."
+    eta_seconds: float = 0       # Estimated remaining
+    worker: dict | None = None   # {"cpu_pct": ..., "memory_pct": ...}
+
+
+class TaskRLMetrics(BaseModel):
+    """Training-specific metrics (RL task detail)."""
+    algorithm: str = ""
+    timesteps: int = 0
+    obs_dim: int = 0
+    action_dim: int = 0
+    training_steps: int = 0
+    loss_curve: list = Field(default_factory=list)
+    reward_curve: list = Field(default_factory=list)
+    total_return: float | None = None
+    sharpe: float | None = None
+    test_return: float | None = None
+    test_sharpe: float | None = None
+
+
+class TaskFactorMetrics(BaseModel):
+    """Mining/testing-specific metrics (factor task detail)."""
+    candidates_count: int = 0
+    ic_mean: float | None = None
+    ic_ir: float | None = None
+    factors_processed: int = 0
+    total_factors: int = 0
+
+
 class TaskDetailResponse(TaskResponse):
     results: dict | None = None
+    # Structured progress info (set during execution)
+    progress_detail: TaskProgressDetail | None = None
+    # Type-specific metrics views (set on completion)
+    rl_metrics: TaskRLMetrics | None = None
+    factor_metrics: TaskFactorMetrics | None = None
