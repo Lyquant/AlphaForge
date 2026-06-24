@@ -468,7 +468,8 @@ async def report_result(node_id: str, body: NodeResult):
             cur = conn.cursor()
             cur.execute(
                 """UPDATE tasks SET status = 'completed', progress = 100,
-                metrics_json = %s, duration_seconds = %s, completed_at = %s
+                metrics_json = COALESCE(metrics_json::jsonb, '{}'::jsonb) || %s::jsonb,
+                duration_seconds = %s, completed_at = %s
                 WHERE id = %s""",
                 (json.dumps(body.metrics), body.duration_seconds, now, body.task_id),
             )
