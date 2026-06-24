@@ -50,7 +50,9 @@ if PROJECT_ROOT not in sys.path:
 
 SERVER_URL = os.environ.get("SERVER_URL", "").rstrip("/")
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "")
-NODE_NAME = os.environ.get("NODE_NAME", f"worker-{uuid.uuid4().hex[:6]}")
+# Use hostname as persistent worker name (not random UUID)
+_DEFAULT_NODE_NAME = f"worker-{platform.node().split('.')[0]}" if platform.node() else "worker-local"
+NODE_NAME = os.environ.get("NODE_NAME", _DEFAULT_NODE_NAME)
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 
 # Worker defaults — read from backend settings if available, else env, else hardcoded
