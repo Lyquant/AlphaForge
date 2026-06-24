@@ -87,6 +87,40 @@ export interface Task {
   started_at: string | null
   completed_at: string | null
   duration_seconds: number | null
+  // Structured progress info (during execution)
+  progress_detail?: ProgressDetail
+  // Type-specific metrics views (after completion)
+  rl_metrics?: RLMetrics
+  factor_metrics?: FactorMetrics
+}
+
+export interface ProgressDetail {
+  stage?: string
+  stage_progress?: number
+  detail?: string
+  eta_seconds?: number
+  worker?: { cpu_pct?: number; memory_pct?: number }
+}
+
+export interface RLMetrics {
+  algorithm?: string
+  timesteps?: number
+  obs_dim?: number
+  action_dim?: number
+  training_steps?: number
+  total_return?: number
+  sharpe?: number
+  max_drawdown?: number
+  test_return?: number
+  test_sharpe?: number
+}
+
+export interface FactorMetrics {
+  candidates_count?: number
+  ic_mean?: number
+  ic_ir?: number
+  factors_processed?: number
+  total_factors?: number
 }
 
 // ── Models & Experiments ───────────────────────────────────────────────────

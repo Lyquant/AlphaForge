@@ -29,6 +29,13 @@ function fmtTime(ts: string | null) {
   return `${Math.round(diff / 3600000)}h ago`
 }
 
+function hwBarClass(pct: number | undefined): string {
+  if (!pct) return 'hw-low'
+  if (pct > 80) return 'hw-high'
+  if (pct > 60) return 'hw-mid'
+  return 'hw-low'
+}
+
 const { start, stop } = usePolling(loadHealth, 10000)
 onMounted(() => { loadHealth(); start() })
 onUnmounted(stop)
@@ -75,7 +82,36 @@ onUnmounted(stop)
             <div class="node-body">
               <div class="node-row"><span class="label">Host</span><span class="mono">{{ node.hostname || '—' }}</span></div>
               <div class="node-row"><span class="label">Envs</span><span class="mono env-list">{{ (node.envs || []).join(', ') }}</span></div>
-              <div class="node-row"><span class="label">Python</span><span class="mono">{{ node.system_info?.python || '—' }}</span></div>
+              <!-- Hardware Resources -->
+              <div v-if="node.hardware" class="hardware-section">
+                <div class="hardware-row">
+                  <div class="hw-item">
+                    <span class="hw-label">CPU</span>
+                    <span class="hw-value">{{ node.hardware.cpu_cores }}c</span>
+                    <div class="hw-bar"><div class="hw-fill" :style="{ width: (node.hardware.cpu_pct || 0) + '%' }" :class="hwBarClass(node.hardware.cpu_pct)"></div></div>
+                    <span class="hw-pct">{{ node.hardware.cpu_pct?.toFixed(0) }}%</span>
+                  </div>
+                  <div class="hw-item">
+                    <span class="hw-label">Mem</span>
+                    <span class="hw-value">{{ node.hardware.memory_gb?.toFixed(1) }}GB</span>
+                    <div class="hw-bar"><div class="hw-fill" :style="{ width: (node.hardware.memory_pct || 0) + '%' }" :class="hwBarClass(node.hardware.memory_pct)"></div></div>
+                    <span class="hw-pct">{{ node.hardware.memory_pct?.toFixed(0) }}%</span>
+                  </div>
+                </div>
+                <div class="hardware-row">
+                  <div class="hw-item">
+                    <span class="hw-label">Disk</span>
+                    <span class="hw-value">{{ node.hardware.disk_gb?.toFixed(0) }}GB</span>
+                  </div>
+                  <div class="hw-item">
+                    <span class="hw-label">GPU</span>
+                    <span class="hw-value">{{ node.hardware.gpu_count || 0 }}x {{ node.hardware.gpu_name || '—' }}</span>
+                  </div>
+                </div>
+              </div>
+              <div v-else>
+                <div class="node-row"><span class="label">Python</span><span class="mono">{{ node.system_info?.python || '—' }}</span></div>
+              </div>
               <div class="node-row"><span class="label">Current</span><span class="mono">{{ node.current_task_id || 'idle' }}</span></div>
               <div class="node-row"><span class="label">Results</span><span>{{ node.total_completed }} done / {{ node.total_failed }} failed</span></div>
               <div class="node-row"><span class="label">Heartbeat</span><span>{{ fmtTime(node.last_heartbeat) }}</span></div>
@@ -144,6 +180,19 @@ onUnmounted(stop)
 .label { color: var(--text2); }
 .mono { font-family: var(--mono); }
 .env-list { font-size: 10px; }
+
+/* Hardware Resources */
+.hardware-section { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); }
+.hardware-row { display: flex; gap: 8px; margin-top: 2px; }
+.hw-item { flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.hw-label { font-size: 9px; color: var(--text2); text-transform: uppercase; font-weight: 600; }
+.hw-value { font-size: 10px; font-family: var(--mono); }
+.hw-bar { height: 3px; background: var(--border); border-radius: 2px; overflow: hidden; margin-top: 1px; }
+.hw-fill { height: 100%; border-radius: 2px; transition: width 0.3s; }
+.hw-fill.hw-low { background: var(--green); }
+.hw-fill.hw-mid { background: var(--amber); }
+.hw-fill.hw-high { background: var(--red); }
+.hw-pct { font-size: 9px; color: var(--text2); font-family: var(--mono); }
 
 .af { width: 100%; border-collapse: collapse; font-size: 11px; }
 .af th { text-align: left; padding: 7px 8px; color: var(--text2); font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }

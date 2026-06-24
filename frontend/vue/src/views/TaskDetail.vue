@@ -81,6 +81,21 @@ function formatDuration(seconds?: number | null) {
 function goBack() {
   router.push('/tasks')
 }
+
+function stageBadgeClass(stage: string): string {
+  if (stage.toLowerCase().includes('training')) return 'blue'
+  if (stage.toLowerCase().includes('eval')) return 'purple'
+  if (stage.toLowerCase().includes('mining')) return 'green'
+  if (stage.toLowerCase().includes('data')) return 'amber'
+  return 'blue'
+}
+
+function resBarClass(pct: number | undefined): string {
+  if (!pct) return 'res-low'
+  if (pct > 80) return 'res-high'
+  if (pct > 60) return 'res-mid'
+  return 'res-low'
+}
 </script>
 
 <template>
@@ -121,6 +136,46 @@ function goBack() {
             <span class="label">Error</span>
             <span class="value error-text">{{ task.error }}</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Progress Detail Card -->
+      <div v-if="task.progress_detail" class="card">
+        <div class="card-title">Execution Progress</div>
+        <div class="info-grid">
+          <div v-if="task.progress_detail.stage" class="info-item">
+            <span class="label">Stage</span>
+            <span class="value badge" :class="stageBadgeClass(task.progress_detail.stage)">{{ task.progress_detail.stage }}</span>
+          </div>
+          <div v-if="task.progress_detail.detail" class="info-item" style="grid-column:1/-1">
+            <span class="label">Detail</span>
+            <span class="value">{{ task.progress_detail.detail }}</span>
+          </div>
+          <div v-if="task.progress_detail.stage_progress != null" class="info-item">
+            <span class="label">Stage Progress</span>
+            <span class="value">{{ task.progress_detail.stage_progress.toFixed(0) }}%</span>
+          </div>
+          <div v-if="task.progress_detail.eta_seconds" class="info-item">
+            <span class="label">ETA</span>
+            <span class="value">{{ formatDuration(task.progress_detail.eta_seconds) }}</span>
+          </div>
+          <template v-if="task.progress_detail.worker">
+            <div class="info-item" style="grid-column:1/-1">
+              <span class="label">Worker Resources</span>
+              <div class="worker-resources">
+                <div class="res-bar">
+                  <span class="res-label">CPU</span>
+                  <div class="res-track"><div class="res-fill" :style="{ width: (task.progress_detail.worker.cpu_pct || 0) + '%' }" :class="resBarClass(task.progress_detail.worker.cpu_pct)"></div></div>
+                  <span class="res-value">{{ task.progress_detail.worker.cpu_pct?.toFixed(0) }}%</span>
+                </div>
+                <div class="res-bar">
+                  <span class="res-label">Mem</span>
+                  <div class="res-track"><div class="res-fill" :style="{ width: (task.progress_detail.worker.memory_pct || 0) + '%' }" :class="resBarClass(task.progress_detail.worker.memory_pct)"></div></div>
+                  <span class="res-value">{{ task.progress_detail.worker.memory_pct?.toFixed(0) }}%</span>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -197,6 +252,22 @@ function goBack() {
 .info-item .value { font-size: 13px; font-weight: 500; }
 .info-item .value.mono { font-family: var(--mono); }
 .info-item.error-item .error-text { color: var(--red); }
+
+/* Progress Detail */
+.badge.blue { background: #dbeafe; color: #1e40af; }
+.badge.purple { background: #f3e8ff; color: #6b21a8; }
+.badge.green { background: #dcfce7; color: #15803d; }
+.badge.amber { background: #fef3c7; color: #d97706; }
+
+.worker-resources { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.res-bar { display: flex; align-items: center; gap: 6px; }
+.res-label { font-size: 10px; color: var(--text2); width: 24px; }
+.res-track { flex: 1; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+.res-fill { height: 100%; border-radius: 2px; transition: width 0.3s; }
+.res-fill.res-low { background: var(--green); }
+.res-fill.res-mid { background: var(--amber); }
+.res-fill.res-high { background: var(--red); }
+.res-value { font-size: 10px; color: var(--text2); font-family: var(--mono); width: 28px; }
 
 .results-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .result-item { display: flex; flex-direction: column; gap: 4px; padding: 12px; background: var(--bg); border-radius: var(--radius); }
