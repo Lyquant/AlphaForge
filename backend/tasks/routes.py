@@ -67,7 +67,7 @@ async def task_health_endpoint():
 
     # ── Worker node health ──
     node_rows = query(
-        "SELECT id, name, hostname, status, envs, system_info, last_heartbeat, "
+        "SELECT id, name, hostname, status, envs, system_info, gpu_info, last_heartbeat, "
         "current_task_id, total_completed, total_failed FROM training_nodes ORDER BY name"
     )
     nodes = []
@@ -89,6 +89,23 @@ async def task_health_endpoint():
             for e in envs:
                 env_availability[e] = env_availability.get(e, 0) + 1
 
+        # Extract hardware resources from system_info
+        cpu_info = {}
+        mem_info = {}
+        disk_info = {}
+        if isinstance(sys_info, dict):
+            cpu_info = sys_info.get("cpu", {})
+            mem_info = sys_info.get("memory", {})
+            disk_gb = sys_info.get("disk_total_gb")
+        max_tasks = sys_info.get("max_concurrent_tasks", 1) if isinstance(sys_info, dict) else 1
+
+        gpu_row = json.loads(n.get("gpu_info")) if isinstance(n.get("gpu_info"), str) else (n.get("gpu_info") or {})
+        gpu_info = {
+            "count": gpu_row.get("gpu_count", 0),
+            "name": gpu_row.get("gpu_name", ""),
+            "vram_mb": gpu_row.get("vram_mb", 0),
+        }
+
         nodes.append({
             "id": n["id"], "name": n["name"], "hostname": n.get("hostname", ""),
             "status": status, "envs": envs,
@@ -96,7 +113,18 @@ async def task_health_endpoint():
             "current_task_id": n.get("current_task_id"),
             "total_completed": n.get("total_completed", 0),
             "total_failed": n.get("total_failed", 0),
-            "system_info": sys_info,
+            # Surface hardware resources
+            "hardware": {
+                "cpu_cores": cpu_info.get("cpu_count", 0),
+                "cpu_pct": cpu_info.get("cpu_pct", 0),
+                "memory_gb": mem_info.get("total_gb", 0),
+                "memory_pct": mem_info.get("used_pct", 0),
+                "disk_gb": disk_gb,
+                "gpu_count": gpu_info["count"],
+                "gpu_name": gpu_info["name"],
+                "gpu_vram_mb": gpu_info["vram_mb"],
+            },
+            "capacity": {"max_concurrent_tasks": max_tasks},
         })
 
     # ── Compute coverage analysis ──
