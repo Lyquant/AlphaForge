@@ -448,9 +448,20 @@ async def report_progress(node_id: str, body: NodeProgress):
         }
 
     if progress_detail:
+        # Merge progress_detail into existing metrics_json (TEXT column)
+        existing = query("SELECT metrics_json FROM tasks WHERE id = %s", (body.task_id,))
+        merged = {} if body.progress is not None else {}
+        if existing and existing[0].get("metrics_json"):
+            try:
+                existing_data = json.loads(existing[0]["metrics_json"])
+                if isinstance(existing_data, dict):
+                    merged.update(existing_data)
+            except (json.JSONDecodeError, TypeError):
+                pass
+        merged["progress_detail"] = progress_detail
         execute(
-            "UPDATE tasks SET progress = %s, metrics_json = jsonb_set(COALESCE(metrics_json::jsonb, '{}'::jsonb), '{progress}', %s::jsonb) WHERE id = %s",
-            (body.progress, json.dumps(progress_detail), body.task_id),
+            "UPDATE tasks SET progress = %s, metrics_json = %s WHERE id = %s",
+            (body.progress, json.dumps(merged), body.task_id),
         )
     else:
         execute(
@@ -500,12 +511,21 @@ async def report_result(node_id: str, body: NodeResult):
     if body.status == "completed":
         with transaction() as conn:
             cur = conn.cursor()
+            # Merge final metrics with existing progress_detail
+            existing = query("SELECT metrics_json FROM tasks WHERE id = %s", (body.task_id,))
+            final_metrics = dict(body.metrics)  # copy
+            if existing and existing[0].get("metrics_json"):
+                try:
+                    existing_data = json.loads(existing[0]["metrics_json"])
+                    if isinstance(existing_data, dict) and "progress_detail" in existing_data:
+                        final_metrics["progress_detail"] = existing_data["progress_detail"]
+                except (json.JSONDecodeError, TypeError):
+                    pass
             cur.execute(
                 """UPDATE tasks SET status = 'completed', progress = 100,
-                metrics_json = COALESCE(metrics_json::jsonb, '{}'::jsonb) || %s::jsonb,
-                duration_seconds = %s, completed_at = %s
+                metrics_json = %s, duration_seconds = %s, completed_at = %s
                 WHERE id = %s""",
-                (json.dumps(body.metrics), body.duration_seconds, now, body.task_id),
+                (json.dumps(final_metrics), body.duration_seconds, now, body.task_id),
             )
             cur.execute(
                 """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
