@@ -38,7 +38,10 @@ class StockSelectionEnv(gym.Env):
         self.train_ratio = train_ratio
 
         self.n_stocks = len(universe)
-        self.state_dim = self.n_stocks + 8
+        # Per-stock: 5 features (score, 5d_ret, 20d_ret, vol, price_pos)
+        # Market: 3 features (market_ret, market_vol, breadth)
+        # Portfolio: 3 features (cash_ratio, position_ratio, cum_return)
+        self.state_dim = self.n_stocks * 5 + 3 + 3
 
         self.action_space = spaces.Box(low=0.0, high=1.0, shape=(self.n_stocks,), dtype=np.float32)
         self.observation_space = spaces.Box(
@@ -62,24 +65,62 @@ class StockSelectionEnv(gym.Env):
         return sorted(dates.tolist())
 
     def _get_state(self, date_idx: int) -> np.ndarray:
+        """Get observation state with rich features per stock."""
         dates = self._get_dates()
         if date_idx < self.lookback_days or date_idx >= len(dates):
             return np.zeros(self.state_dim, dtype=np.float32)
 
         current_date = dates[date_idx]
-        factor_scores = np.zeros(self.n_stocks, dtype=np.float32)
 
+        # Per-stock features (5 features per stock)
+        stock_features = np.zeros((self.n_stocks, 5), dtype=np.float32)
         for i, symbol in enumerate(self.universe):
             try:
+                # Feature 1: Factor score (momentum signal)
                 score = self.factor_data.loc[(current_date, symbol), "score"]
-                factor_scores[i] = float(score) if pd.notna(score) else 0.0
-            except (KeyError, TypeError):
-                factor_scores[i] = 0.0
+                stock_features[i, 0] = float(score) if pd.notna(score) else 0.0
 
-        market_features = np.zeros(5, dtype=np.float32)
+                # Features 2-5: Price-based features
+                df = self.price_data.get(symbol)
+                if df is not None and not df.empty:
+                    # Get recent prices for this stock
+                    date_mask = df["date"].astype(str).str[:10] <= current_date[:10]
+                    recent = df[date_mask].tail(self.lookback_days)
+                    if len(recent) >= 5:
+                        closes = recent["close"].values.astype(float)
+                        # Feature 2: 5-day return
+                        stock_features[i, 1] = (closes[-1] / closes[-5] - 1) if len(closes) >= 5 else 0.0
+                        # Feature 3: 20-day return (if available)
+                        stock_features[i, 2] = (closes[-1] / closes[-20] - 1) if len(closes) >= 20 else closes[-1] / closes[0] - 1
+                        # Feature 4: Volatility (20-day std of returns)
+                        if len(closes) >= 20:
+                            returns = np.diff(closes[-21:]) / closes[-21:-1]
+                            stock_features[i, 3] = np.std(returns) if len(returns) > 1 else 0.0
+                        # Feature 5: Price position (current vs 20d high/low)
+                        if len(closes) >= 20:
+                            high_20 = np.max(closes[-20:])
+                            low_20 = np.min(closes[-20:])
+                            stock_features[i, 4] = (closes[-1] - low_20) / (high_20 - low_20 + 1e-8)
+            except Exception:
+                pass
+
+        # Market features (3 features)
+        market_features = np.zeros(3, dtype=np.float32)
+        # Compute market-level statistics from all stocks
+        all_returns = stock_features[:, 1]  # 5-day returns
+        valid_returns = all_returns[all_returns != 0]
+        if len(valid_returns) > 0:
+            market_features[0] = np.mean(valid_returns)  # Market return
+            market_features[1] = np.std(valid_returns)   # Market volatility
+            market_features[2] = np.mean(valid_returns > 0)  # Breadth (% stocks up)
+
+        # Portfolio features (3 features)
         portfolio_features = self._get_portfolio_features()
 
-        return np.concatenate([factor_scores, market_features, portfolio_features]).astype(
+        # Flatten stock features
+        flat_stock_features = stock_features.flatten()
+
+        return np.concatenate([flat_stock_features, market_features, portfolio_features]).astype(
             np.float32
         )
 
@@ -183,20 +224,23 @@ class StockSelectionEnv(gym.Env):
                             self.cash -= cost
 
     def _compute_reward(self, daily_return: float, n_trades: int) -> float:
-        """Reward = daily return rate, with improved shaping."""
-        # Base reward: portfolio return
-        reward = daily_return
+        """Reward aligned with long-term compounding returns."""
+        # Base reward: log return (encourages compounding)
+        reward = np.log1p(daily_return) if daily_return > -1 else -10.0
 
-        # Penalty for excessive trading (only if too many trades)
-        if n_trades > self.top_n * 2:
-            reward -= n_trades * self.transaction_cost * 0.5
+        # Transaction cost penalty (linear with number of trades)
+        # Each trade costs ~0.1% (buy + sell = 0.2% round trip)
+        if n_trades > 0:
+            reward -= n_trades * self.transaction_cost * 2.0  # buy + sell
 
-        # Small penalty for large recent drawdowns
-        if len(self.daily_returns) > 20:
-            recent = self.daily_returns[-20:]
-            cum_ret = np.prod(1 + np.array(recent)) - 1
-            if cum_ret < -0.1:  # penalize if recent drawdown > 10%
-                reward -= 0.1 * abs(cum_ret)
+        # Bonus for positive cumulative performance (encourages growth)
+        if len(self.daily_returns) >= 20:
+            recent = np.array(self.daily_returns[-20:])
+            cum_ret = np.prod(1 + recent) - 1
+            if cum_ret > 0.05:  # 5% in 20 days
+                reward += 0.01 * cum_ret
+            elif cum_ret < -0.1:  # penalize large drawdowns
+                reward -= 0.05 * abs(cum_ret)
 
         return float(reward)
 
