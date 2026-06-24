@@ -164,7 +164,7 @@ class OptunaEnv:
             if progress_callback and n_trials > 0:
                 pct = min(100, int((trial.number + 1) / n_trials * 100))
                 try:
-                    progress_callback(float(pct))
+                    progress_callback(float(pct), stage="HPO", detail=f"Trial {trial.number+1}/{n_trials}")
                 except Exception:
                     pass
         return callback
