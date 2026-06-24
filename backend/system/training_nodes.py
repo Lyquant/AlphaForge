@@ -72,19 +72,39 @@ def _ts():
 
 
 def _row_to_node(row: dict) -> dict:
+    sys_info = json.loads(row["system_info"]) if isinstance(row.get("system_info"), str) else (row.get("system_info") or {})
+    gpu_row = json.loads(row["gpu_info"]) if isinstance(row.get("gpu_info"), str) else (row.get("gpu_info") or {})
+
+    cpu_info = sys_info.get("cpu", {}) if isinstance(sys_info, dict) else {}
+    mem_info = sys_info.get("memory", {}) if isinstance(sys_info, dict) else {}
+
     return {
         "id": row["id"],
         "name": row["name"],
         "hostname": row.get("hostname", ""),
-        "gpu_info": json.loads(row["gpu_info"]) if isinstance(row.get("gpu_info"), str) else {},
+        "gpu_info": gpu_row,
         "envs": json.loads(row["envs"]) if isinstance(row.get("envs"), str) else [],
-        "system_info": json.loads(row["system_info"]) if isinstance(row.get("system_info"), str) else {},
+        "system_info": sys_info,
         "status": row["status"],
         "last_heartbeat": row["last_heartbeat"].isoformat() if row.get("last_heartbeat") else None,
         "current_task_id": row.get("current_task_id"),
         "total_completed": row.get("total_completed", 0),
         "total_failed": row.get("total_failed", 0),
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+        # Structured hardware resources
+        "hardware": {
+            "cpu_cores": cpu_info.get("cpu_count", 0),
+            "cpu_pct": cpu_info.get("cpu_pct", 0),
+            "memory_gb": mem_info.get("total_gb", 0),
+            "memory_pct": mem_info.get("used_pct", 0),
+            "disk_gb": sys_info.get("disk_total_gb", 0) if isinstance(sys_info, dict) else 0,
+            "gpu_count": gpu_row.get("gpu_count", 0),
+            "gpu_name": gpu_row.get("gpu_name", ""),
+            "gpu_vram_mb": gpu_row.get("vram_mb", 0),
+        },
+        "capacity": {
+            "max_concurrent_tasks": sys_info.get("max_concurrent_tasks", 1) if isinstance(sys_info, dict) else 1,
+        },
     }
 
 
