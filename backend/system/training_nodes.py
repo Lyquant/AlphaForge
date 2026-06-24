@@ -39,6 +39,7 @@ class NodeRegister(BaseModel):
     gpu_info: dict = Field(default_factory=dict)
     envs: list[str] = Field(default_factory=list)
     system_info: dict = Field(default_factory=dict)
+    max_concurrent_tasks: int = Field(default=1, ge=1, le=4, description="Max tasks this node can run simultaneously")
 
 
 class NodeProgress(BaseModel):
@@ -145,11 +146,31 @@ def _record_experiment_run(task_id: str, task_row: dict, metrics: dict):
 
 @router.post("/register")
 async def register_node(body: NodeRegister):
-    """Register a new training worker node. Idempotent — reuses existing node_id by name."""
-    existing = query("SELECT id FROM training_nodes WHERE name = %s", (body.name,))
+    """Register a new training worker node. Idempotent — reuses existing node_id by name.
+
+    Enforces one-worker-per-hostname: if a node with the same name is already
+    online or busy, the registration is rejected unless the heartbeat is stale.
+    """
+    existing = query("SELECT id, status, last_heartbeat FROM training_nodes WHERE name = %s", (body.name,))
 
     if existing:
         node_id = existing[0]["id"]
+        current_status = existing[0]["status"]
+        hb = existing[0].get("last_heartbeat")
+        hb_age = (datetime.now(UTC) - hb).total_seconds() if hb else 99999
+
+        # Reject if same-name node is still alive (heartbeat within 120s)
+        if current_status in ("online", "busy") and hb_age < 120:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Worker '{body.name}' is already {current_status} "
+                       f"(last heartbeat {hb_age:.0f}s ago). Only one instance per host allowed.",
+            )
+
+        # Store max_concurrent_tasks in system_info for capacity-aware scheduling
+        sys_info = body.system_info.copy() if body.system_info else {}
+        sys_info["max_concurrent_tasks"] = body.max_concurrent_tasks
+
         execute(
             """UPDATE training_nodes SET status = 'online', hostname = %s,
             gpu_info = %s, envs = %s, system_info = %s, last_heartbeat = %s
@@ -158,7 +179,7 @@ async def register_node(body: NodeRegister):
                 body.hostname,
                 json.dumps(body.gpu_info),
                 json.dumps(body.envs),
-                json.dumps(body.system_info),
+                json.dumps(sys_info),
                 _ts(),
                 node_id,
             ),
@@ -176,7 +197,7 @@ async def register_node(body: NodeRegister):
                 body.hostname,
                 json.dumps(body.gpu_info),
                 json.dumps(body.envs),
-                json.dumps(body.system_info),
+                json.dumps(sys_info),
                 _ts(),
             ),
         )
@@ -342,6 +363,19 @@ def _claim_task_atomically(node_id: str) -> dict | None:
     if not compatible_types:
         logger.debug("Node %s has no compatible task types (envs=%s)", node_id, _node_envs(node_id))
         return None
+
+    # Capacity check: skip if node already has a running task
+    node_row = execute_one("SELECT current_task_id, status, system_info FROM training_nodes WHERE id = %s", (node_id,))
+    if node_row:
+        if node_row.get("current_task_id"):
+            logger.debug("Node %s already has task %s — skipping", node_id, node_row["current_task_id"])
+            return None
+        # Check max_concurrent_tasks from system_info
+        sys_info = node_row.get("system_info", {})
+        if isinstance(sys_info, str):
+            sys_info = json.loads(sys_info)
+        max_tasks = sys_info.get("max_concurrent_tasks", 1) if isinstance(sys_info, dict) else 1
+        # Currently only 1 task per node is supported for simplicity
 
     with _connection() as conn:
         if conn is None:

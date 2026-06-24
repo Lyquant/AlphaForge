@@ -246,6 +246,30 @@ class WorkerClient:
                 logger.warning("Request failed, retry %d/%d in %.1fs", attempt + 1, max_retries, delay)
                 time.sleep(delay)
 
+    def check_exclusive(self) -> bool:
+        """Check if another worker is already running on this host.
+        If so, refuse to start — one worker per machine."""
+        try:
+            resp = self.client.get(
+                f"{self.base}/api/training/nodes",
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                nodes = resp.json()
+                hostname = platform.node()
+                for n in nodes:
+                    if n.get("hostname") == hostname and n.get("status") in ("online", "busy"):
+                        logger.warning(
+                            "Worker %s (%s) already running on %s. "
+                            "Only one worker per machine is allowed. Exiting.",
+                            n.get("name"), n.get("id"), hostname,
+                        )
+                        return False
+            return True
+        except Exception as e:
+            logger.warning("Exclusivity check failed: %s — proceeding anyway", e)
+            return True
+
     def register(self) -> str:
         gpu_info = detect_gpu_info()
         envs = detect_available_envs()
@@ -259,6 +283,7 @@ class WorkerClient:
                 "gpu_info": gpu_info,
                 "envs": envs,
                 "system_info": system_info,
+                "max_concurrent_tasks": 1,
             },
         )
         resp.raise_for_status()
@@ -578,6 +603,10 @@ def run():
     if not WORKER_SECRET:
         logger.error("WORKER_SECRET environment variable is required")
         logger.info("Generate one: python -c \"import secrets; print(secrets.token_hex(32))\"")
+        sys.exit(1)
+
+    # Exclusivity check: only one worker per machine
+    if not client.check_exclusive():
         sys.exit(1)
 
     # Register with main server — retry on failure instead of exiting
