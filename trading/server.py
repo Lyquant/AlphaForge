@@ -103,9 +103,16 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    # 6. Start FastAPI server
+    # 6. Start FastAPI server with crash resilience
     logger.info(f"Starting Trading HTTP server on port {QMT_HTTP_PORT}")
-    uvicorn.run(app, host=QMT_HTTP_HOST, port=QMT_HTTP_PORT, log_level="info")
+    while True:
+        try:
+            uvicorn.run(app, host=QMT_HTTP_HOST, port=QMT_HTTP_PORT, log_level="info")
+        except Exception as e:
+            logger.error(f"Server crashed: {e}")
+        logger.info("Server restarting in 3 seconds...")
+        import time
+        time.sleep(3)
 
 
 if __name__ == "__main__":
