@@ -109,6 +109,10 @@ onUnmounted(stop)
                 <div class="progress-bar-bg"><div class="progress-fill" :style="{ width: t.progress + '%' }"></div></div>
                 <span>{{ Math.round(t.progress) }}%</span>
               </div>
+              <div v-if="t.progress_detail" class="progress-detail-inline">
+                <span v-if="t.progress_detail.stage" class="stage-badge">{{ t.progress_detail.stage }}</span>
+                <span v-if="t.progress_detail.detail" class="detail-text">{{ t.progress_detail.detail }}</span>
+              </div>
             </td>
             <td><span class="badge" :class="t.priority > 0 ? 'red' : 'blue'">{{ t.priority > 0 ? 'High' : 'Normal' }}</span></td>
             <td class="mono">{{ fmtDate(t.created_at) }}</td>
@@ -167,9 +171,12 @@ onUnmounted(stop)
 .status-dot.blue { background: var(--primary); }
 .status-dot.purple { background: #8b5cf6; }
 
-.progress-cell { display: flex; align-items: center; gap: 6px; }
-.progress-bar-bg { width: 60px; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+.progress-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.progress-bar-bg { width: 80px; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
 .progress-fill { height: 100%; background: var(--primary); border-radius: 2px; }
+.progress-detail-inline { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--text2); }
+.stage-badge { padding: 1px 4px; background: var(--primary-light, #dbeafe); color: var(--primary, #2563eb); border-radius: 3px; font-size: 9px; font-weight: 600; }
+.detail-text { font-size: 9px; color: var(--text2); }
 
 .empty { color: var(--text2); text-align: center; padding: 30px; font-size: 13px; }
 

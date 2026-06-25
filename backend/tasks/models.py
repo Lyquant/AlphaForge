@@ -27,6 +27,12 @@ class TaskResponse(BaseModel):
     params: dict = Field(default_factory=dict)
     metrics: dict | None = None
     error: str | None = None
+    results: dict | None = None
+    # Structured progress info (during execution)
+    progress_detail: TaskProgressDetail | None = None
+    # Type-specific metrics views (after completion)
+    rl_metrics: dict | None = None
+    factor_metrics: dict | None = None
 
 
 class TaskStatsByType(BaseModel):
