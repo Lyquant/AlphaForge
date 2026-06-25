@@ -125,7 +125,7 @@ async function submit() {
     }
     showCreate.value = false
     await load()
-  } catch {
+  } catch(e: any) {
     alert(e.response?.data?.detail || 'Save failed')
   }
 }
@@ -138,7 +138,7 @@ async function toggleEnable(env: EnvConfig) {
       await trainingApi.enableEnv(env.name)
     }
     await load()
-  } catch {
+  } catch(e: any) {
     alert(e.response?.data?.detail || 'Toggle failed')
   }
 }
@@ -148,7 +148,7 @@ async function remove(env: EnvConfig) {
   try {
     await trainingApi.deleteEnv(env.name)
     await load()
-  } catch {
+  } catch(e: any) {
     alert(e.response?.data?.detail || 'Delete failed')
   }
 }
@@ -160,7 +160,7 @@ async function test(env: EnvConfig) {
   testing.value = true
   try {
     testResult.value = await trainingApi.testEnv(env.name)
-  } catch {
+  } catch(e: any) {
     testResult.value = {
       status: 'error',
       error: e.response?.data?.detail || 'Test failed',

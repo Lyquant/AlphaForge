@@ -91,7 +91,7 @@ async function deploy() {
     })
     showForm.value = false
     await loadStrategies()
-  } catch {
+  } catch(e: any) {
     console.error('Deploy failed:', e)
   } finally {
     loading.value = false
@@ -102,7 +102,7 @@ async function triggerStrategy(name: string) {
   try {
     await strategiesApi.run(name)
     await loadStrategies()
-  } catch {
+  } catch(e: any) {
     console.error('Trigger failed:', e)
   }
 }
@@ -112,7 +112,7 @@ async function toggleMode(s: any) {
   try {
     await strategiesApi.update(s.name || s.strategy_id, { execution_mode: newMode })
     await loadStrategies()
-  } catch {
+  } catch(e: any) {
     console.error('Mode switch failed:', e)
   }
 }

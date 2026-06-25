@@ -103,7 +103,7 @@ async function confirmSavePreset() {
     await filterPresetsApi.create({ name: presetName.value.trim(), filters })
     showSavePreset.value = false
     await loadPresets()
-  } catch {
+  } catch(e: any) {
     presetError.value = e?.response?.data?.detail || 'Failed to save preset'
   } finally { presetSubmitting.value = false }
 }
@@ -216,7 +216,7 @@ async function runBatchBacktest() {
     localStorage.setItem(STORAGE_BT, JSON.stringify({ ts: Date.now(), results }))
     btHasRun.value = true
     showBacktestCols.value = true
-  } catch {
+  } catch(e: any) {
     alert('Batch backtest failed: ' + (e?.response?.data?.detail || e.message))
   } finally { btLoading.value = false }
 }
@@ -487,7 +487,7 @@ async function confirmSavePool() {
     })
     poolSuccess.value = true
     setTimeout(() => { showSavePool.value = false }, 1200)
-  } catch {
+  } catch(e: any) {
     poolError.value = e?.response?.data?.detail || 'Failed to save pool'
   } finally { poolSaving.value = false }
 }

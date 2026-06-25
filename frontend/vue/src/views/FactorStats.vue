@@ -144,7 +144,7 @@ async function runSignificanceTest() {
       result,
     })
     await loadJobs()
-  } catch {
+  } catch(e: any) {
     sigError.value = e?.response?.data?.detail || 'Test failed'
   } finally { sigLoading.value = false }
 }
@@ -197,7 +197,7 @@ async function runMultipleTesting() {
       result,
     })
     await loadJobs()
-  } catch {
+  } catch(e: any) {
     mtError.value = e?.response?.data?.detail || 'Correction failed'
   } finally { mtLoading.value = false }
 }

@@ -49,7 +49,7 @@ async function loadStrategy() {
       created_at: cfg.created_at || resp.created_at || '',
     }
     await loadPerformance()
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || e?.message || 'Failed to load strategy'
   } finally { loading.value = false }
 }
@@ -145,7 +145,7 @@ async function deploy() {
     await factorStrategyApi.deploy(strategy.id, { account_id: deployTarget.value })
     deployResult.value = 'success'
     setTimeout(() => router.push(`/paper-trading/${deployTarget.value}`), 1500)
-  } catch {
+  } catch(e: any) {
     deployError.value = e?.response?.data?.detail || 'Deploy failed'
     deployResult.value = 'error'
   } finally { deployLoading.value = false }

@@ -44,7 +44,7 @@ async function loadStatus() {
     else if (statusFilter.value === 'delisted') params.delisted = true
     const resp = await poolsApi.getStockStatus(params)
     statusStocks.value = resp.stocks || []
-  } catch {
+  } catch(e: any) {
     statusStocks.value = []
   }
   statusLoading.value = false
@@ -75,7 +75,7 @@ async function doCreate() {
     await poolsApi.create({ name: form.value.name, description: form.value.description, pool_type: form.value.pool_type, symbols })
     showCreate.value = false
     await loadPools()
-  } catch {
+  } catch(e: any) {
     alert(e.response?.data?.detail || 'Failed to create pool')
   }
 }
@@ -85,7 +85,7 @@ async function doDelete(pool: Pool) {
   try {
     await poolsApi.delete(pool.id)
     await loadPools()
-  } catch {
+  } catch(e: any) {
     alert(e.response?.data?.detail || 'Failed to delete pool')
   }
 }

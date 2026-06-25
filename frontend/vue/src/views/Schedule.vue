@@ -145,7 +145,7 @@ async function createTask() {
     showNewTraining.value = false
     newTask.value = { name: '', algorithm: 'ppo', env_type: 'selection', timesteps: 50000, priority: 0 }
     loadTasks()
-  } catch {
+  } catch(e: any) {
     createError.value = e?.response?.data?.detail || String(e)
   } finally {
     creating.value = false

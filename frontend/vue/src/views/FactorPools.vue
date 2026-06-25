@@ -101,7 +101,7 @@ async function savePool() {
     }
     showCreate.value = false
     await loadPools()
-  } catch {
+  } catch(e: any) {
     alert('Failed to save: ' + (e?.response?.data?.detail || e.message))
   }
 }
@@ -111,7 +111,7 @@ async function deletePool(pool: FactorPool) {
   try {
     await factorPoolsApi.delete(pool.id)
     await loadPools()
-  } catch {
+  } catch(e: any) {
     alert('Failed to delete: ' + (e?.response?.data?.detail || e.message))
   }
 }

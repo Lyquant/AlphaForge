@@ -169,7 +169,7 @@ async function runRegimeAnalysis() {
 
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Regime analysis failed'
   } finally { loading.value = false }
 }

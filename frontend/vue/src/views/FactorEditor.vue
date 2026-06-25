@@ -136,7 +136,7 @@ async function compute() {
     result.value = resp
     await nextTick()
     setTimeout(renderChart, 50)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || e?.message || 'Computation failed'
   } finally {
     loading.value = false
@@ -185,7 +185,7 @@ async function saveAndRegister() {
     result.value.saved = true
     result.value.factor_name = resp.factor_name
     result.value.factor_id = resp.factor_id
-  } catch {
+  } catch(e: any) {
     error.value = 'Save failed: ' + (e?.response?.data?.detail || e.message)
   } finally { saving.value = false }
 }

@@ -133,7 +133,7 @@ async function saveNote() {
     newNoteText.value = ''
     newNoteTags.value = ''
     await loadNotes()
-  } catch {
+  } catch(e: any) {
     alert('Failed to save note: ' + (e?.response?.data?.detail || 'Unknown'))
   } finally { noteSubmitting.value = false }
 }
@@ -447,7 +447,7 @@ async function runAnalysis() {
     await nextTick()
     setTimeout(renderAllCharts, 50)
     loadTopFactors()
-  } catch {
+  } catch(e: any) {
     error.value = e.response?.data?.detail || 'Analysis failed'
   } finally {
     loading.value = false
@@ -496,7 +496,7 @@ async function reAnalyze() {
       } catch(e) { /* progress endpoint may not be ready yet */ }
     }
     await runAnalysis()
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Re-analysis failed'
   } finally { analyzing.value = false }
 }

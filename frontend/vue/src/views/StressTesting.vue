@@ -47,7 +47,7 @@ async function runStressTest() {
       end_date: endDate.value || undefined,
     }) as any
     result.value = resp
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Stress test failed'
   } finally { loading.value = false }
 }

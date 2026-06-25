@@ -128,7 +128,7 @@ async function saveSchedule() {
     await advancedAnalysisApi.scheduleMonitoring(scheduleForm.value)
     await loadSchedules()
     showScheduleForm.value = false
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Failed to schedule')
   } finally { scheduleLoading.value = false }
 }
@@ -186,7 +186,7 @@ async function checkAll() {
     })
     await loadJobs()
     await loadMonitoring()
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Batch check failed')
   }
   finally { checkAllLoading.value = false }

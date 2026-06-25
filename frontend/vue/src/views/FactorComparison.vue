@@ -138,7 +138,7 @@ async function runComparison() {
     try {
       const resp = await factorsApi.analysis(name)
       return { name, result: resp as any, ok: true }
-    } catch {
+    } catch(e: any) {
       return { name, result: { error: e?.response?.data?.detail || 'Failed' }, ok: false }
     }
   })

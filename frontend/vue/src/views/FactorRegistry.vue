@@ -109,7 +109,7 @@ async function checkAllHealth() {
       }
     }
     healthSummary.value = resp.summary || null
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Batch health check failed')
   } finally {
     healthChecking.value = false
@@ -173,7 +173,7 @@ async function startComputeAll() {
       taskRef.value = resp.task_id || null
       startPolling()
     }
-  } catch {
+  } catch(e: any) {
     alert('Failed to start compute: ' + (e?.response?.data?.detail || e.message))
   }
 }
@@ -297,7 +297,7 @@ async function deleteFactor(factor: Factor) {
     try {
       await factorsApi.delete(factor.factor)
       factors.value = factors.value.filter(f => f.factor !== factor.factor)
-    } catch {
+    } catch(e: any) {
       alert('Delete failed: ' + (e?.response?.data?.detail || 'Unknown error'))
     }
   }, { confirmText: 'Delete', danger: true })
@@ -310,7 +310,7 @@ async function cancelCompute() {
       stopPolling()
       isComputing.value = false
       taskRef.value = null
-    } catch {
+    } catch(e: any) {
       alert('Cancel failed: ' + (e?.response?.data?.detail || 'Unknown error'))
     }
   }, { confirmText: 'Cancel', danger: true })
@@ -414,7 +414,7 @@ async function confirmSavePreset() {
     await filterPresetsApi.create({ name: presetName.value.trim(), filters })
     showSavePreset.value = false
     await loadPresets()
-  } catch {
+  } catch(e: any) {
     presetError.value = e?.response?.data?.detail || 'Failed to save preset'
   } finally { presetSubmitting.value = false }
 }
@@ -542,7 +542,7 @@ async function previewCustomExpression() {
     }) as any
     customExprPreview.value = resp
     if (!customExpr.value.factor_name) customExpr.value.factor_name = resp.factor_name
-  } catch {
+  } catch(e: any) {
     customExprError.value = e.response?.data?.detail || 'Expression evaluation failed'
   } finally {
     customExprLoading.value = false
@@ -565,7 +565,7 @@ async function saveCustomFactor() {
       resetCustomExpr()
       await loadFactors()
     }, 1200)
-  } catch {
+  } catch(e: any) {
     customExprError.value = e.response?.data?.detail || 'Failed to save factor'
   } finally {
     customExprSaving.value = false
@@ -596,7 +596,7 @@ async function registerFactor() {
     showNewFactor.value = false
     newFactor.value = { name: '', category: 'other', description: '', formula: '' }
     await loadFactors()
-  } catch {
+  } catch(e: any) {
     newFactorError.value = e?.response?.data?.detail || 'Registration failed'
   } finally { newFactorSubmitting.value = false }
 }
@@ -738,7 +738,7 @@ async function restoreFactor(factorName: string) {
     await factorsApi.undoDelete(factorName)
     await loadTrash()
     await loadFactors()
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Failed to restore')
   }
 }
@@ -748,7 +748,7 @@ async function permanentlyDelete(factorName: string) {
   try {
     await factorsApi.delete(factorName, true) // hard delete
     await loadTrash()
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Failed to delete')
   }
 }

@@ -153,7 +153,7 @@ async function runBatch() {
       result: { results: results.value },
     })
     await loadJobs()
-  } catch {
+  } catch(e: any) {
     error.value = e.response?.data?.detail || 'Batch backtest failed'
   } finally { loading.value = false }
 }

@@ -78,7 +78,7 @@ async function retryJob() {
       min_symbols: job.value.min_symbols,
     })
     router.push('/factor-mining')
-  } catch {
+  } catch(e: any) {
     alert('Retry failed: ' + (e?.response?.data?.detail || 'Unknown error'))
   }
 }

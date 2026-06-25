@@ -158,7 +158,7 @@ async function runAttribution() {
 
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Attribution failed'
   } finally { loading.value = false }
 }

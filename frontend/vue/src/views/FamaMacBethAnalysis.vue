@@ -160,7 +160,7 @@ async function runRegression() {
 
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Fama-MacBeth failed'
   } finally { loading.value = false }
 }

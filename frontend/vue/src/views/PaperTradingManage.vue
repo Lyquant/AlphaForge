@@ -133,7 +133,7 @@ async function createAndDeploy() {
     }
     await loadStrategies()
     router.push(`/paper-trading/${acctId}`)
-  } catch {
+  } catch(e: any) {
     alert('Deploy failed: ' + (e?.response?.data?.detail || e.message))
   }
 }

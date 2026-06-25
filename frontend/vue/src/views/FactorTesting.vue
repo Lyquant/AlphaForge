@@ -122,7 +122,7 @@ async function runTest() {
     // Poll for result
     const jobId = resp.job_id
     await pollJobResult(jobId)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Factor test failed'
   } finally { running.value = false }
 }

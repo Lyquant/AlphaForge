@@ -155,7 +155,7 @@ async function runWalkForward() {
 
     await nextTick()
     setTimeout(renderChart, 100)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Walk-forward failed'
   } finally { running.value = false }
 }

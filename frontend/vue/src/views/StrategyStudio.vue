@@ -134,7 +134,7 @@ async function runBacktest() {
     activeTab.value = 2
     await nextTick()
     renderChart()
-  } catch {
+  } catch(e: any) {
     error.value = e.response?.data?.detail || e.message || 'Backtest failed'
   } finally {
     loading.value = false
@@ -199,7 +199,7 @@ async function proceedToDeploy() {
     createdStrategyId.value = (res as any).strategy_id || (res as any).data?.strategy_id
     activeTab.value = 3
     await loadAccounts()
-  } catch {
+  } catch(e: any) {
     error.value = e.response?.data?.detail || e.message || 'Failed to create strategy'
   } finally {
     loading.value = false
@@ -223,7 +223,7 @@ async function deploy() {
       execution_mode: executionMode.value,
     })
     deployResult.value = res
-  } catch {
+  } catch(e: any) {
     error.value = e.response?.data?.detail || e.message || 'Deploy failed'
   } finally {
     loading.value = false

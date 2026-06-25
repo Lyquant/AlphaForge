@@ -28,7 +28,7 @@ async function runExposure() {
       stock_pool: stockPool.value || undefined,
     }) as any
     result.value = resp
-  } catch {
+  } catch(e: any) {
     alert(e.response?.data?.detail || 'Failed to compute exposures')
   } finally {
     loading.value = false

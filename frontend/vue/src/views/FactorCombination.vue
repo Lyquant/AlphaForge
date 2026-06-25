@@ -256,7 +256,7 @@ async function runPortfolio() {
 
     await nextTick()
     setTimeout(renderCharts, 100)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Portfolio build failed'
 
     // Save failed run to history too (P1-6)

@@ -66,7 +66,7 @@ async function runComparison() {
   try {
     const resp: any = await api.post('/ml/compare', { run_ids: selectedIds.value })
     comparison.value = resp
-  } catch {
+  } catch(e: any) {
     console.error('Comparison failed:', e)
   }
 }

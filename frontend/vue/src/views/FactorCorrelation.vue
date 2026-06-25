@@ -205,7 +205,7 @@ async function computeCorrelation() {
 
     await nextTick()
     setTimeout(renderHeatmap, 50)
-  } catch {
+  } catch(e: any) {
     error.value = e?.response?.data?.detail || 'Failed to compute correlation matrix'
   } finally { loading.value = false }
 }

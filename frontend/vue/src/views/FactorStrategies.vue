@@ -105,7 +105,7 @@ async function createStrategy() {
     newStrategy.value = { name: '', initial_capital: 1000000, factors: [], stock_pool: '', method: 'equal_weight', top_n: 30, orthogonalize: false, rebalance_freq: 'monthly', start_date: '', end_date: '' }
     await loadStrategies()
     // Stay on list page — user sees their strategy in context
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Creation failed')
   }
 }
@@ -115,7 +115,7 @@ async function deleteStrategy(s: Strategy) {
   try {
     await factorStrategyApi.delete(s.id)
     await loadStrategies()
-  } catch {
+  } catch(e: any) {
     alert(e?.response?.data?.detail || 'Delete failed')
   }
 }
@@ -156,7 +156,7 @@ async function confirmDeploy() {
       deployModal.value = false
       router.push(`/paper-trading/${deployAccountId.value}`)
     }, 1500)
-  } catch {
+  } catch(e: any) {
     deployErrMsg.value = e?.response?.data?.detail || 'Deploy failed'
     deployResult.value = 'error'
   } finally { deployLoading.value = false }
@@ -199,7 +199,7 @@ async function runBacktest() {
       btTarget.value.max_drawdown = resp.metrics.max_drawdown
       btTarget.value.win_rate = resp.metrics.win_rate
     }
-  } catch {
+  } catch(e: any) {
     btError.value = e.response?.data?.detail || 'Backtest failed'
   } finally {
     btLoading.value = false
