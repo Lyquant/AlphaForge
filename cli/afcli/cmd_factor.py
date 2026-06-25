@@ -619,6 +619,32 @@ def factor_mining_create(
         handle_http_error(e)
 
 
+@app.command("mining-genetic")
+def factor_mining_genetic(
+    name: str = typer.Option(..., "--name"),
+    factors: str = typer.Option(..., "--factors", help="Comma-separated base factors"),
+    pool: str = typer.Option("", "--pool"),
+    generations: int = typer.Option(20, "--generations"),
+    population: int = typer.Option(50, "--population"),
+    url: str = _url("http://localhost:8200"),
+    token: str | None = _tok(),
+):
+    """Create a genetic factor mining job."""
+    c = make_client(url, token)
+    try:
+        r = c.post("/factor/mining/jobs/genetic", json={
+            "name": name,
+            "base_factors": [f.strip() for f in factors.split(",")],
+            "stock_pool": pool or None,
+            "n_generations": generations,
+            "population_size": population,
+        })
+        r.raise_for_status()
+        output(r.json())
+    except Exception as e:
+        handle_http_error(e)
+
+
 # ═══════════════════════════════════════════════════════════════════
 # Factor Pools CRUD
 # ═══════════════════════════════════════════════════════════════════

@@ -50,6 +50,14 @@ def _row_to_task(row: dict) -> dict:
         if factor_data:
             factor_metrics = factor_data
 
+    node_id = row.get("node_id")
+    worker_name = None
+    if node_id:
+        from backend.core.db import execute_one
+        node_row = execute_one("SELECT name FROM training_nodes WHERE id = %s", (node_id,))
+        if node_row:
+            worker_name = node_row["name"]
+
     result = {
         "id": row["id"],
         "name": row["name"],
@@ -66,6 +74,8 @@ def _row_to_task(row: dict) -> dict:
         "metrics": metrics if metrics else None,
         "error": row.get("error"),
         "results": None,
+        "node_id": node_id,
+        "worker_name": worker_name,
         "progress_detail": progress_detail,
         "rl_metrics": rl_metrics,
         "factor_metrics": factor_metrics,

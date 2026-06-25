@@ -28,6 +28,8 @@ class TaskResponse(BaseModel):
     metrics: dict | None = None
     error: str | None = None
     results: dict | None = None
+    node_id: str | None = Field(default=None, description="Worker node ID executing the task")
+    worker_name: str | None = Field(default=None, description="Worker node display name")
     # Structured progress info (during execution)
     progress_detail: TaskProgressDetail | None = None
     # Type-specific metrics views (after completion)

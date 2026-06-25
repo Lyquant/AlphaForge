@@ -248,12 +248,18 @@ def evolve_factors(
     df = pd.DataFrame(rows)
     synthesizer = GeneticFactorSynthesizer(df)
 
-    # Create dummy forward returns for fitness (in production, use real returns)
-    dates = df['date'].unique()
-    instruments = df['instrument'].unique()
-    idx = pd.MultiIndex.from_product([dates, instruments], names=['date', 'instrument'])
-    np.random.seed(42)
-    forward_returns = pd.Series(np.random.randn(len(idx)) * 0.02, index=idx)
+    # Build forward returns from daily_bars (real market returns, not synthetic)
+    date_list = df['date'].unique().tolist()
+    inst_list = df['instrument'].unique().tolist()
+    bar_sql = "SELECT symbol, date, close FROM daily_bars WHERE symbol = ANY(%s) AND date = ANY(%s) ORDER BY symbol, date"
+    bar_rows = query(bar_sql, (inst_list, date_list))
+    if bar_rows:
+        bar_df = pd.DataFrame(bar_rows)
+        bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
+        bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
+        fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
+    else:
+        raise HTTPException(status_code=404, detail="No bar data available for forward return calculation")
 
     try:
         results = synthesizer.evolve(

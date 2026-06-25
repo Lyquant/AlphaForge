@@ -72,6 +72,38 @@ def create_mining_job(req: MiningJobCreate):
     return {"status": "queued", "task_id": task.id, "mode": "worker"}
 
 
+@router.post("/mining/jobs/genetic")
+def create_genetic_mining_job(
+    name: str,
+    base_factors: list[str],
+    stock_pool: str = "",
+    n_generations: int = 20,
+    population_size: int = 50,
+):
+    """Start a genetic factor mining job via Worker task queue.
+
+    Uses genetic programming to evolve new factors from base factors.
+    """
+    from backend.tasks.service import create_task
+    from backend.tasks.models import TaskCreate
+
+    task = create_task(TaskCreate(
+        name=name,
+        type="factor_mining",
+        params={
+            "action": "genetic_mining",
+            "base_factors": base_factors,
+            "stock_pool": stock_pool,
+            "n_generations": n_generations,
+            "population_size": population_size,
+        },
+        priority=0,
+    ))
+
+    logger.info("Genetic mining task %s created in queue", task.id)
+    return {"status": "queued", "task_id": task.id, "mode": "worker"}
+
+
 @router.post("/mining/jobs/{job_id}/cancel")
 def cancel_mining_job(job_id: str):
     """Cancel a mining job through task service."""

@@ -87,6 +87,8 @@ export interface Task {
   started_at: string | null
   completed_at: string | null
   duration_seconds: number | null
+  node_id?: string
+  worker_name?: string
   // Structured progress info (during execution)
   progress_detail?: ProgressDetail
   // Type-specific metrics views (after completion)

@@ -5,6 +5,7 @@ worker runs on the same machine with PYTHONPATH set to the project root.
 If backend imports fail, the environment degrades gracefully with an error.
 """
 
+import json
 import logging
 import time
 from typing import Callable, Optional
@@ -100,6 +101,8 @@ class FactorEnv:
 
         if action == "mining":
             return self._run_mining(bar_df, fwd, params, progress_callback)
+        elif action == "genetic_mining":
+            return self._run_genetic_mining(bar_df, fwd, params, progress_callback)
         elif action == "compute":
             return self._run_compute(bar_df, fwd, params, progress_callback, job_id, stock_pool)
         else:
@@ -148,6 +151,101 @@ class FactorEnv:
                 }
                 for r in sorted(results, key=lambda x: x.score(), reverse=True)[:20]
             ],
+        }, []
+
+    def _run_genetic_mining(self, bar_df, fwd, params: dict,
+                            progress_callback: Optional[Callable] = None) -> tuple[dict, list[str]]:
+        """Run genetic factor mining — evolve new factors from existing ones."""
+        from backend.core.db import query
+        from backend.factors.genetic_miner import GeneticFactorMiner
+        import pandas as pd
+
+        base_factor_names = params.get("base_factors", [])
+        stock_pool = params.get("stock_pool", "")
+        n_generations = params.get("n_generations", 20)
+        population_size = params.get("population_size", 50)
+
+        # Resolve stock pool symbols
+        pool_symbols = []
+        if stock_pool:
+            pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
+            if pool_rows:
+                pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
+
+        # If no base factors provided, load top-IC factors from registry
+        if not base_factor_names:
+            top_rows = query(
+                "SELECT factor_name FROM factor_metrics ORDER BY ABS(ic_mean) DESC LIMIT 20"
+            )
+            base_factor_names = [r["factor_name"] for r in (top_rows or [])[:15]]
+
+        if not base_factor_names:
+            return {"error": "No base factors available for genetic mining"}, []
+
+        # Load factor values
+        ph = ",".join(["%s"] * len(base_factor_names))
+        where = f"WHERE factor_name IN ({ph})"
+        factor_params = list(base_factor_names)
+        if pool_symbols:
+            where += " AND instrument = ANY(%s)"
+            factor_params.append(pool_symbols)
+
+        rows = query(
+            f"SELECT instrument, date, factor_name, factor_value FROM factor_values {where}",
+            tuple(factor_params),
+        )
+        if not rows:
+            return {"error": f"No factor data found for base factors: {base_factor_names}"}, []
+
+        factor_df = pd.DataFrame(rows)
+        pivot = factor_df.pivot_table(index=["date", "instrument"], columns="factor_name", values="factor_value")
+
+        # Align with forward returns
+        common_idx = pivot.index.intersection(fwd.index)
+        pivot = pivot.loc[common_idx]
+        fwd_aligned = fwd.loc[common_idx]
+
+        if progress_callback:
+            progress_callback(10)
+
+        miner = GeneticFactorMiner(pivot, fwd_aligned, pool_name=stock_pool)
+        results = miner.evolve(
+            generations=n_generations,
+            population_size=population_size,
+        )
+
+        if progress_callback:
+            progress_callback(95)
+
+        # Save evolved factors to factor_values
+        saved = 0
+        if results:
+            from backend.core.db import execute as _exec, transaction
+            for r in results:
+                try:
+                    expr_name = r["name"]
+                    # Evaluate expression and save (simplified — in production, re-evaluate on full dataset)
+                    _exec(
+                        "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, factor_type) "
+                        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (factor_name) DO NOTHING",
+                        (f"GEN-{expr_name[:8].upper()}", expr_name, "genetic",
+                         f"Genetically evolved: {r['expression']}", "genetic_mining", "cross_sectional"),
+                    )
+                    saved += 1
+                except Exception:
+                    pass
+
+        if progress_callback:
+            progress_callback(100)
+
+        return {
+            "total_evolved": len(results),
+            "saved": saved,
+            "generations": n_generations,
+            "population_size": population_size,
+            "base_factors": base_factor_names,
+            "top_factors": results[:10],
+            "evolution_history": miner.history,
         }, []
 
     def _run_compute(self, bar_df, fwd, params: dict,

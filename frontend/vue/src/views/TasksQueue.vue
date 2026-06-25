@@ -95,14 +95,15 @@ onUnmounted(stop)
     <div class="card table-card">
       <table class="af">
         <thead>
-          <tr><th>ID</th><th>Name</th><th>Type</th><th>Env</th><th>Status</th><th>Progress</th><th>Priority</th><th>Created</th><th style="width:100px">Actions</th></tr>
+          <tr><th>ID</th><th>Name</th><th>Type</th><th>Env</th><th>Worker</th><th>Status</th><th>Progress</th><th>Priority</th><th>Created</th><th style="width:100px">Actions</th></tr>
         </thead>
         <tbody>
           <tr v-for="t in filteredTasks" :key="t.id" @click="viewTask(t.id)" class="clickable-row">
             <td class="mono task-id">{{ t.id }}</td>
             <td>{{ t.name }}</td>
             <td><span class="badge" :class="typeBadgeClass(t.type)">{{ typeLabel(t.type) }}</span></td>
-            <td class="mono">{{ TASK_ENVS[t.type] || '?' }}</td>
+            <td class="mono">{{ t.env || TASK_ENVS[t.type] || '?' }}</td>
+            <td class="mono">{{ t.worker_name || '—' }}</td>
             <td><span class="status-dot" :class="statusColor(t.status)"></span> {{ t.status }}</td>
             <td>
               <div class="progress-cell">

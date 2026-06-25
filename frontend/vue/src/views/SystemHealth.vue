@@ -44,6 +44,13 @@ function toggleAutoRefresh() { autoRefresh.value ? startPolling() : stopPolling(
 
 const { start: startPolling, stop: stopPolling } = usePolling(fetchHealth, 10000)
 
+function hwColor(pct: number | undefined): string {
+  if (!pct) return 'hw-low'
+  if (pct > 80) return 'hw-high'
+  if (pct > 60) return 'hw-mid'
+  return 'hw-low'
+}
+
 const overallStatus = computed(() => {
   const comps = Object.values(health.value.components)
   if (!comps.length) return 'unknown'
@@ -152,14 +159,32 @@ onUnmounted(stopPolling)
         <div class="comp-header">
           <span class="comp-icon"><svg width="18" height="18" viewBox="0 0 18 18" fill="none"><rect x="1" y="3" width="16" height="12" rx="1" stroke="currentColor" stroke-width="1.2"/><path d="M7 7l4 2-4 2V7z" fill="currentColor"/></svg></span>
           <span class="comp-name">{{ node.name }}</span>
-          <span class="badge" :class="statusBadgeClass(node.status)">{{ node.status }}</span>
+          <span class="badge" :class="node.status === 'online' ? 'green' : statusBadgeClass(node.status)">{{ node.status }}</span>
         </div>
         <div class="comp-details">
           <div v-if="node.hostname" class="detail-row"><span class="detail-label">Host</span><span class="detail-value mono">{{ node.hostname }}</span></div>
-          <div v-if="node.gpu" class="detail-row"><span class="detail-label">GPU</span><span class="detail-value mono">{{ node.gpu }}<span v-if="node.gpu_count > 1"> x{{ node.gpu_count }}</span></span></div>
-          <div v-if="node.envs.length" class="detail-row"><span class="detail-label">Envs</span><span class="detail-value mono">{{ node.envs.join(', ') }}</span></div>
           <div v-if="node.current_task" class="detail-row"><span class="detail-label">Task</span><span class="detail-value mono">{{ node.current_task }}</span></div>
-          <div class="detail-row"><span class="detail-label">Results</span><span class="detail-value">{{ node.total_completed }} done / {{ node.total_failed }} failed</span></div>
+          <!-- Hardware Resources -->
+          <div class="detail-row hardware-row">
+            <span class="detail-label">CPU</span>
+            <span class="detail-value mono">{{ node.hardware?.cpu_cores ?? '?' }}c
+              <template v-if="node.hardware?.cpu_pct != null"><span class="hw-bar"><span class="hw-fill" :style="{ width: node.hardware.cpu_pct + '%' }" :class="hwColor(node.hardware.cpu_pct)"></span></span> {{ node.hardware.cpu_pct.toFixed(0) }}%</template>
+            </span>
+          </div>
+          <div class="detail-row hardware-row">
+            <span class="detail-label">Memory</span>
+            <span class="detail-value mono">{{ node.hardware?.memory_gb?.toFixed(1) ?? '?' }}GB
+              <template v-if="node.hardware?.memory_pct != null"><span class="hw-bar"><span class="hw-fill" :style="{ width: node.hardware.memory_pct + '%' }" :class="hwColor(node.hardware.memory_pct)"></span></span> {{ node.hardware.memory_pct.toFixed(0) }}%</template>
+            </span>
+          </div>
+          <div class="detail-row hardware-row">
+            <span class="detail-label">Disk</span>
+            <span class="detail-value mono">{{ node.hardware?.disk_gb?.toFixed(0) ?? '?' }}GB</span>
+          </div>
+          <div class="detail-row hardware-row">
+            <span class="detail-label">GPU</span>
+            <span class="detail-value mono">{{ node.hardware?.gpu_count ?? 0 }}x {{ node.hardware?.gpu_name || '—' }}</span>
+          </div>
           <div class="detail-row"><span class="detail-label">Heartbeat</span><span class="detail-value">{{ node.last_heartbeat ? timeSince(node.last_heartbeat) : 'never' }}</span></div>
         </div>
       </div>
@@ -212,4 +237,11 @@ onUnmounted(stopPolling)
 .worker-card.offline { border-left-color: var(--text2); }
 .worker-card.busy { border-left-color: var(--primary); }
 .worker-card.error { border-left-color: var(--red); }
+
+/* Hardware resource bars */
+.hardware-row .hw-bar { display: inline-block; width: 50px; height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; vertical-align: middle; margin: 0 4px; }
+.hardware-row .hw-fill { display: block; height: 100%; border-radius: 3px; }
+.hardware-row .hw-fill.hw-low { background: var(--green); }
+.hardware-row .hw-fill.hw-mid { background: var(--amber); }
+.hardware-row .hw-fill.hw-high { background: var(--red); }
 </style>

@@ -270,6 +270,8 @@ async def check_training_nodes() -> dict:
                 busy += 1
 
             sys_info = json.loads(n.get("system_info", "{}")) if isinstance(n.get("system_info"), str) else {}
+            cpu_info = sys_info.get("cpu", {}) if isinstance(sys_info, dict) else {}
+            mem_info = sys_info.get("memory", {}) if isinstance(sys_info, dict) else {}
             node_list.append({
                 "id": n["id"],
                 "name": n["name"],
@@ -283,6 +285,17 @@ async def check_training_nodes() -> dict:
                 "total_failed": n.get("total_failed", 0),
                 "hostname": sys_info.get("hostname", n.get("hostname", "")),
                 "system_info": sys_info,
+                # Surface hardware resources for frontend display
+                "hardware": {
+                    "cpu_cores": cpu_info.get("cpu_count", 0),
+                    "cpu_pct": cpu_info.get("cpu_pct", 0),
+                    "memory_gb": mem_info.get("total_gb", 0),
+                    "memory_pct": mem_info.get("used_pct", 0),
+                    "disk_gb": sys_info.get("disk_total_gb", 0) if isinstance(sys_info, dict) else 0,
+                    "gpu_count": gpu.get("gpu_count", 0),
+                    "gpu_name": gpu.get("gpu_name", ""),
+                    "gpu_vram_mb": gpu.get("vram_mb", 0),
+                },
             })
 
         overall = "ok" if online + busy > 0 else "idle"
