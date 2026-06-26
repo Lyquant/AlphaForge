@@ -55,6 +55,9 @@ _DEFAULT_NODE_NAME = f"worker-{platform.node().split('.')[0]}" if platform.node(
 NODE_NAME = os.environ.get("NODE_NAME", _DEFAULT_NODE_NAME)
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 
+# Concurrency — 0 means auto-detect based on hardware
+MAX_CONCURRENT_TASKS = int(os.environ.get("MAX_CONCURRENT_TASKS", "0"))
+
 # Worker defaults — read from backend settings if available, else env, else hardcoded
 _DEFAULT_POLL_INTERVAL = 3
 _DEFAULT_HEARTBEAT_INTERVAL = 30
@@ -180,11 +183,76 @@ def detect_system_info() -> dict:
         }
         info["cpu"] = {
             "cpu_count": psutil.cpu_count(),
+            "cpu_count_physical": psutil.cpu_count(logical=False) or psutil.cpu_count(),
             "cpu_pct": psutil.cpu_percent(interval=0),
+            "cpu_freq": round(psutil.cpu_freq().current, 0) if psutil.cpu_freq() else 0,
         }
     except ImportError:
         pass
     return info
+
+
+def compute_max_concurrent_tasks() -> dict:
+    """Compute task concurrency limits based on available hardware.
+
+    If MAX_CONCURRENT_TASKS env var is set (>0), uses that as override.
+    Otherwise auto-detects based on CPU, RAM, GPU.
+
+    Returns dict with:
+    - max_concurrent_tasks: total max concurrent tasks
+    - max_factor_tasks: max concurrent factor/HPO tasks (CPU-only)
+    - max_rl_tasks: max concurrent RL training tasks (GPU or heavy CPU)
+    - resource_summary: human-readable summary
+    """
+    import psutil
+
+    cpu_count = psutil.cpu_count() or 4
+    mem = psutil.virtual_memory()
+    mem_gb = mem.total / 1024**3
+    gpu_info = detect_gpu_info()
+    gpu_count = gpu_info.get("gpu_count", 0)
+
+    # Override from env var
+    if MAX_CONCURRENT_TASKS > 0:
+        max_concurrent = MAX_CONCURRENT_TASKS
+        # Distribute: 75% factor tasks, 25% RL tasks (at least 1 each)
+        max_rl_tasks = max(1, max_concurrent // 4)
+        max_factor_tasks = max(1, max_concurrent - max_rl_tasks)
+        return {
+            "max_concurrent_tasks": max_concurrent,
+            "max_factor_tasks": max_factor_tasks,
+            "max_rl_tasks": max_rl_tasks,
+            "resource_summary": f"{cpu_count} cores, {mem_gb:.1f}GB RAM, {gpu_count} GPU(s) [override={MAX_CONCURRENT_TASKS}]",
+        }
+
+    # Base limits
+    max_factor_tasks = 1  # minimum
+    max_rl_tasks = 1  # minimum (always sequential for RL)
+
+    # Factor tasks: CPU-only, lightweight
+    # Each factor task needs ~500MB RAM + 0.5 CPU core
+    factor_mem_limit = int((mem_gb - 4) / 0.5)  # reserve 4GB for system
+    factor_cpu_limit = max(1, cpu_count - 1)  # reserve 1 core for system
+    max_factor_tasks = min(factor_mem_limit, factor_cpu_limit, 8)  # cap at 8
+
+    # RL tasks: GPU-exclusive if available, otherwise CPU-heavy
+    if gpu_count > 0:
+        # One RL task per GPU (GPU memory is the bottleneck)
+        max_rl_tasks = gpu_count
+    else:
+        # CPU-only RL: each RL task needs ~4GB RAM + 2 CPU cores
+        rl_mem_limit = int((mem_gb - 6) / 4)  # reserve 6GB for system + factor tasks
+        rl_cpu_limit = max(1, cpu_count // 2)
+        max_rl_tasks = min(rl_mem_limit, rl_cpu_limit, 2)  # cap at 2 for CPU-only
+
+    max_concurrent = max_factor_tasks + max_rl_tasks
+
+    return {
+        "max_concurrent_tasks": max_concurrent,
+        "max_factor_tasks": max_factor_tasks,
+        "max_rl_tasks": max_rl_tasks,
+        "resource_summary": f"{cpu_count} cores, {mem_gb:.1f}GB RAM, {gpu_count} GPU(s)",
+    }
 
 
 def detect_available_envs() -> list[str]:
@@ -274,6 +342,7 @@ class WorkerClient:
         gpu_info = detect_gpu_info()
         envs = detect_available_envs()
         system_info = detect_system_info()
+        capacity = compute_max_concurrent_tasks()
 
         resp = self.client.post(
             f"{self.base}/api/training/nodes/register",
@@ -283,7 +352,12 @@ class WorkerClient:
                 "gpu_info": gpu_info,
                 "envs": envs,
                 "system_info": system_info,
-                "max_concurrent_tasks": 1,
+                "max_concurrent_tasks": capacity["max_concurrent_tasks"],
+                "capacity": {
+                    "max_factor_tasks": capacity["max_factor_tasks"],
+                    "max_rl_tasks": capacity["max_rl_tasks"],
+                    "resource_summary": capacity["resource_summary"],
+                },
             },
         )
         resp.raise_for_status()
@@ -297,8 +371,10 @@ class WorkerClient:
             logger.info("Switched to JWT authentication")
 
         logger.info(
-            "Registered as %s (%s) — GPUs: %s, Envs: %s",
-            self.node_id, data["name"], gpu_info.get("gpu_name", "none"), envs,
+            "Registered as %s (%s) — GPUs: %s, Envs: %s, Capacity: %s",
+            self.node_id, data["name"],
+            gpu_info.get("gpu_name", "none"), envs,
+            capacity["resource_summary"],
         )
         return self.node_id
 
