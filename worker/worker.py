@@ -34,6 +34,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, Future
 
 import httpx
 
@@ -694,22 +695,32 @@ def run():
         except Exception as e:
             if attempt == max_reg_retries - 1:
                 logger.error("Failed to register with server at %s after %d attempts: %s", SERVER_URL, max_reg_retries, e)
-                time.sleep(30)  # Prevent rapid restart loop (systemd RestartSec)
+                time.sleep(30)
                 sys.exit(1)
             delay = 5 * (2 ** attempt)
             logger.warning("Registration failed (attempt %d/%d), retrying in %ds: %s", attempt + 1, max_reg_retries, delay, e)
             time.sleep(delay)
 
-    # Create local task executor (no server dependency)
+    # Create local task executor
     executor = LocalExecutor()
     logger.info("Loaded %d environments: %s", len(executor._envs), list(executor._envs.keys()))
+
+    # Thread pool for concurrent task execution
+    # Max workers = max_concurrent_tasks from registration (computed from hardware)
+    capacity = compute_max_concurrent_tasks()
+    max_workers = capacity["max_concurrent_tasks"]
+    task_pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="task")
+
+    # Track active tasks: task_id -> Future
+    active_tasks: dict[str, dict] = {}
 
     last_heartbeat = time.time()
     last_task_time = time.time()
     last_cleanup = time.time()
     poll_errors = 0
 
-    logger.info("Worker started — polling every %ds, heartbeat every %ds", POLL_INTERVAL, HEARTBEAT_INTERVAL)
+    logger.info("Worker started — max %d concurrent tasks, polling every %ds, heartbeat every %ds",
+                max_workers, POLL_INTERVAL, HEARTBEAT_INTERVAL)
 
     while running:
         now = time.time()
@@ -721,20 +732,67 @@ def run():
                 logger.warning("Heartbeat failed")
             last_heartbeat = now
 
+        # Check completed tasks
+        completed_task_ids = []
+        for task_id, task_info in list(active_tasks.items()):
+            future = task_info["future"]
+            if future.done():
+                completed_task_ids.append(task_id)
+
+        for task_id in completed_task_ids:
+            task_info = active_tasks.pop(task_id)
+            future = task_info["future"]
+            try:
+                result = future.result()
+                duration = result.get("duration_seconds", 0)
+                metrics = result.get("metrics", {})
+                artifacts = result.get("artifacts", [])
+                artifact_path = artifacts[0] if artifacts else ""
+                server_path = client.upload_model(task_id, artifact_path) if artifact_path else ""
+                logger.info("Task %s completed in %.1fs (model: %s)", task_id, duration, server_path or "none")
+                client.report_result(task_id, "completed", metrics, "", duration, server_path or artifact_path)
+            except Exception as e:
+                logger.exception("Task %s failed: %s", task_id, e)
+                try:
+                    client.report_result(task_id, "failed", {}, str(e), 0)
+                except Exception:
+                    pass
+
         # Cleanup stale local models every 6 hours
         if now - last_cleanup >= 21600:
             cleanup_old_data()
             last_cleanup = now
 
-        # Poll for task
+        # Poll for new tasks
         if now - last_task_time >= POLL_INTERVAL:
             try:
                 task = client.poll_task()
-                poll_errors = 0  # reset on success
+                poll_errors = 0
                 if task:
                     last_task_time = now
-                    execute_task(task, executor, client)
-                    time.sleep(1)  # cooldown after task
+                    # Submit task to thread pool
+                    task_id = task["id"]
+                    task_env = task.get("env", "")
+                    task_params = task.get("params", {})
+                    task_name = task.get("name", "")
+                    task_type = task.get("type", "")
+
+                    logger.info("Submitting task %s (%s, type=%s) — active: %d/%d",
+                               task_id, task_name, task_type, len(active_tasks), max_workers)
+
+                    with _task_id_lock:
+                        _current_task_id = task_id  # For shutdown tracking
+
+                    future = task_pool.submit(
+                        _execute_task_in_thread, task_id, task_env, task_params, executor, client
+                    )
+                    active_tasks[task_id] = {
+                        "future": future,
+                        "name": task_name,
+                        "type": task_type,
+                        "submitted_at": now,
+                    }
+                    time.sleep(0.5)  # Small cooldown between task submissions
                 else:
                     time.sleep(POLL_INTERVAL)
             except Exception as e:
@@ -743,29 +801,61 @@ def run():
                     logger.error("Too many consecutive poll errors (%d), shutting down", poll_errors)
                     running = False
                     break
-                # Exponential backoff with jitter
-                import random
                 backoff = min(POLL_INTERVAL * (2 ** poll_errors), 60) + random.uniform(0, 2)
                 logger.warning("Poll error %d/%d: %s, backing off %.1fs", poll_errors, MAX_ERRORS, e, backoff)
                 time.sleep(backoff)
         else:
             time.sleep(0.5)
 
-    # Graceful shutdown — report in-progress task as failed
-    global _current_task_id
-    with _task_id_lock:
-        failing_task = _current_task_id
-        _current_task_id = None
-    if failing_task:
-        logger.warning("Worker shutting down — marking task %s as failed", failing_task)
-        try:
-            client.report_result(failing_task, "failed", {}, "Worker shut down", 0)
-        except Exception:
-            pass
+    # Graceful shutdown — report in-progress tasks as failed
+    logger.info("Shutting down... waiting for %d active tasks to complete or fail", len(active_tasks))
+    for task_id, task_info in active_tasks.items():
+        future = task_info["future"]
+        if not future.done():
+            future.cancel()
+            try:
+                client.report_result(task_id, "failed", {}, "Worker shut down", 0)
+            except Exception:
+                pass
 
-    # Cleanup
+    task_pool.shutdown(wait=False)
     logger.info("Worker shutting down...")
     client.unregister()
+
+
+def _execute_task_in_thread(task_id, env_name, params, executor, client):
+    """Execute a task in a thread pool worker. Returns the result dict."""
+    start_time = time.time()
+    env_stage = [""]
+
+    def progress_cb(pct: float, stage: str = "", detail: str = ""):
+        if stage:
+            env_stage[0] = stage
+        try:
+            import psutil
+            cpu = psutil.cpu_percent(interval=0.1)
+            mem = psutil.virtual_memory().percent
+        except Exception:
+            cpu, mem = 0, 0
+        client.report_progress(
+            task_id, pct,
+            stage=stage or env_stage[0],
+            stage_progress=pct,
+            detail=detail,
+            cpu_pct=cpu, mem_pct=mem,
+        )
+
+    result = executor.execute(task_id, env_name, params, timeout=TASK_TIMEOUT,
+                              progress_callback=progress_cb)
+    duration = result.get("duration_seconds", time.time() - start_time)
+    metrics = result.get("metrics", {})
+    artifacts = result.get("artifacts", [])
+    artifact_path = artifacts[0] if artifacts else ""
+    # Upload model
+    server_path = client.upload_model(task_id, artifact_path) if artifact_path else ""
+    logger.info("Task %s completed in %.1fs", task_id, duration)
+    client.report_result(task_id, "completed", metrics, "", duration, server_path or artifact_path)
+    return result
 
 
 if __name__ == "__main__":
