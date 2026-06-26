@@ -807,6 +807,17 @@ CREATE TABLE IF NOT EXISTS training_nodes (
 );
 CREATE INDEX IF NOT EXISTS idx_training_nodes_status ON training_nodes(status);
 
+-- Active tasks per node (for multi-task concurrency)
+CREATE TABLE IF NOT EXISTS node_active_tasks (
+    node_id         TEXT NOT NULL REFERENCES training_nodes(id) ON DELETE CASCADE,
+    task_id         TEXT NOT NULL PRIMARY KEY,
+    task_type       TEXT NOT NULL,
+    assigned_at     TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(node_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_node_active_tasks_node ON node_active_tasks(node_id);
+CREATE INDEX IF NOT EXISTS idx_node_active_tasks_type ON node_active_tasks(task_type);
+
 ALTER TABLE training_nodes ADD COLUMN IF NOT EXISTS system_info TEXT DEFAULT '{}';
 
 -- ═══════════════════════════════════════════════════════════

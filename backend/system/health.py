@@ -227,10 +227,10 @@ async def _get_qmt_url() -> str:
 
 async def check_training_nodes() -> dict:
     """Check training node cluster health."""
-    from backend.core.db import aquery
+    from backend.core.db import aquery, aexecute_one
 
     try:
-        nodes = await aquery("SELECT id, name, status, gpu_info, envs, system_info, last_heartbeat, current_task_id, total_completed, total_failed FROM training_nodes ORDER BY name")
+        nodes = await aquery("SELECT id, name, status, gpu_info, envs, system_info, last_heartbeat, current_task_id, total_completed, total_failed, capacity FROM training_nodes ORDER BY name")
         if not nodes:
             return {
                 "status": "idle",
@@ -272,6 +272,19 @@ async def check_training_nodes() -> dict:
             sys_info = json.loads(n.get("system_info", "{}")) if isinstance(n.get("system_info"), str) else {}
             cpu_info = sys_info.get("cpu", {}) if isinstance(sys_info, dict) else {}
             mem_info = sys_info.get("memory", {}) if isinstance(sys_info, dict) else {}
+            capacity = json.loads(n.get("capacity", "{}")) if isinstance(n.get("capacity"), str) else (n.get("capacity", {}) or {})
+
+            # Get active task count
+            active_count_row = await aexecute_one(
+                "SELECT COUNT(*) as c FROM node_active_tasks WHERE node_id = %s", (n["id"],)
+            )
+            active_task_count = int(active_count_row["c"]) if active_count_row and active_count_row.get("c") else 0
+
+            # Get active task IDs
+            active_tasks = await aquery(
+                "SELECT task_id, task_type FROM node_active_tasks WHERE node_id = %s", (n["id"],)
+            )
+
             node_list.append({
                 "id": n["id"],
                 "name": n["name"],
@@ -281,6 +294,9 @@ async def check_training_nodes() -> dict:
                 "envs": envs,
                 "last_heartbeat": last_hb,
                 "current_task": n.get("current_task_id"),
+                "active_task_count": active_task_count,
+                "active_tasks": [{"task_id": t["task_id"], "task_type": t["task_type"]} for t in (active_tasks or [])],
+                "capacity": capacity,
                 "total_completed": n.get("total_completed", 0),
                 "total_failed": n.get("total_failed", 0),
                 "hostname": sys_info.get("hostname", n.get("hostname", "")),

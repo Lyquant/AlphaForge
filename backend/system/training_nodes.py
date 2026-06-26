@@ -39,7 +39,8 @@ class NodeRegister(BaseModel):
     gpu_info: dict = Field(default_factory=dict)
     envs: list[str] = Field(default_factory=list)
     system_info: dict = Field(default_factory=dict)
-    max_concurrent_tasks: int = Field(default=1, ge=1, le=4, description="Max tasks this node can run simultaneously")
+    max_concurrent_tasks: int = Field(default=1, ge=1, le=32, description="Max tasks this node can run simultaneously")
+    capacity: dict = Field(default_factory=dict, description="Detailed capacity info (max_factor_tasks, max_rl_tasks, etc.)")
 
 
 class NodeProgress(BaseModel):
@@ -316,9 +317,11 @@ async def heartbeat(node_id: str, body: HeartbeatBody | None = None):
 
 @router.get("/{node_id}/poll")
 async def poll_task(node_id: str):
-    """Worker pulls the next queued task. Uses SELECT FOR UPDATE SKIP LOCKED
-    to prevent race conditions when multiple workers poll simultaneously."""
-    # Verify node exists and bring it online if needed
+    """Worker pulls next queued task(s). Returns multiple tasks if node
+    supports concurrent execution (max_concurrent_tasks > 1).
+
+    Backward compatible: returns both 'task' (first) and 'tasks' (array).
+    """
     rows = query("SELECT id, status FROM training_nodes WHERE id = %s", (node_id,))
     if not rows:
         raise HTTPException(status_code=404, detail="Node not found")
@@ -326,25 +329,150 @@ async def poll_task(node_id: str):
     if rows[0]["status"] == "offline":
         execute("UPDATE training_nodes SET status = 'online' WHERE id = %s", (node_id,))
 
-    # Atomic task claim: lock + assign in a single transaction
-    task_row = _claim_task_atomically(node_id)
-    if not task_row:
-        return {"task": None}
+    # Get node capacity
+    node_info = execute_one(
+        "SELECT system_info, capacity FROM training_nodes WHERE id = %s", (node_id,)
+    )
+    sys_info = node_info.get("system_info", {}) if node_info else {}
+    capacity_info = node_info.get("capacity", {}) if node_info else {}
+    if isinstance(sys_info, str):
+        sys_info = json.loads(sys_info)
+    if isinstance(capacity_info, str):
+        capacity_info = json.loads(capacity_info)
 
-    task_id = task_row["id"]
-    params = json.loads(task_row["params_json"]) if isinstance(task_row.get("params_json"), str) else {}
-    env = task_row.get("env", "")
+    max_tasks = sys_info.get("max_concurrent_tasks", 1)
+    max_factor = capacity_info.get("max_factor_tasks", max_tasks - 1)
+    max_rl = capacity_info.get("max_rl_tasks", 1)
 
-    logger.info("Task %s dispatched to node %s", task_id, node_id)
-    return {
-        "task": {
-            "id": task_id,
-            "name": task_row["name"],
-            "type": task_row["type"],
-            "env": env,
+    # Count currently active tasks
+    active_count = execute_one(
+        "SELECT COUNT(*) as c FROM node_active_tasks WHERE node_id = %s", (node_id,)
+    )
+    current_active = int(active_count["c"]) if active_count else 0
+
+    # Dispatch tasks based on available capacity
+    dispatched = []
+    remaining_slots = max_tasks - current_active
+
+    if remaining_slots > 0:
+        # Claim factor-type tasks first (factor_mining, hpo, factor_compute)
+        factor_envs = ["factor", "optuna"]
+        node_envs = set(_node_envs(node_id))
+        factor_task_types = [t for t, e in _TYPE_TO_ENV.items() if e in node_envs and e in factor_envs]
+        rl_task_types = [t for t, e in _TYPE_TO_ENV.items() if e in node_envs and e not in factor_envs]
+
+        # Count active factor tasks
+        active_factor = execute_one(
+            "SELECT COUNT(*) as c FROM node_active_tasks WHERE node_id = %s AND task_type IN ('factor_mining', 'hpo', 'factor_compute')",
+            (node_id,)
+        )
+        current_factor = int(active_factor["c"]) if active_factor else 0
+        factor_slots = min(remaining_slots, max_factor - current_factor)
+
+        # Count active RL tasks
+        active_rl = execute_one(
+            "SELECT COUNT(*) as c FROM node_active_tasks WHERE node_id = %s AND task_type = 'training'",
+            (node_id,)
+        )
+        current_rl = int(active_rl["c"]) if active_rl else 0
+        rl_slots = min(remaining_slots - factor_slots, max_rl - current_rl)
+
+        # Claim factor tasks
+        for _ in range(factor_slots):
+            task = _claim_task_by_types(node_id, factor_task_types)
+            if task:
+                dispatched.append(task)
+
+        # Claim RL tasks
+        for _ in range(rl_slots):
+            task = _claim_task_by_types(node_id, rl_task_types)
+            if task:
+                dispatched.append(task)
+
+    if not dispatched:
+        return {"task": None, "tasks": []}
+
+    # Format response
+    task_list = []
+    for t in dispatched:
+        params = json.loads(t.get("params_json", "{}")) if isinstance(t.get("params_json"), str) else {}
+        task_list.append({
+            "id": t["id"],
+            "name": t["name"],
+            "type": t["type"],
+            "env": t.get("env", ""),
             "params": params,
-        },
+        })
+
+    # Backward compatible: return first task as 'task'
+    return {
+        "task": task_list[0] if task_list else None,
+        "tasks": task_list,
     }
+
+
+def _claim_task_by_types(node_id: str, task_types: list[str]) -> dict | None:
+    """Claim a single task of the given types for the specified node."""
+    if not task_types:
+        return None
+
+    with _connection() as conn:
+        if conn is None:
+            return None
+        try:
+            cur = conn.cursor()
+            placeholders = ",".join(["%s"] * len(task_types))
+            cur.execute(
+                f"""SELECT * FROM tasks
+                   WHERE status IN ('queued', 'assigned')
+                     AND type IN ({placeholders})
+                   ORDER BY priority DESC, created_at ASC
+                   LIMIT 1
+                   FOR UPDATE SKIP LOCKED""",
+                tuple(task_types),
+            )
+            if cur.description is None:
+                cur.close()
+                return None
+            columns = [desc[0] for desc in cur.description]
+            row = cur.fetchone()
+            if row is None:
+                cur.close()
+                return None
+            task = dict(zip(columns, row, strict=True))
+            task_id = task["id"]
+
+            # Assign task
+            now = _ts()
+            cur.execute(
+                """UPDATE tasks SET status = 'assigned', node_id = %s, started_at = %s
+                   WHERE id = %s""",
+                (node_id, now, task_id),
+            )
+            # Track in active tasks table
+            cur.execute(
+                """INSERT INTO node_active_tasks (node_id, task_id, task_type)
+                   VALUES (%s, %s, %s)""",
+                (node_id, task_id, task["type"]),
+            )
+            # Update node status
+            cur.execute(
+                """UPDATE training_nodes SET status = 'busy',
+                   current_task_id = COALESCE(current_task_id, %s)
+                   WHERE id = %s""",
+                (task_id, node_id),
+            )
+            conn.commit()
+            cur.close()
+            logger.info("Task %s (%s) dispatched to node %s", task_id, task["type"], node_id)
+            return task
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.error("Failed to claim task for node %s: %s", node_id, e)
+            return None
 
 
 _TYPE_TO_ENV: dict[str, str] = {
@@ -518,11 +646,7 @@ async def upload_model(node_id: str, task_id: str = Query(...), file: UploadFile
 @router.post("/{node_id}/result")
 async def report_result(node_id: str, body: NodeResult):
     """Worker reports task completion or failure. Both task and node updates
-    happen in a single transaction so they are always consistent.
-
-    On completion, the trained model is registered in the model registry
-    and the run is recorded in the experiment store.
-    """
+    happen in a single transaction so they are always consistent."""
     task_row = execute_one("SELECT id, status, type, params_json, env FROM tasks WHERE id = %s AND node_id = %s", (body.task_id, node_id))
     if not task_row:
         raise HTTPException(status_code=404, detail="Task not found or not assigned to this node")
@@ -532,9 +656,9 @@ async def report_result(node_id: str, body: NodeResult):
     if body.status == "completed":
         with transaction() as conn:
             cur = conn.cursor()
-            # Merge final metrics with existing progress_detail
+            # Merge final metrics
             existing = query("SELECT metrics_json FROM tasks WHERE id = %s", (body.task_id,))
-            final_metrics = dict(body.metrics)  # copy
+            final_metrics = dict(body.metrics)
             if existing and existing[0].get("metrics_json"):
                 try:
                     existing_data = json.loads(existing[0]["metrics_json"])
@@ -548,12 +672,25 @@ async def report_result(node_id: str, body: NodeResult):
                 WHERE id = %s""",
                 (json.dumps(final_metrics), body.duration_seconds, now, body.task_id),
             )
-            cur.execute(
-                """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
-                total_completed = total_completed + 1
-                WHERE id = %s""",
-                (node_id,),
-            )
+            # Remove from active tasks
+            cur.execute("DELETE FROM node_active_tasks WHERE node_id = %s AND task_id = %s", (node_id, body.task_id))
+            # Update node status only if no more active tasks
+            cur.execute("SELECT COUNT(*) as c FROM node_active_tasks WHERE node_id = %s", (node_id,))
+            remaining = cur.fetchone()
+            remaining_count = int(remaining[0]) if remaining and remaining[0] else 0
+            if remaining_count == 0:
+                cur.execute(
+                    """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
+                    total_completed = total_completed + 1
+                    WHERE id = %s""",
+                    (node_id,),
+                )
+            else:
+                cur.execute(
+                    """UPDATE training_nodes SET total_completed = total_completed + 1
+                    WHERE id = %s""",
+                    (node_id,),
+                )
             cur.close()
 
         # Register model if artifact path is provided
@@ -571,12 +708,25 @@ async def report_result(node_id: str, body: NodeResult):
                 WHERE id = %s""",
                 (body.error or "Unknown error", now, body.duration_seconds, body.task_id),
             )
-            cur.execute(
-                """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
-                total_failed = total_failed + 1
-                WHERE id = %s""",
-                (node_id,),
-            )
+            # Remove from active tasks
+            cur.execute("DELETE FROM node_active_tasks WHERE node_id = %s AND task_id = %s", (node_id, body.task_id))
+            # Update node status only if no more active tasks
+            cur.execute("SELECT COUNT(*) as c FROM node_active_tasks WHERE node_id = %s", (node_id,))
+            remaining = cur.fetchone()
+            remaining_count = int(remaining[0]) if remaining and remaining[0] else 0
+            if remaining_count == 0:
+                cur.execute(
+                    """UPDATE training_nodes SET status = 'online', current_task_id = NULL,
+                    total_failed = total_failed + 1
+                    WHERE id = %s""",
+                    (node_id,),
+                )
+            else:
+                cur.execute(
+                    """UPDATE training_nodes SET total_failed = total_failed + 1
+                    WHERE id = %s""",
+                    (node_id,),
+                )
             cur.close()
 
     logger.info("Task %s finished on node %s (status=%s)", body.task_id, node_id, body.status)
@@ -592,13 +742,9 @@ _HEARTBEAT_TIMEOUT_SECONDS = 120
 
 def reclaim_stale_tasks() -> int:
     """Find workers whose heartbeat exceeded timeout, mark their running
-    tasks as failed, and reset the worker to offline status.
-
-    Called periodically from the app lifespan background loop.
-    Returns the number of tasks reclaimed.
-    """
+    tasks as failed, and reset the worker to offline status."""
     rows = query(
-        "SELECT id, current_task_id FROM training_nodes "
+        "SELECT id FROM training_nodes "
         "WHERE status IN ('online', 'busy') "
         "AND last_heartbeat < NOW() - INTERVAL '%s seconds'",
         (_HEARTBEAT_TIMEOUT_SECONDS,),
@@ -609,10 +755,15 @@ def reclaim_stale_tasks() -> int:
     reclaimed = 0
     for node_row in rows:
         node_id = node_row["id"]
-        task_id = node_row.get("current_task_id")
 
-        if task_id:
-            # Mark the task as failed due to worker loss
+        # Get all active tasks for this node
+        active = query(
+            "SELECT task_id FROM node_active_tasks WHERE node_id = %s",
+            (node_id,)
+        )
+
+        for task_row in (active or []):
+            task_id = task_row["task_id"]
             try:
                 execute(
                     "UPDATE tasks SET status = 'failed', "
@@ -626,13 +777,17 @@ def reclaim_stale_tasks() -> int:
             except Exception as e:
                 logger.error("Failed to reclaim task %s: %s", task_id, e)
 
-        # Mark worker offline and clear current task
+        # Clean up active tasks and mark worker offline
         try:
-            execute(
-                "UPDATE training_nodes SET status = 'offline', current_task_id = NULL "
-                "WHERE id = %s",
-                (node_id,),
-            )
+            with transaction() as conn:
+                cur = conn.cursor()
+                cur.execute("DELETE FROM node_active_tasks WHERE node_id = %s", (node_id,))
+                cur.execute(
+                    "UPDATE training_nodes SET status = 'offline', current_task_id = NULL "
+                    "WHERE id = %s",
+                    (node_id,),
+                )
+                cur.close()
         except Exception as e:
             logger.error("Failed to offline worker %s: %s", node_id, e)
 
