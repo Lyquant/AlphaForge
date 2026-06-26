@@ -25,7 +25,7 @@ sleep 2
 
 # Start new worker
 export SERVER_URL=http://127.0.0.1:8200
-export WORKER_SECRET=alphaforge2026-worker-key
+export WORKER_SECRET=5b6752524298c25e6c07a312d71d65fefe4455b6e75bbe192c7d8797cd4ed9be
 cd /home/ubuntu/AlphaForge/worker
 nohup ../venv-worker/bin/python worker.py >> worker.log 2>&1 &
 disown

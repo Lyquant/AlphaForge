@@ -207,6 +207,7 @@ async def register_node(body: NodeRegister):
         logger.info("Training node re-registered: %s (%s)", node_id, body.name)
     else:
         node_id = f"node_{uuid.uuid4().hex[:8]}"
+        sys_info = body.system_info.copy() if body.system_info else {}
         execute(
             """INSERT INTO training_nodes
             (id, name, hostname, gpu_info, envs, system_info, status, created_at)

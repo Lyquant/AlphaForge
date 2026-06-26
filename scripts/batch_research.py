@@ -64,8 +64,15 @@ REBALANCE_FREQS = ["daily", "weekly", "monthly"]
 def make_client(url: str, token: str = "") -> httpx.Client:
     headers = {"Content-Type": "application/json"}
     if token:
+        # Try token as cookie value
         headers["Cookie"] = f"af_token={token}"
-    return httpx.Client(base_url=f"{url}/api", headers=headers, timeout=60)
+    client = httpx.Client(
+        base_url=f"{url}/api",
+        headers=headers,
+        timeout=60,
+        follow_redirects=True,
+    )
+    return client
 
 
 def log_result(created: list, name: str, task_id: str, task_type: str, status: str, detail: str = ""):
