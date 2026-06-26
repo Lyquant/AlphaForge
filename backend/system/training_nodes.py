@@ -446,11 +446,12 @@ def _claim_task_by_types(node_id: str, task_types: list[str]) -> dict | None:
                    WHERE id = %s""",
                 (node_id, now, task_id),
             )
-            # Track in active tasks table
+            # Track in active tasks table (handle conflicts from stale entries)
             cur.execute(
                 """INSERT INTO node_active_tasks (node_id, task_id, task_type)
-                   VALUES (%s, %s, %s)""",
-                (node_id, task_id, task["type"]),
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (task_id) DO UPDATE SET node_id = %s, task_type = %s""",
+                (node_id, task_id, task["type"], node_id, task["type"]),
             )
             # Update node status
             cur.execute(
