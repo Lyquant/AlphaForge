@@ -307,9 +307,10 @@ def build_factor_portfolio(req: PortfolioRequest):
             for symbol in top_stocks:
                 price = price_map.get(symbol, 0)
                 if price > 0:
-                    shares = int(per_stock / price)
-                    portfolio.buy(symbol, shares, price, cost_model, str(date))
-                    total_trades += 1
+                    shares = (int(per_stock / price) // 100) * 100  # A-share lot size: 100 shares
+                    if shares > 0:
+                        portfolio.buy(symbol, shares, price, cost_model, str(date))
+                        total_trades += 1
 
         # Mark to market
         value = portfolio.compute_market_value(price_map)

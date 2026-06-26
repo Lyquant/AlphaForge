@@ -170,30 +170,49 @@ class TrainingPipeline:
             "metrics": None,
             "error": None,
         }
-        from backend.tasks.routes import insert_task
-        insert_task(task)
+        from backend.tasks.repository import insert_task_row
+        insert_task_row(task)
 
         return {"run_id": run_id, "metrics": {"status": "queued"}, "artifacts": [], "task_id": task["id"]}
 
     @staticmethod
     def _default_evaluation_handler(pipeline_type: str, model_type: str, config: dict) -> dict:
-        """Evaluate the trained model using backtest engine."""
-        from backend.backtest.engine import BacktestEngine
-        from backend.backtest.metrics import compute_metrics
+        """Evaluate the trained model using backtest engine.
+
+        Creates a backtest task in the queue for worker execution.
+        The actual evaluation happens asynchronously on the worker.
+        """
+        from backend.tasks.service import create_task
+        from backend.tasks.models import TaskCreate
 
         step_results = config.get("_step_results", {})
         training_result = step_results.get("model_training", {})
         model_path = training_result.get("artifacts", [""])[0] if training_result.get("artifacts") else ""
+        training_metrics = training_result.get("metrics", {})
 
         if not model_path:
             return {"status": "skipped", "reason": "No model artifacts to evaluate"}
 
-        # Run backtest evaluation
+        # Create a backtest task for the worker to evaluate the trained model
         try:
-            engine = BacktestEngine()
-            signals = engine.generate_signals(model_path, model_type)
-            metrics = compute_metrics(signals)
-            return {"status": "completed", "metrics": metrics, "signal_count": len(signals)}
+            bt_task = create_task(TaskCreate(
+                name=f"eval-{model_type}-{training_result.get('run_id', 'unknown')}",
+                type="backtest",
+                env="qlib" if model_type == "qlib" else "rl",
+                params={
+                    "model_path": model_path,
+                    "model_type": model_type,
+                    "training_metrics": training_metrics,
+                    "action": "evaluate_model",
+                },
+                priority=0,
+            ))
+            return {
+                "status": "queued",
+                "metrics": {"status": "evaluation_queued"},
+                "signal_count": 0,
+                "backtest_task_id": bt_task.id,
+            }
         except Exception as e:
             return {"status": "failed", "error": str(e)}
 

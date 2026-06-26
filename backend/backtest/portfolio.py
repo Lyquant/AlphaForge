@@ -112,8 +112,8 @@ class Portfolio:
         limit = 0.099  # Slightly less than 0.10 for floating point safety
         if symbol.startswith("30") or symbol.startswith("68"):
             limit = 0.199  # ChiNext/STAR: 20%
-        if "ST" in symbol:
-            limit = 0.049  # ST stocks: 5%
+        # Note: ST detection requires stock name lookup, not possible with symbol code alone.
+        # ST stocks have 5% limit, but symbol codes (e.g. "000001") don't contain "ST".
         return abs(change) < limit
 
     def buy(self, symbol: str, quantity: int, price: float, cost: dict, date: str = "") -> bool:
@@ -200,6 +200,16 @@ class Portfolio:
         pos.quantity -= sell_qty
         pos.available_quantity -= sell_qty
 
+        # Compute actual holding period
+        hold_days = 1
+        if pos.buy_date and date:
+            try:
+                bd = pd.Timestamp(pos.buy_date)
+                sd = pd.Timestamp(date)
+                hold_days = max(1, (sd - bd).days)
+            except Exception:
+                pass
+
         self.trade_log.append({
             "date": date,
             "symbol": symbol,
@@ -208,7 +218,7 @@ class Portfolio:
             "price": price,
             "cost": fees,
             "pnl": pnl,
-            "hold_days": 1,  # Simplified
+            "hold_days": hold_days,
         })
 
         return True
