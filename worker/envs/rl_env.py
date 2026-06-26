@@ -103,14 +103,17 @@ class RLEnv:
         obs_dim = gym_env.observation_space.shape[0]
         action_dim = gym_env.action_space.shape[0] if hasattr(gym_env.action_space, "shape") else gym_env.action_space.n
 
+        # Build algorithm-specific config
         config = {
             "learning_rate": params.get("learning_rate", 3e-4),
             "n_steps": params.get("n_steps", 2048),
-            "batch_size": params.get("batch_size", 64),
-            "n_epochs": params.get("n_epochs", 10),
             "gamma": params.get("gamma", 0.99),
             "verbose": 0,
         }
+        # PPO-specific params (A2C doesn't support these)
+        if algorithm == "PPO":
+            config["batch_size"] = params.get("batch_size", 64)
+            config["n_epochs"] = params.get("n_epochs", 10)
 
         from stable_baselines3.common.vec_env import DummyVecEnv
         vec_env = DummyVecEnv([lambda: gym_env])
