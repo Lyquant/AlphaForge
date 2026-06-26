@@ -19,7 +19,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 # Load .env from project root
 env_path = Path(__file__).resolve().parent.parent.parent
-load_dotenv(env_path / ".env")
+load_dotenv(env_path / ".env", override=True)
 
 # Structured logging (JSON in production, readable in dev)
 from backend.core.logging import setup_structured_logging
