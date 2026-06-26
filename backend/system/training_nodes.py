@@ -329,20 +329,17 @@ async def poll_task(node_id: str):
     if rows[0]["status"] == "offline":
         execute("UPDATE training_nodes SET status = 'online' WHERE id = %s", (node_id,))
 
-    # Get node capacity
+    # Get node capacity (from system_info)
     node_info = execute_one(
-        "SELECT system_info, capacity FROM training_nodes WHERE id = %s", (node_id,)
+        "SELECT system_info FROM training_nodes WHERE id = %s", (node_id,)
     )
     sys_info = node_info.get("system_info", {}) if node_info else {}
-    capacity_info = node_info.get("capacity", {}) if node_info else {}
     if isinstance(sys_info, str):
         sys_info = json.loads(sys_info)
-    if isinstance(capacity_info, str):
-        capacity_info = json.loads(capacity_info)
 
     max_tasks = sys_info.get("max_concurrent_tasks", 1)
-    max_factor = capacity_info.get("max_factor_tasks", max_tasks - 1)
-    max_rl = capacity_info.get("max_rl_tasks", 1)
+    max_factor = sys_info.get("max_factor_tasks", max(1, max_tasks - 1))
+    max_rl = sys_info.get("max_rl_tasks", 1)
 
     # Count currently active tasks
     active_count = execute_one(

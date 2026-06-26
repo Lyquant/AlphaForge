@@ -230,7 +230,7 @@ async def check_training_nodes() -> dict:
     from backend.core.db import aquery, aexecute_one
 
     try:
-        nodes = await aquery("SELECT id, name, status, gpu_info, envs, system_info, last_heartbeat, current_task_id, total_completed, total_failed, capacity FROM training_nodes ORDER BY name")
+        nodes = await aquery("SELECT id, name, status, gpu_info, envs, system_info, last_heartbeat, current_task_id, total_completed, total_failed FROM training_nodes ORDER BY name")
         if not nodes:
             return {
                 "status": "idle",
@@ -272,7 +272,12 @@ async def check_training_nodes() -> dict:
             sys_info = json.loads(n.get("system_info", "{}")) if isinstance(n.get("system_info"), str) else {}
             cpu_info = sys_info.get("cpu", {}) if isinstance(sys_info, dict) else {}
             mem_info = sys_info.get("memory", {}) if isinstance(sys_info, dict) else {}
-            capacity = json.loads(n.get("capacity", "{}")) if isinstance(n.get("capacity"), str) else (n.get("capacity", {}) or {})
+            # Capacity info stored in system_info (merged during registration)
+            capacity = {
+                "max_factor_tasks": sys_info.get("max_factor_tasks", 0),
+                "max_rl_tasks": sys_info.get("max_rl_tasks", 0),
+                "resource_summary": sys_info.get("resource_summary", ""),
+            }
 
             # Get active task count
             active_count_row = await aexecute_one(

@@ -27,6 +27,7 @@ import importlib
 import logging
 import os
 import platform
+import random
 import signal
 import subprocess
 import sys
@@ -352,13 +353,8 @@ class WorkerClient:
                 "hostname": platform.node(),
                 "gpu_info": gpu_info,
                 "envs": envs,
-                "system_info": system_info,
+                "system_info": {**system_info, **capacity},
                 "max_concurrent_tasks": capacity["max_concurrent_tasks"],
-                "capacity": {
-                    "max_factor_tasks": capacity["max_factor_tasks"],
-                    "max_rl_tasks": capacity["max_rl_tasks"],
-                    "resource_summary": capacity["resource_summary"],
-                },
             },
         )
         resp.raise_for_status()
