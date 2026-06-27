@@ -487,13 +487,27 @@ class WorkerClient:
                       artifact_path: str = "") -> bool:
         if not self.node_id:
             return False
+        # Convert numpy types to native Python for JSON serialization
+        def _sanitize(obj):
+            import numpy as np
+            if isinstance(obj, dict):
+                return {k: _sanitize(v) for k, v in obj.items()}
+            elif isinstance(obj, (list, tuple)):
+                return [_sanitize(v) for v in obj]
+            elif isinstance(obj, (np.integer,)):
+                return int(obj)
+            elif isinstance(obj, (np.floating,)):
+                return float(obj)
+            elif isinstance(obj, np.ndarray):
+                return obj.tolist()
+            return obj
         try:
             payload = {
                 "task_id": task_id,
                 "status": status,
-                "metrics": metrics,
+                "metrics": _sanitize(metrics),
                 "error": error,
-                "duration_seconds": duration,
+                "duration_seconds": float(duration),
             }
             if artifact_path:
                 payload["artifact_path"] = artifact_path
@@ -644,15 +658,17 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
         start_time = time.time()
         env_stage = [""]
 
+        # Throttle state shared across progress_cb calls
+        import time
+        _throttle = {"last": time.time() - 10}  # Allow first call immediately
+
         def progress_cb(pct: float, stage: str = "", detail: str = ""):
             """Throttled progress reporting — max once per 5 seconds."""
             import time
             now = time.time()
-            if not hasattr(progress_cb, "_last_report"):
-                progress_cb._last_report = 0
-            if now - progress_cb._last_report < 5.0:
+            if now - _throttle["last"] < 5.0:
                 return  # Skip — too soon
-            progress_cb._last_report = now
+            _throttle["last"] = now
 
             if stage:
                 env_stage[0] = stage
