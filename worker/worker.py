@@ -309,11 +309,11 @@ class WorkerClient:
         for attempt in range(max_retries):
             try:
                 return fn()
-            except Exception:
+            except Exception as e:
                 if attempt == max_retries - 1:
                     raise
                 delay = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                logger.warning("Request failed, retry %d/%d in %.1fs", attempt + 1, max_retries, delay)
+                logger.warning("Request failed, retry %d/%d in %.1fs: %s", attempt + 1, max_retries, delay, e)
                 time.sleep(delay)
 
     def check_exclusive(self) -> bool:
@@ -366,6 +366,19 @@ class WorkerClient:
         if self.jwt_token:
             self._switch_to_jwt()
             logger.info("Switched to JWT authentication")
+
+            # Clean up stale active tasks from previous runs
+            try:
+                r = self.client.post(
+                    f"{self.base}/api/training/nodes/{self.node_id}/cleanup-active",
+                    timeout=10,
+                )
+                if r.status_code == 200:
+                    cleaned = r.json().get("cleaned", 0)
+                    if cleaned > 0:
+                        logger.info("Cleaned up %d stale active tasks", cleaned)
+            except Exception as e:
+                logger.debug("Cleanup active tasks failed: %s", e)
 
         logger.info(
             "Registered as %s (%s) — GPUs: %s, Envs: %s, Capacity: %s",
@@ -632,6 +645,15 @@ def execute_task(task: dict, executor, client: WorkerClient) -> None:
         env_stage = [""]
 
         def progress_cb(pct: float, stage: str = "", detail: str = ""):
+            """Throttled progress reporting — max once per 5 seconds."""
+            import time
+            now = time.time()
+            if not hasattr(progress_cb, "_last_report"):
+                progress_cb._last_report = 0
+            if now - progress_cb._last_report < 5.0:
+                return  # Skip — too soon
+            progress_cb._last_report = now
+
             if stage:
                 env_stage[0] = stage
             try:
@@ -755,13 +777,11 @@ def run():
             future = task_info["future"]
             try:
                 result = future.result()
-                duration = result.get("duration_seconds", 0)
+                duration = result.get("duration", result.get("duration_seconds", 0))
                 metrics = result.get("metrics", {})
-                artifacts = result.get("artifacts", [])
-                artifact_path = artifacts[0] if artifacts else ""
-                server_path = client.upload_model(task_id, artifact_path) if artifact_path else ""
+                server_path = result.get("server_path", "")
                 logger.info("Task %s completed in %.1fs (model: %s)", task_id, duration, server_path or "none")
-                client.report_result(task_id, "completed", metrics, "", duration, server_path or artifact_path)
+                client.report_result(task_id, "completed", metrics, "", duration, server_path)
             except Exception as e:
                 logger.exception("Task %s failed: %s", task_id, e)
                 try:
@@ -870,8 +890,8 @@ def _execute_task_in_thread(task_id, env_name, params, executor, client):
     # Upload model
     server_path = client.upload_model(task_id, artifact_path) if artifact_path else ""
     logger.info("Task %s completed in %.1fs", task_id, duration)
-    client.report_result(task_id, "completed", metrics, "", duration, server_path or artifact_path)
-    return result
+    # Return result for main loop to report — don't report here
+    return {**result, "server_path": server_path or artifact_path, "duration": duration}
 
 
 if __name__ == "__main__":

@@ -796,6 +796,30 @@ def reclaim_stale_tasks() -> int:
 # Remote Worker Data API — serve data to workers without direct DB access
 # ---------------------------------------------------------------------------
 
+@router.post("/{node_id}/cleanup-active")
+async def cleanup_active_tasks(node_id: str):
+    """Clean up stale active task entries for a node.
+
+    Called by workers on re-registration to clear orphaned entries
+    from previous runs where result reporting failed.
+    """
+    with transaction() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """DELETE FROM node_active_tasks
+               WHERE node_id = %s AND task_id IN (
+                   SELECT nat.task_id FROM node_active_tasks nat
+                   LEFT JOIN tasks t ON nat.task_id = t.id
+                   WHERE nat.node_id = %s AND t.status != 'assigned'
+               )""",
+            (node_id, node_id),
+        )
+        deleted = cur.rowcount
+        cur.close()
+    logger.info("Cleaned up %d stale active tasks for node %s", deleted, node_id)
+    return {"ok": True, "cleaned": deleted}
+
+
 @router.get("/{node_id}/mining-data")
 async def get_mining_data(node_id: str, stock_pool: str = ""):
     """Serve bar data to remote workers via HTTP (compressed).

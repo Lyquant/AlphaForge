@@ -101,7 +101,11 @@ class RLEnv:
         sb3_callback = _ProgressCallback(callback, timesteps, progress_callback)
 
         obs_dim = gym_env.observation_space.shape[0]
-        action_dim = gym_env.action_space.shape[0] if hasattr(gym_env.action_space, "shape") else gym_env.action_space.n
+        # Handle both Box (continuous) and Discrete (categorical) action spaces
+        if hasattr(gym_env.action_space, "shape") and gym_env.action_space.shape:
+            action_dim = gym_env.action_space.shape[0]
+        else:
+            action_dim = gym_env.action_space.n
 
         # Build algorithm-specific config
         config = {
