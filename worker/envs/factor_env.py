@@ -1,10 +1,11 @@
 """Factor computation environment — runs factor mining and compute on worker.
 
-Architecture note: This module imports backend packages directly because the
-worker runs on the same machine with PYTHONPATH set to the project root.
-If backend imports fail, the environment degrades gracefully with an error.
+Supports two data source modes:
+1. Direct PostgreSQL (when backend is on PYTHONPATH with DB access)
+2. HTTP API (when running on remote worker without direct DB access)
 """
 
+import gzip
 import json
 import logging
 import time
@@ -18,7 +19,7 @@ try:
     HAS_BACKEND = True
 except ImportError:
     HAS_BACKEND = False
-    logger.warning("FactorEnv: backend package not available — factor computation will fail")
+    logger.warning("FactorEnv: backend package not available — will use HTTP API for data")
 
 
 class FactorEnv:
@@ -40,8 +41,84 @@ class FactorEnv:
         job_id: compute job ID for DB tracking
     """
 
-    def __init__(self, run_id: str = ""):
+    def __init__(self, run_id: str = "", server_url: str = "", auth_token: str = "", node_id: str = ""):
         self.run_id = run_id
+        self.server_url = server_url.rstrip("/") if server_url else ""
+        self.auth_token = auth_token
+        self.node_id = node_id
+
+    def _load_bar_data(self, stock_pool: str) -> "pd.DataFrame | None":
+        """Load bar data: try direct DB first, fall back to HTTP API."""
+        import pandas as pd
+
+        # Try direct DB access first
+        if HAS_BACKEND:
+            try:
+                from backend.core.db import query as _db_query
+                return self._load_from_db(_db_query, stock_pool, pd)
+            except Exception as e:
+                logger.warning("Direct DB failed: %s — trying HTTP API", e)
+
+        # Fall back to HTTP API
+        if self.server_url and self.node_id:
+            return self._load_from_http(stock_pool, pd)
+
+        logger.error("No data source available (no DB access, no server_url)")
+        return None
+
+    def _load_from_db(self, query_fn, stock_pool: str, pd) -> "pd.DataFrame | None":
+        """Load bar data from direct PostgreSQL connection."""
+        if stock_pool:
+            pool_rows = query_fn("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
+            if pool_rows:
+                symbols = pool_rows[0]["symbols"]
+                if isinstance(symbols, str):
+                    symbols = json.loads(symbols)
+                symbols = symbols[:2000]
+            else:
+                symbols = []
+            if symbols:
+                placeholders = ",".join(["%s"] * len(symbols))
+                rows = query_fn(
+                    f"SELECT symbol, date, open, high, low, close, volume FROM daily_bars WHERE symbol IN ({placeholders}) ORDER BY symbol, date",
+                    tuple(symbols),
+                )
+            else:
+                rows = query_fn("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
+        else:
+            rows = query_fn("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
+
+        if not rows:
+            return None
+        return pd.DataFrame(rows)
+
+    def _load_from_http(self, stock_pool: str, pd) -> "pd.DataFrame | None":
+        """Load bar data from backend HTTP API (gzipped JSON)."""
+        import httpx
+
+        url = f"{self.server_url}/api/training/nodes/{self.node_id}/mining-data"
+        headers = {"Authorization": f"Bearer {self.auth_token}"}
+        params = {"stock_pool": stock_pool} if stock_pool else {}
+
+        logger.info("Fetching mining data from %s ...", url)
+        try:
+            resp = httpx.get(url, headers=headers, params=params, timeout=300)
+            resp.raise_for_status()
+
+            # Decompress gzip data
+            raw = gzip.decompress(resp.content)
+            data = json.loads(raw)
+
+            logger.info("Received %d rows (%d bytes compressed)", len(data), len(resp.content))
+
+            df = pd.DataFrame(data)
+            # Convert date strings to datetime
+            if "date" in df.columns:
+                df["date"] = pd.to_datetime(df["date"])
+            return df
+        except Exception as e:
+            logger.error("HTTP data fetch failed: %s", e)
+            return None
 
     def run(self, params: dict, data_path: Optional[str] = None,
             progress_callback: Optional[Callable[[float], None]] = None) -> tuple[dict, list[str]]:
@@ -59,39 +136,14 @@ class FactorEnv:
         except ImportError:
             return {"error": "pandas not available"}, []
 
-        # Load data from the database
-        try:
-            from backend.core.db import query, execute as _exec
-        except Exception as e:
-            return {"error": f"Cannot connect to database: {e}"}, []
-
-        # Load bar data
-        if stock_pool:
-            pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
-            if pool_rows:
-                symbols = pool_rows[0]["symbols"]
-                if isinstance(symbols, str):
-                    import json
-                    symbols = json.loads(symbols)
-                symbols = symbols[:2000]
-            else:
-                symbols = []
-
-            if symbols:
-                bar_rows = query(
-                    "SELECT symbol, date, open, high, low, close, volume FROM daily_bars "
-                    "WHERE symbol = ANY(%s) ORDER BY symbol, date",
-                    (symbols,),
-                )
-            else:
-                bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
-        else:
-            bar_rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date")
-
-        if not bar_rows:
+        # Load data: try direct DB first, fall back to HTTP API
+        bar_df = self._load_bar_data(stock_pool)
+        if bar_df is None:
             return {"error": "No bar data available"}, []
 
-        bar_df = pd.DataFrame(bar_rows)
+        if bar_df.empty:
+            return {"error": "Empty bar data"}, []
+
         logger.info("Loaded %d bar rows, %d symbols", len(bar_df), bar_df["symbol"].nunique())
 
         # Compute forward returns

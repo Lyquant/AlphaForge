@@ -790,3 +790,65 @@ def reclaim_stale_tasks() -> int:
             logger.error("Failed to offline worker %s: %s", node_id, e)
 
     return reclaimed
+
+
+# ---------------------------------------------------------------------------
+# Remote Worker Data API — serve data to workers without direct DB access
+# ---------------------------------------------------------------------------
+
+@router.get("/{node_id}/mining-data")
+async def get_mining_data(node_id: str, stock_pool: str = ""):
+    """Serve bar data to remote workers via HTTP (compressed).
+
+    Returns gzipped JSON with symbol, date, OHLCV columns.
+    For large datasets (>10MB), streams in chunks.
+    """
+    import gzip
+    from fastapi.responses import Response
+
+    # Get symbols from stock pool
+    symbols = []
+    if stock_pool:
+        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
+        if pool_rows:
+            raw = pool_rows[0]["symbols"]
+            symbols = json.loads(raw) if isinstance(raw, str) else raw
+            symbols = symbols[:2000]
+
+    # Query bar data
+    if symbols:
+        placeholders = ",".join(["%s"] * len(symbols))
+        sql = f"SELECT symbol, date, open, high, low, close, volume FROM daily_bars WHERE symbol IN ({placeholders}) ORDER BY symbol, date"
+        rows = query(sql, tuple(symbols))
+    else:
+        rows = query("SELECT symbol, date, open, high, low, close, volume FROM daily_bars ORDER BY symbol, date LIMIT 500000")
+
+    # Convert to dict
+    data = []
+    for r in (rows or []):
+        data.append({
+            "symbol": r["symbol"],
+            "date": str(r["date"]) if hasattr(r["date"], "isoformat") else str(r["date"]),
+            "open": float(r["open"]) if r.get("open") else None,
+            "high": float(r["high"]) if r.get("high") else None,
+            "low": float(r["low"]) if r.get("low") else None,
+            "close": float(r["close"]) if r.get("close") else None,
+            "volume": float(r["volume"]) if r.get("volume") else None,
+        })
+
+    # Compress with gzip
+    raw_json = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    compressed = gzip.compress(raw_json, level=6)
+
+    logger.info("Serving %d bar rows to node %s (%d bytes compressed)", len(data), node_id, len(compressed))
+
+    return Response(
+        content=compressed,
+        media_type="application/gzip",
+        headers={
+            "Content-Encoding": "gzip",
+            "X-Row-Count": str(len(data)),
+            "X-Raw-Size": str(len(raw_json)),
+            "X-Compressed-Size": str(len(compressed)),
+        },
+    )

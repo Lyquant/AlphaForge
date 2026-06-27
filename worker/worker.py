@@ -506,8 +506,11 @@ class WorkerClient:
 class LocalExecutor:
     """Loads training environments from local envs/ directory."""
 
-    def __init__(self):
+    def __init__(self, server_url: str = "", auth_token: str = "", node_id: str = ""):
         self._envs: dict = {}
+        self.server_url = server_url
+        self.auth_token = auth_token
+        self.node_id = node_id
         self._init_envs()
 
     def _init_envs(self):
@@ -521,7 +524,15 @@ class LocalExecutor:
             try:
                 mod = importlib.import_module(module_path)
                 cls = getattr(mod, class_name)
-                self._envs[name] = cls()
+                # FactorEnv needs server info for HTTP data fetching
+                if name == "factor":
+                    self._envs[name] = cls(
+                        server_url=self.server_url,
+                        auth_token=self.auth_token,
+                        node_id=self.node_id,
+                    )
+                else:
+                    self._envs[name] = cls()
                 logger.info("Environment '%s' loaded", name)
             except Exception as e:
                 logger.info("Environment '%s' skipped: %s", name, e)
@@ -697,8 +708,12 @@ def run():
             logger.warning("Registration failed (attempt %d/%d), retrying in %ds: %s", attempt + 1, max_reg_retries, delay, e)
             time.sleep(delay)
 
-    # Create local task executor
-    executor = LocalExecutor()
+    # Create local task executor (pass server info for HTTP data fetching)
+    executor = LocalExecutor(
+        server_url=SERVER_URL,
+        auth_token=client.jwt_token or "",
+        node_id=client.node_id or "",
+    )
     logger.info("Loaded %d environments: %s", len(executor._envs), list(executor._envs.keys()))
 
     # Thread pool for concurrent task execution
