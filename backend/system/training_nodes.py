@@ -421,7 +421,7 @@ def _claim_task_by_types(node_id: str, task_types: list[str]) -> dict | None:
             placeholders = ",".join(["%s"] * len(task_types))
             cur.execute(
                 f"""SELECT * FROM tasks
-                   WHERE status IN ('queued', 'assigned')
+                   WHERE status = 'queued'
                      AND type IN ({placeholders})
                    ORDER BY priority DESC, created_at ASC
                    LIMIT 1
@@ -532,7 +532,7 @@ def _claim_task_atomically(node_id: str) -> dict | None:
             placeholders = ",".join(["%s"] * len(compatible_types))
             cur.execute(
                 f"""SELECT * FROM tasks
-                   WHERE status IN ('queued', 'assigned')
+                   WHERE status = 'queued'
                      AND type IN ({placeholders})
                    ORDER BY priority DESC, created_at ASC
                    LIMIT 1

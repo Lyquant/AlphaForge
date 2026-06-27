@@ -781,8 +781,13 @@ def run():
                 poll_errors = 0
                 if task:
                     last_task_time = now
-                    # Submit task to thread pool
                     task_id = task["id"]
+
+                    # Skip if already running
+                    if task_id in active_tasks:
+                        continue
+
+                    # Submit task to thread pool
                     task_env = task.get("env", "")
                     task_params = task.get("params", {})
                     task_name = task.get("name", "")
