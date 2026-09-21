@@ -251,66 +251,6 @@ def fundamental_overview():
 
 
 # ── Stats & Benchmark ──────────────────────────────────────────
-@router.post("/stats/multiple-testing")
-def multiple_testing_correction(
-    factor_names: list[str] = None,
-    ic_values: list[list[float]] = None,
-    p_values: list[float] = None,
-    alpha: float = 0.05,
-    method: str = "bh",
-):
-    """Apply multiple testing corrections to factor significance tests.
-
-    When evaluating many factors, some appear significant by chance.
-    This endpoint applies Bonferroni, Benjamini-Hochberg (BH), or
-    Benjamini-Yekutieli (BY) corrections.
-
-    Provide either:
-    - factor_names + ic_values: per-factor IC time series (will compute p-values)
-    - p_values: pre-computed p-values
-    """
-    from backend.factors.stats import (
-        p_value_from_ic, bonferroni_correction, fdr_correction,
-    )
-    import numpy as np
-
-    if p_values is not None:
-        # Direct p-value input
-        results = {
-            "bonferroni": bonferroni_correction(p_values, alpha),
-            "fdr_bh": fdr_correction(p_values, alpha, "bh"),
-            "fdr_by": fdr_correction(p_values, alpha, "by"),
-        }
-    elif ic_values is not None and factor_names is not None:
-        # Compute p-values from IC time series
-        raw_p_values = []
-        factor_results = []
-        for i, ic in enumerate(ic_values):
-            arr = np.array(ic, dtype=float)
-            p = p_value_from_ic(arr)
-            raw_p_values.append(p)
-            factor_results.append({
-                "factor": factor_names[i] if i < len(factor_names) else f"factor_{i}",
-                "ic_mean": round(float(np.mean(arr)), 4),
-                "ic_std": round(float(np.std(arr, ddof=1)), 4),
-                "n_dates": len(arr),
-                "raw_p_value": round(p, 6),
-            })
-
-        results = {
-            "factors": factor_results,
-            "bonferroni": bonferroni_correction(raw_p_values, alpha),
-            "fdr_bh": fdr_correction(raw_p_values, alpha, "bh"),
-            "fdr_by": fdr_correction(raw_p_values, alpha, "by"),
-            "alpha": alpha,
-            "n_tests": len(raw_p_values),
-        }
-    else:
-        raise HTTPException(status_code=400, detail="Provide either p_values or factor_names+ic_values")
-
-    return results
-
-
 @router.get("/stats/correction/{factor_name}")
 def factor_significance_test(
     factor_name: str,

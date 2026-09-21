@@ -82,60 +82,6 @@ class TestRoutesCore:
         assert exc_info.value.status_code == 404
 
 
-# ── Combiner Tests (additional) ──
-
-class TestCombinerAdvanced:
-    def test_orthogonalize_factors(self):
-        from backend.factors.combiner import orthogonalize_factors
-        dates = pd.date_range('2024-01-01', periods=50, freq='B')
-        instruments = ['A', 'B', 'C']
-        idx = pd.MultiIndex.from_product([dates, instruments], names=['date', 'instrument'])
-        # Create correlated factors
-        np.random.seed(42)
-        base = np.random.randn(len(idx))
-        df = pd.DataFrame({
-            'f1': base,
-            'f2': base + np.random.randn(len(idx)) * 0.1,  # Highly correlated
-        }, index=idx)
-
-        ortho = orthogonalize_factors(df)
-        assert len(ortho) == len(df)
-        # After orthogonalization, columns should be less correlated
-        original_corr = df.corr().iloc[0, 1]
-        ortho_corr = ortho.corr().iloc[0, 1]
-        assert abs(ortho_corr) <= abs(original_corr)
-
-
-# ── Synthesizer Tests ──
-
-class TestSynthesizer:
-    def test_genetic_evolution_basic(self):
-        from backend.factors.synthesizer import GeneticFactorSynthesizer
-        dates = pd.date_range('2024-01-01', periods=20, freq='B')
-        instruments = ['A', 'B', 'C']
-        idx = pd.MultiIndex.from_product([dates, instruments], names=['date', 'instrument'])
-        np.random.seed(42)
-        df = pd.DataFrame({
-            'date': [d for d in dates for _ in instruments],
-            'instrument': instruments * len(dates),
-            'factor_name': ['f1'] * len(idx),
-            'factor_value': np.random.randn(len(idx)),
-        })
-
-        synthesizer = GeneticFactorSynthesizer(df)
-        # Create dummy forward returns
-        fwd_idx = pd.MultiIndex.from_product([dates, instruments], names=['date', 'instrument'])
-        forward_returns = pd.Series(np.random.randn(len(fwd_idx)) * 0.02, index=fwd_idx)
-
-        results = synthesizer.evolve(
-            base_factors=['f1'],
-            n_generations=5,
-            population_size=10,
-            forward_returns=forward_returns,
-        )
-        assert isinstance(results, list)
-
-
 # ── Notification Tests ──
 
 class TestNotifications:

@@ -148,21 +148,6 @@ def _run_migrations():
             UNIQUE(factor_name, version)
           )"""),
 
-        ("factor_synthesis_results table",
-         """CREATE TABLE IF NOT EXISTS factor_synthesis_results (
-            id TEXT PRIMARY KEY,
-            expression TEXT NOT NULL,
-            factor_name TEXT NOT NULL,
-            base_factors JSONB NOT NULL DEFAULT '[]',
-            method TEXT DEFAULT 'manual',  -- manual, genetic, evolved
-            ic_mean FLOAT,
-            ic_ir FLOAT,
-            n_dates INTEGER,
-            fitness_score FLOAT,
-            created_by TEXT DEFAULT 'system',
-            created_at TIMESTAMPTZ DEFAULT NOW()
-          )"""),
-
         # ── Auto-cleanup policies (DB4) ──
         ("compute_job_logs cleanup",
          """DO $$ BEGIN
@@ -231,13 +216,6 @@ def _run_migrations():
 
     # Create tables used by sub-routers
     for name, sql in [
-        ("factor_combinations", """
-            CREATE TABLE IF NOT EXISTS factor_combinations (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
-                factors JSONB NOT NULL DEFAULT '[]', method TEXT NOT NULL DEFAULT 'equal_weight',
-                top_n INTEGER DEFAULT 30, stock_pool TEXT DEFAULT '',
-                metrics JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"""),
         ("factor_filter_presets", """
             CREATE TABLE IF NOT EXISTS factor_filter_presets (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
@@ -248,29 +226,6 @@ def _run_migrations():
                 factor_name TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT 'default',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 PRIMARY KEY (factor_name, user_id)
-            )"""),
-        ("factor_pools", """
-            CREATE TABLE IF NOT EXISTS factor_pools (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
-                description TEXT NOT NULL DEFAULT '', factor_names JSONB NOT NULL DEFAULT '[]',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"""),
-        ("factor_strategies", """
-            CREATE TABLE IF NOT EXISTS factor_strategies (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', code TEXT NOT NULL DEFAULT '',
-                config JSONB NOT NULL DEFAULT '{}', backtest_metrics JSONB NOT NULL DEFAULT '{}',
-                source_session_id TEXT DEFAULT '', created_by TEXT DEFAULT '',
-                status TEXT DEFAULT 'draft', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"""),
-        ("factor_research_notes", """
-            CREATE TABLE IF NOT EXISTS factor_research_notes (
-                note_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',
-                factors JSONB NOT NULL DEFAULT '[]', notes TEXT DEFAULT '',
-                tags JSONB NOT NULL DEFAULT '[]', method TEXT DEFAULT '',
-                top_n INTEGER, stock_pool TEXT DEFAULT '',
-                sharpe FLOAT, annual_return FLOAT, max_drawdown FLOAT, win_rate FLOAT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"""),
         ("factor_analysis_jobs", """
             CREATE TABLE IF NOT EXISTS factor_analysis_jobs (
@@ -402,23 +357,19 @@ from backend.factors import (
     routes_live_gap,
     routes_management,
     routes_notifications,
-    routes_portfolio,
     routes_risk,
-    routes_synthesis,
 )
 
 for sub in [
     routes_advanced,     # MUST be first: specific routes before {factor_name} catch-all
     routes_custom,       # analysis-jobs before {factor_name}
-    routes_analysis,     # MUST be before core: backtest, batch-backtest before {factor_name}
-    routes_management,   # notes-presets, favorites, pools, strategies before {factor_name}
+    routes_analysis,     # MUST be before core: backtest before {factor_name}
+    routes_management,   # presets, favorites, workflow before {factor_name}
     routes_fundamental,  # MUST be before core: stock-pools, factors-with-ic, data-diagnostics
     routes_core,
     routes_compute,
-    routes_portfolio,
     routes_risk,
     routes_notifications, # notifications (read-only, no conflicts)
-    routes_synthesis,     # factor synthesis (must be before {factor_name} catch-all)
     routes_live_gap,      # live-backtest gap analysis
 ]:
     router.include_router(sub.router)

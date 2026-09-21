@@ -687,25 +687,13 @@ function selectAllFactors() {
 function clearSelection() {
   selectedFactors.value = new Set()
 }
-function openInWorkbench() {
-  if (selectedFactors.value.size < 2) {
-    alert('Select at least 2 factors to compare')
-    return
-  }
-  router.push({ path: '/factor-comparison', query: { factors: Array.from(selectedFactors.value).join(',') } })
-}
 function batchAnalyzeFromRegistry() {
-  if (selectedFactors.value.size === 0) {
-    alert('Select factors first')
+  if (selectedFactors.value.size !== 1) {
+    alert('Select exactly 1 factor to analyze')
     return
   }
-  if (selectedFactors.value.size === 1) {
-    const name = Array.from(selectedFactors.value)[0]
-    router.push(`/factor/${encodeURIComponent(name)}`)
-  } else {
-    // Open in Factor Comparison for multi-factor analysis
-    router.push({ path: '/factor-comparison', query: { factors: Array.from(selectedFactors.value).join(',') } })
-  }
+  const name = Array.from(selectedFactors.value)[0]
+  router.push(`/factor/${encodeURIComponent(name)}`)
 }
 
 // ── Recycle Bin ──
@@ -758,16 +746,6 @@ function fmtDuration(seconds: number) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 }
-
-function compareFamily(f: Factor) {
-  const fam = getFamily(f.factor)
-  if (!fam || fam.count < 2) return
-  const members = factors.value.filter(x => {
-    const f2 = getFamily(x.factor)
-    return f2 && f2.base === fam.base
-  }).map(x => x.factor)
-  router.push({ path: '/factor-comparison', query: { factors: members.join(',') } })
-}
 </script>
 
 <template>
@@ -785,10 +763,8 @@ function compareFamily(f: Factor) {
         <button class="btn btn-sm" :class="healthChecking ? 'btn-warning' : 'btn-ghost'" @click="checkAllHealth" :disabled="healthChecking" title="Batch health check for all factors">
           {{ healthChecking ? '⏳ Checking...' : '🏥 Check Health' }}
         </button>
-        <button class="btn btn-sm" @click="router.push('/fama-macbeth')" title="Fama-MacBeth Regression">🔬 Fama-MacBeth</button>
         <button class="btn btn-sm" @click="openNewFactorModal" title="Register New Factor">+ New Factor</button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Factor Screening">Screening</button>
-        <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
         <button class="btn btn-sm" @click="exportCSV" title="Export factor list as CSV">📥 Export</button>
         <button v-if="isComputing" class="btn btn-danger btn-sm" @click="cancelCompute">⏹ Cancel</button>
         <button v-if="!isComputing" class="btn btn-primary btn-sm" @click="startComputeAll">⚡ Compute All</button>
@@ -875,7 +851,6 @@ function compareFamily(f: Factor) {
       <div v-if="selectedFactors.size > 0" class="selection-bar">
         <span>{{ selectedFactors.size }} selected</span>
         <button class="btn btn-xs" @click="batchAnalyzeFromRegistry()">Analyze</button>
-        <button class="btn btn-xs" @click="openInWorkbench()">Open in Workbench</button>
         <button class="btn btn-xs" @click="clearSelection()">Clear</button>
       </div>
       <div class="quick-filters">
@@ -954,7 +929,6 @@ function compareFamily(f: Factor) {
             <td class="col-actions" @click.stop>
               <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor)}`)" title="View IC Analysis">IC</button>
               <button class="btn btn-xs btn-backtest" @click="router.push(`/factor/${encodeURIComponent(f.factor)}/backtest`)" title="Backtest">BT</button>
-              <button v-if="getFamily(f.factor)?.count >= 2" class="btn btn-xs" @click="compareFamily(f)" title="Compare all family variants">Fam</button>
               <button class="btn btn-xs btn-history" @click="viewChangeHistory(f.factor)" title="View change history">📋</button>
               <button class="btn btn-xs btn-danger" @click="deleteFactor(f)" title="Delete">Del</button>
             </td>

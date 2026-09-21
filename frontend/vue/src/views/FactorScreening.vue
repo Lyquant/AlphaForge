@@ -1,23 +1,15 @@
 <script setup lang="ts">
 /**
- * Factor Screening — filter, rank, and select factors for downstream research.
- * Provides multi-metric threshold filtering, composite scoring, batch selection,
- * batch backtest, CSV export, and favorite factors.
+ * Factor Screening — filter, rank, and select a factor for downstream research.
+ * Provides multi-metric threshold filtering, composite scoring, CSV export,
+ * and favorite factors.
  */
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { factorsApi, factorBacktestApi, filterPresetsApi, favoritesApi, factorPoolsApi } from '@/services/factors'
+import { factorsApi, filterPresetsApi, favoritesApi } from '@/services/factors'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 import Pagination from '@/components/Pagination.vue'
-import BatchActionBar from '@/components/BatchActionBar.vue'
-
-// Toast for batch operations
-function showToast(msg: string, type: 'success' | 'error' | 'info' = 'success') {
-  if (typeof window !== 'undefined' && (window as any).showToast) {
-    (window as any).showToast(msg, type)
-  }
-}
 
 const router = useRouter()
 const route = useRoute()
@@ -37,16 +29,12 @@ interface ScreeningFactor {
   symbol_count: number | null
   date_count: number | null
   computed_at: string | null
-  // Backtest metrics (populated on demand)
-  ls_annualized?: number
-  ls_sharpe?: number
-  bt_score?: number
 }
 
 const factors = ref<ScreeningFactor[]>([])
 const loading = ref(false)
 const searchQuery = ref('')
-const selectedFactors = ref<Set<string>>(new Set())
+const selectedFactor = ref('')
 
 // Filters
 const stockPool = ref('')
@@ -57,7 +45,6 @@ const minHitRate = ref(0)
 const selectedCategories = ref<Set<string>>(new Set())
 const statusFilter = ref<'all' | 'active' | 'inactive'>('active')
 const sortBy = ref<'score' | 'ic' | 'ir' | 'hitrate'>('score')
-const showBacktestCols = ref(false)
 const showFavoritesOnly = ref(false)
 
 // Factor type filter
@@ -171,56 +158,6 @@ async function toggleFavorite(name: string) {
   saveFavorites()
 }
 
-// ── Batch Backtest ──
-const btLoading = ref(false)
-const btHasRun = ref(false)
-const STORAGE_BT = 'af-screening-backtest'
-
-function loadBtCache() {
-  try {
-    const raw = localStorage.getItem(STORAGE_BT)
-    if (raw) {
-      const data = JSON.parse(raw)
-      // Expire after 24 hours
-      if (Date.now() - data.ts < 24 * 60 * 60 * 1000) {
-        factors.value.forEach(f => {
-          const cached = data.results?.find((r: any) => r.factor_name === f.factor_name)
-          if (cached) {
-            f.ls_annualized = cached.ls_annualized
-            f.ls_sharpe = cached.ls_sharpe
-            f.bt_score = cached.score
-          }
-        })
-        btHasRun.value = true
-        showBacktestCols.value = true
-      }
-    }
-  } catch(e) { /* ignore */ }
-}
-
-async function runBatchBacktest() {
-  btLoading.value = true
-  try {
-    const resp = await factorBacktestApi.batch({
-      stock_pool: stockPool.value || undefined,
-    }) as any
-    const results = (resp as any).results || []
-    factors.value.forEach(f => {
-      const bt = results.find((r: any) => r.factor_name === f.factor_name)
-      if (bt) {
-        f.ls_annualized = bt.ls_annualized
-        f.ls_sharpe = bt.ls_sharpe
-        f.bt_score = bt.score
-      }
-    })
-    localStorage.setItem(STORAGE_BT, JSON.stringify({ ts: Date.now(), results }))
-    btHasRun.value = true
-    showBacktestCols.value = true
-  } catch(e: any) {
-    alert('Batch backtest failed: ' + (e?.response?.data?.detail || e.message))
-  } finally { btLoading.value = false }
-}
-
 // ── Categories ──
 const allCategories = computed(() => {
   const cats = new Set(factors.value.map(f => f.category))
@@ -294,29 +231,10 @@ const noIcFactors = computed(() =>
 )
 
 function toggleFactor(name: string) {
-  if (selectedFactors.value.has(name)) selectedFactors.value.delete(name)
-  else if (selectedFactors.value.size < 50) selectedFactors.value.add(name)
+  selectedFactor.value = selectedFactor.value === name ? '' : name
 }
 
-function selectAllFiltered() {
-  const remaining = 50 - selectedFactors.value.size
-  filtered.value.slice(0, remaining).forEach(f => selectedFactors.value.add(f.factor_name))
-}
-
-function clearSelection() { selectedFactors.value.clear() }
-
-function confirmDeleteSelected() {
-  if (selectedFactors.value.size === 0) return
-  showConfirm('Delete Selected', `Delete ${selectedFactors.value.size} selected factors?\nThis will remove all factor values, IC metrics, and cache data.`, async () => {
-    let count = 0
-    for (const fname of [...selectedFactors.value]) {
-      try { await factorsApi.delete(fname); count++ } catch(e) { /* continue */ }
-    }
-    selectedFactors.value.clear()
-    await loadFactors()
-    showToast(`${count} factors deleted`, 'success')
-  }, { confirmText: 'Delete', danger: true })
-}
+function clearSelection() { selectedFactor.value = '' }
 
 function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
 function fmtNum(v: number | null, d = 2) { return v != null ? v.toFixed(d) : '—' }
@@ -336,17 +254,6 @@ function exportToCSV() {
     computeScore(f).toFixed(1),
     f.source, f.status,
   ])
-  // Add backtest columns if available
-  if (showBacktestCols.value) {
-    headers.push('LS Annual', 'LS Sharpe', 'BT Score')
-    rows.forEach((row, i) => {
-      row.push(
-        items[i].ls_annualized != null ? (items[i].ls_annualized! * 100).toFixed(2) + '%' : '',
-        items[i].ls_sharpe != null ? items[i].ls_sharpe!.toFixed(2) : '',
-        items[i].bt_score != null ? items[i].bt_score!.toFixed(0) : '',
-      )
-    })
-  }
   const csv = [headers, ...rows].map(r => r.map(c => `"${c}"`).join(',')).join('\n')
   const blob = new Blob([csv], { type: 'text/csv' })
   const url = URL.createObjectURL(blob)
@@ -366,42 +273,12 @@ async function loadFactors() {
       factor_type: f.factor_type || 'time_series',
       ic_mean: f.ic_mean, ic_ir: f.ic_ir, ic_positive_ratio: f.ic_positive_ratio,
     }))
-    // Restore backtest data if cached
-    if (btHasRun.value) loadBtCache()
   } catch (e) { console.error('Failed to load factors:', e) }
   finally { loading.value = false }
 }
 
 async function loadPools() {
   try { pools.value = (await factorsApi.listStockPools() as any).pools || [] } catch(e) { pools.value = [] }
-}
-
-// ── Factor Sets (unified pools)
-const factorSets = ref<any[]>([])
-
-async function loadFactorSets() {
-  try {
-    const resp = await factorPoolsApi.list() as any
-    factorSets.value = (resp.pools || []).slice(0, 20)
-  } catch(e) { factorSets.value = [] }
-}
-
-async function loadFactorSet(set: any) {
-  try {
-    const resp = await factorPoolsApi.get(set.id) as any
-    const names = resp.factor_names || []
-    if (names.length > 0) {
-      selectedFactors.value = new Set(names)
-    }
-  } catch(e) { /* ignored */ }
-}
-
-async function deleteFactorSet(id: string) {
-  if (!confirm('Delete this factor set?')) return
-  try {
-    await factorPoolsApi.delete(id)
-    await loadFactorSets()
-  } catch(e) { /* ignored */ }
 }
 
 onMounted(async () => {
@@ -419,8 +296,6 @@ onMounted(async () => {
   await loadFactors()
   await loadPresets()
   loadFavorites()
-  loadBtCache()
-  loadFactorSets()
 
   // Close analyze dropdown on outside click
   document.addEventListener('click', (e) => {
@@ -443,84 +318,24 @@ watch([minAbsIC, minIR, minHitRate, sortBy, selectedCategories, factorTypeFilter
   router.replace({ query: { ...router.currentRoute.value.query, ...q } })
 }, { deep: true })
 
-function goToWorkbench() {
-  if (selectedFactors.value.size < 1) {
-    showConfirm('Select Factors', 'Select at least 1 factor for deep analysis.', () => {}, { confirmText: 'OK' })
-    return
-  }
-  router.push({ path: '/factor-comparison', query: { factors: [...selectedFactors.value].join(',') } })
-}
-
-function goToCorrelation() {
-  if (selectedFactors.value.size < 2) {
-    showConfirm('Select Factors', 'Select at least 2 factors for correlation analysis.', () => {}, { confirmText: 'OK' })
-    return
-  }
-  router.push({ path: '/factor-correlation', query: { factors: [...selectedFactors.value].join(',') } })
-}
-
-// ── Save Selected Factors to Pool ──
-const showSavePool = ref(false)
-const poolFormName = ref('')
-const poolFormDesc = ref('')
-const poolSaving = ref(false)
-const poolError = ref('')
-const poolSuccess = ref(false)
-
-async function saveToPool() {
-  if (selectedFactors.value.size === 0) return
-  poolFormName.value = `${selectedFactors.value.size}-Factor Pool`
-  poolFormDesc.value = ''
-  poolError.value = ''
-  poolSuccess.value = false
-  showSavePool.value = true
-}
-
-async function confirmSavePool() {
-  if (!poolFormName.value.trim()) { poolError.value = 'Name is required'; return }
-  poolSaving.value = true
-  poolError.value = ''
-  try {
-    await factorsApi.savePool({
-      name: poolFormName.value.trim(),
-      description: poolFormDesc.value || undefined,
-    })
-    poolSuccess.value = true
-    setTimeout(() => { showSavePool.value = false }, 1200)
-  } catch(e: any) {
-    poolError.value = e?.response?.data?.detail || 'Failed to save pool'
-  } finally { poolSaving.value = false }
-}
-
 const stats = computed(() => ({
   total: factors.value.length,
   withIC: factors.value.filter(f => f.ic_mean != null).length,
   filtered: filtered.value.length,
-  selected: selectedFactors.value.size,
+  selected: selectedFactor.value ? 1 : 0,
   favorites: favorites.value.size,
 }))
 
-// ── Analysis Dropdown — Unified multi-factor analysis entry point ──
+// ── Analysis Dropdown — single-factor analysis entry point ──
 const showAnalyzeMenu = ref(false)
 const focusedAnalysisIndex = ref(-1)
 
-function goToAnalysis(path: string, minFactors: number) {
-  if (selectedFactors.value.size < minFactors) {
-    alert(`Select at least ${minFactors} factor${minFactors > 1 ? 's' : ''} for this analysis`)
-    return
-  }
-  router.push({ path, query: { factors: [...selectedFactors.value].join(',') } })
-  showAnalyzeMenu.value = false
-  focusedAnalysisIndex.value = -1
-}
-
 function goToSingleFactorAnalysis(page: string) {
-  if (selectedFactors.value.size < 1) {
-    alert('Select at least 1 factor')
+  if (!selectedFactor.value) {
+    alert('Select a factor first')
     return
   }
-  const first = [...selectedFactors.value][0]
-  router.push({ path: page, query: { factor: first } })
+  router.push({ path: page, query: { factor: selectedFactor.value } })
   showAnalyzeMenu.value = false
   focusedAnalysisIndex.value = -1
 }
@@ -537,8 +352,7 @@ function handleAnalysisKeydown(e: KeyboardEvent) {
   } else if (e.key === 'Enter' && focusedAnalysisIndex.value >= 0) {
     e.preventDefault()
     const item = items[focusedAnalysisIndex.value]
-    if (item.min === 1) goToSingleFactorAnalysis(item.path)
-    else goToAnalysis(item.path, item.min)
+    goToSingleFactorAnalysis(item.path)
   } else if (e.key === 'Escape') {
     showAnalyzeMenu.value = false
     focusedAnalysisIndex.value = -1
@@ -563,42 +377,21 @@ function isItemFocused(sectionItems: any[], idx: number): boolean {
   return flatItems.indexOf(current) === focusedAnalysisIndex.value
 }
 
-// Analysis categories with icons, min factors, and description
+// Analysis categories with icons and description
 const analysisSections = [
-  {
-    label: 'Comparison',
-    items: [
-      { label: '📈 Factor Comparison', path: '/factor-comparison', min: 2, desc: 'IC/NAV overlay comparison' },
-      { label: '🔗 Correlation Matrix', path: '/factor-correlation', min: 2, desc: 'Detect redundant factors' },
-    ],
-  },
-  {
-    label: 'Regression',
-    items: [
-      { label: '🔬 Fama-MacBeth', path: '/fama-macbeth', min: 2, desc: 'Cross-sectional regression' },
-      { label: '📊 Factor Attribution', path: '/factor-attribution', min: 2, desc: 'Return decomposition' },
-    ],
-  },
-  {
-    label: 'Optimization',
-    items: [
-      { label: '⚖️ Weight Optimization', path: '/weight-optimization', min: 2, desc: 'Portfolio weight search' },
-      { label: '📋 Group Backtest', path: '/factor-group-backtest', min: 1, desc: 'Multi-factor backtest' },
-      { label: '🔗 Factor Combination', path: '/factor-combination', min: 1, desc: 'Build composite strategy' },
-    ],
-  },
   {
     label: 'Stability',
     items: [
-      { label: '📉 Rolling IC', path: '/rolling-ic', min: 1, desc: 'IC stability over time' },
-      { label: '🌡️ Market Regime', path: '/factor-regime-analysis', min: 1, desc: 'Bull/bear sensitivity' },
+      { label: '📉 Rolling IC', path: '/rolling-ic', desc: 'IC stability over time' },
+      { label: '🌡️ Market Regime', path: '/factor-regime-analysis', desc: 'Bull/bear sensitivity' },
     ],
   },
   {
     label: 'Risk & Stats',
     items: [
-      { label: '🛡️ Risk Analysis', path: '/factor-risk', min: 1, desc: 'Costs/WF/VaR/metrics' },
-      { label: '📊 Statistical Tests', path: '/factor-stats', min: 1, desc: 'P-value / multiple testing' },
+      { label: '🛡️ Risk Analysis', path: '/factor-risk', desc: 'Costs/WF/VaR/metrics' },
+      { label: '⚠️ Stress Testing', path: '/factor-stress-test', desc: 'Scenario IC under stress' },
+      { label: '📊 Statistical Tests', path: '/factor-stats', desc: 'P-value significance' },
     ],
   },
 ]
@@ -625,13 +418,12 @@ const filteredAnalysisItems = computed(() => {
       <div>
         <h2>Factor Screening</h2>
         <span class="stats">{{ stats.filtered }} / {{ stats.total }} factors</span>
-        <span v-if="btHasRun" class="stats">· Backtest cached</span>
       </div>
       <div class="header-actions">
-        <!-- Analyze Dropdown — unified multi-factor analysis entry point -->
+        <!-- Analyze Dropdown — single-factor analysis entry point -->
         <div class="dropdown-wrap">
-          <button class="btn btn-sm btn-primary" :disabled="selectedFactors.size === 0" @click="showAnalyzeMenu = !showAnalyzeMenu">
-            📊 Analyze ({{ selectedFactors.size }}) ▾
+          <button class="btn btn-sm btn-primary" :disabled="!selectedFactor" @click="showAnalyzeMenu = !showAnalyzeMenu">
+            📊 Analyze ▾
           </button>
           <div v-if="showAnalyzeMenu" class="analyze-dropdown" @click.stop @keydown="handleAnalysisKeydown" tabindex="0">
             <!-- Search -->
@@ -644,7 +436,7 @@ const filteredAnalysisItems = computed(() => {
               <button v-for="(item, ii) in section.items" :key="item.path"
                       class="dropdown-item"
                       :class="{ focused: isItemFocused(section.items, ii) }"
-                      @click="item.min === 1 ? goToSingleFactorAnalysis(item.path) : goToAnalysis(item.path, item.min)">
+                      @click="goToSingleFactorAnalysis(item.path)">
                 <span class="dropdown-item-label">{{ item.label }}</span>
                 <span class="dropdown-item-desc">{{ item.desc }}</span>
               </button>
@@ -655,10 +447,6 @@ const filteredAnalysisItems = computed(() => {
             </div>
           </div>
         </div>
-
-        <button class="btn btn-sm" @click="saveToPool" :disabled="selectedFactors.size === 0" title="Save selected factors as a factor set (creates a stock pool)">
-          📦 Save Factor Set ({{ selectedFactors.size }})
-        </button>
       </div>
     </div>
 
@@ -728,13 +516,11 @@ const filteredAnalysisItems = computed(() => {
           <label>Quick Filters</label>
           <div class="quick-filters">
             <span class="chip" :class="{ active: showFavoritesOnly }" @click="showFavoritesOnly = !showFavoritesOnly">★ Favorites</span>
-            <span class="chip" :class="{ active: showBacktestCols }" @click="showBacktestCols = !showBacktestCols">BT Metrics</span>
           </div>
         </div>
 
         <div class="filter-actions">
-          <button class="btn btn-sm btn-outline" @click="selectAllFiltered" :disabled="filtered.length === 0">Select All</button>
-          <button class="btn btn-sm btn-outline" @click="clearSelection" :disabled="selectedFactors.size === 0">Clear</button>
+          <button class="btn btn-sm btn-outline" @click="clearSelection" :disabled="!selectedFactor">Clear</button>
         </div>
       </div>
 
@@ -749,9 +535,6 @@ const filteredAnalysisItems = computed(() => {
             </select>
             <button class="btn btn-xs" @click="saveCurrentAsPreset" title="Save current filters as preset">💾</button>
           </div>
-          <button class="btn btn-xs" :disabled="btLoading" @click="runBatchBacktest">
-            {{ btLoading ? 'Running...' : btHasRun ? '↻ Refresh BT' : '▶ Run Backtest' }}
-          </button>
           <button class="btn btn-xs" @click="exportToCSV" :disabled="filtered.length === 0">Export CSV</button>
         </div>
 
@@ -786,19 +569,16 @@ const filteredAnalysisItems = computed(() => {
               <th style="text-align:right">IC IR</th>
               <th style="text-align:right">Hit Rate</th>
               <th style="text-align:right">Score</th>
-              <th v-if="showBacktestCols" style="text-align:right">LS Ann.</th>
-              <th v-if="showBacktestCols" style="text-align:right">Sharpe</th>
-              <th v-if="showBacktestCols" style="text-align:right">BT Score</th>
               <th style="width:120px">Actions</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="f in paginated" :key="f.factor_name" :class="{ selected: selectedFactors.has(f.factor_name) }">
+            <tr v-for="f in paginated" :key="f.factor_name" :class="{ selected: selectedFactor === f.factor_name }">
               <td class="fav-cell">
                 <span class="fav-star" :class="{ active: favorites.has(f.factor_name) }" @click.stop="toggleFavorite(f.factor_name)" :title="favorites.has(f.factor_name) ? 'Remove favorite' : 'Add favorite'">★</span>
               </td>
               <td>
-                <input type="checkbox" :checked="selectedFactors.has(f.factor_name)" @change.stop="toggleFactor(f.factor_name)" :disabled="!selectedFactors.has(f.factor_name) && selectedFactors.size >= 50" />
+                <input type="checkbox" :checked="selectedFactor === f.factor_name" @change.stop="toggleFactor(f.factor_name)" />
               </td>
               <td class="name-cell">
                 <span class="factor-name" @click="router.push(`/factor/${encodeURIComponent(f.factor_name)}`)">{{ f.factor_name }}</span>
@@ -809,14 +589,10 @@ const filteredAnalysisItems = computed(() => {
               <td class="mono">{{ fmtNum(f.ic_ir) }}</td>
               <td class="mono">{{ f.ic_positive_ratio != null ? (f.ic_positive_ratio * 100).toFixed(0) + '%' : '—' }}</td>
               <td class="mono score-cell" :class="scoreClass(computeScore(f))">{{ computeScore(f).toFixed(1) }}</td>
-              <td v-if="showBacktestCols" class="mono bt-cell" :class="f.ls_annualized != null ? (f.ls_annualized > 0 ? 'positive' : 'negative') : ''">{{ f.ls_annualized != null ? fmtPct(f.ls_annualized) : '—' }}</td>
-              <td v-if="showBacktestCols" class="mono bt-cell">{{ f.ls_sharpe != null ? f.ls_sharpe.toFixed(2) : '—' }}</td>
-              <td v-if="showBacktestCols" class="mono bt-cell" :class="f.bt_score != null ? scoreClass(f.bt_score) : ''">{{ f.bt_score != null ? f.bt_score.toFixed(0) : '—' }}</td>
               <td class="actions-cell">
                 <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor_name)}`)">IC</button>
                 <button class="btn btn-xs" @click="router.push(`/factor/${encodeURIComponent(f.factor_name)}#sec-industry-ic`)" title="Industry-Neutral IC">Ind</button>
-                <button class="btn btn-xs" @click="router.push({ path: '/factor-combination', query: { factors: f.factor_name } })">PF</button>
-                <button class="btn btn-xs" @click="toggleFactor(f.factor_name)" :title="selectedFactors.has(f.factor_name) ? 'Remove' : 'Add to selection'">{{ selectedFactors.has(f.factor_name) ? '✓' : '+' }}</button>
+                <button class="btn btn-xs" @click="toggleFactor(f.factor_name)" :title="selectedFactor === f.factor_name ? 'Remove' : 'Select for analysis'">{{ selectedFactor === f.factor_name ? '✓' : '+' }}</button>
               </td>
             </tr>
           </tbody>
@@ -824,35 +600,6 @@ const filteredAnalysisItems = computed(() => {
 
         <!-- Pagination -->
         <Pagination v-model:page="currentPage" v-model:pageSize="pageSize" :total="filtered.length" />
-
-        <!-- Batch Action Bar -->
-        <BatchActionBar
-          :selected-count="selectedFactors.size"
-          :max-select="50"
-          @select-all="selectAllFiltered"
-          @clear="clearSelection"
-          @add-to-pool="saveToPool"
-          @export="exportToCSV"
-          @delete="confirmDeleteSelected"
-        />
-
-        <!-- My Factor Sets (unified pools) -->
-        <div class="card factor-sets-card" style="margin-top: 12px;">
-          <div class="card-header">
-            <span class="card-title">📦 My Factor Sets</span>
-            <button class="btn btn-xs" @click="loadFactorSets">↻ Refresh</button>
-          </div>
-          <div v-if="factorSets.length === 0" class="empty">No factor sets yet. Select factors and click "Save Factor Set" above.</div>
-          <div v-else class="factor-sets-list">
-            <div v-for="s in factorSets" :key="s.id" class="factor-set-item">
-              <span class="factor-set-name">{{ s.name }}</span>
-              <span class="factor-set-count">{{ s.factor_count || s.description || '' }}</span>
-              <span class="factor-set-date">{{ s.created_at?.slice(0, 10) }}</span>
-              <button class="btn btn-xs btn-load" @click="loadFactorSet(s)">Load</button>
-              <button class="btn btn-xs btn-danger" @click="deleteFactorSet(s.id)">×</button>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   </div>
@@ -866,22 +613,6 @@ const filteredAnalysisItems = computed(() => {
       <div class="modal-actions">
         <button class="btn btn-sm" @click="showSavePreset = false">Cancel</button>
         <button class="btn btn-primary btn-sm" :disabled="presetSubmitting" @click="confirmSavePreset">{{ presetSubmitting ? 'Saving...' : 'Save' }}</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Save to Pool Modal -->
-  <div v-if="showSavePool" class="modal-overlay" @click.self="showSavePool = false">
-    <div class="modal">
-      <h3>📦 Save Selected Factors as Factor Set</h3>
-      <p class="modal-desc">Save {{ selectedFactors.size }} selected factors as a named set for quick reuse in backtest, combination, and risk analysis. (Creates a stock pool with factor-covered instruments.)</p>
-      <div class="form-group"><label>Pool Name</label><input v-model="poolFormName" placeholder="e.g., Top Momentum Factors" /></div>
-      <div class="form-group"><label>Description</label><input v-model="poolFormDesc" placeholder="Optional" /></div>
-      <div v-if="poolSuccess" class="msg-success">✓ Pool saved!</div>
-      <div v-if="poolError" class="error-msg">{{ poolError }}</div>
-      <div class="modal-actions">
-        <button class="btn btn-sm" @click="showSavePool = false">Cancel</button>
-        <button class="btn btn-primary btn-sm" :disabled="poolSaving || !poolFormName.trim()" @click="confirmSavePool">{{ poolSaving ? 'Saving...' : 'Save Factor Set' }}</button>
       </div>
     </div>
   </div>

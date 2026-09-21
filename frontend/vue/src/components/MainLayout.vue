@@ -100,28 +100,14 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'history' },
       { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'overview' },
     ] },
-    { title: 'Multi Factor', items: [
-      { key: 'FactorComparison', label: 'Factor Comparison', path: '/factor-comparison', icon: 'compare' },
-      { key: 'FactorCorrelation', label: 'Correlation Matrix', path: '/factor-correlation', icon: 'data' },
-      { key: 'FamaMacBethAnalysis', label: 'Fama-MacBeth', path: '/fama-macbeth', icon: 'config' },
-      { key: 'FactorAttributionAnalysis', label: 'Factor Attribution', path: '/factor-attribution', icon: 'compare' },
-      { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
-      { key: 'FactorExposure', label: 'Factor Exposure', path: '/factor-exposure', icon: 'overview' },
-    ] },
-    { title: 'Portfolio', items: [
-      { key: 'WeightOptimizationAnalysis', label: 'Weight Optimization', path: '/weight-optimization', icon: 'pipeline' },
-      { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
-      { key: 'FactorGroupBacktest', label: 'Group Backtest', path: '/factor-group-backtest', icon: 'backtest' },
-      { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'catalog' },
-    ] },
     { title: 'Validation', items: [
       { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
       { key: 'WalkForwardValidation', label: 'Walk-Forward', path: '/factor-walk-forward', icon: 'backtest' },
       { key: 'StressTesting', label: 'Stress Testing', path: '/factor-stress-test', icon: 'shield' },
+      { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
     ] },
     { title: 'Production', items: [
       { key: 'FactorMonitoring', label: 'Monitoring', path: '/factor-monitoring', icon: 'health' },
-      { key: 'FactorNotes', label: 'Research Notes', path: '/factor-notes', icon: 'workspace' },
       { key: 'FactorComputeJobs', label: 'Compute Jobs', path: '/factor-compute-jobs', icon: 'kanban' },
     ] },
   ],
@@ -159,24 +145,14 @@ const filteredSidebarItems = computed(() => {
 const activeKey = computed(() => {
   // Factor pages — order matters: specific paths before catch-all
   // Factor Analysis pages
-  if (route.path === '/fama-macbeth') return 'FamaMacBethAnalysis'
-  if (route.path === '/factor-attribution') return 'FactorAttributionAnalysis'
-  if (route.path === '/weight-optimization') return 'WeightOptimizationAnalysis'
   if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
   if (route.path === '/factor-monitoring') return 'FactorMonitoring'
-  if (route.path === '/factor-notes') return 'FactorNotes'
   if (route.path === '/factor-walk-forward') return 'WalkForwardValidation'
   if (route.path === '/factor-stress-test') return 'StressTesting'
   if (route.path === '/factor-stats') return 'FactorStats'
   if (route.path === '/rolling-ic') return 'RollingICAnalysis'
   if (route.path === '/factor-regime-analysis') return 'RegimeAnalysis'
   if (route.path === '/factor-compute-jobs') return 'FactorComputeJobs'
-  if (route.path === '/factor-combination') return 'FactorCombination'
-  if (route.path === '/factor-group-backtest') return 'FactorGroupBacktest'
-  if (route.path === '/factor-pools') return 'FactorPools'
-  if (route.path === '/factor-exposure') return 'FactorExposure'
-  if (route.path === '/factor-correlation') return 'FactorCorrelation'
-  if (route.path === '/factor-comparison') return 'FactorComparison'
   if (route.path === '/factor-screening') return 'FactorScreening'
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path.startsWith('/factor/')) {

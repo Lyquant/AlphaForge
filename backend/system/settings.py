@@ -120,19 +120,9 @@ _DEFAULT_FACTOR: dict[str, Any] = {
         "alert_threshold_warning": 0.5,
         "alert_threshold_critical": 1.0,
     },
-    "fama_macbeth": {
-        "winsorize_pct": 1.0,
-        "max_factors_per_regression": 20,
-    },
     "multiple_testing": {
         "alpha": 0.05,
         "method": "bh",
-    },
-    "synthesis": {
-        "evolution_generations": 20,
-        "evolution_population": 50,
-        "mutation_rate": 0.1,
-        "crossover_rate": 0.7,
     },
     "notifications": {
         "max_notifications": 200,
@@ -238,9 +228,7 @@ class FactorSettings(BaseModel):
     feature_flags: FeatureFlags = Field(default_factory=FeatureFlags)
     data_retention: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["data_retention"]))
     monitoring: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["monitoring"]))
-    fama_macbeth: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["fama_macbeth"]))
     multiple_testing: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["multiple_testing"]))
-    synthesis: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["synthesis"]))
     notifications: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["notifications"]))
 
 class CostSettings(BaseModel):

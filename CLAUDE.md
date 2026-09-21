@@ -90,33 +90,24 @@ AlphaForge/
 │   ├── factors/                 # 因子模块
 │   │   ├── routes.py            # 因子 API 入口 (组合所有 sub-routers)
 │   │   ├── routes_core.py       # 因子 CRUD (list, register, status, delete)
-│   │   ├── routes_management.py # Notes, presets, favorites, pools, strategies
+│   │   ├── routes_management.py # Filter presets, favorites, workflow stage, change log
 │   │   ├── routes_fundamental.py # Stock pools, factors-with-IC, data diagnostics
 │   │   ├── routes_compute.py    # Factor compute (dispatch, cancel, progress)
-│   │   ├── routes_analysis.py   # Single factor analysis, batch analysis, backtest
-│   │   ├── routes_advanced.py   # Fama-MacBeth, rolling-ic, regime-analysis, stress-test
-│   │   ├── routes_portfolio.py  # Portfolio construction, correlation matrix
+│   │   ├── routes_analysis.py   # Single factor analysis, decay, backtest
+│   │   ├── routes_advanced.py   # rolling-ic, regime-analysis, stress-test, industry-ic, monitoring
 │   │   ├── routes_risk.py       # Transaction costs, walk-forward, risk analysis
 │   │   ├── routes_custom.py     # Custom factors, analysis-jobs persistence
-│   │   ├── routes_synthesis.py  # Factor synthesis / genetic evolution
 │   │   ├── routes_live_gap.py   # Live-backtest gap analysis
 │   │   ├── routes_notifications.py # Factor notifications
 │   │   ├── evaluator.py         # IC/IR/单调性评估
-│   │   ├── combiner.py          # 因子合成
-│   │   ├── synthesizer.py       # 遗传规划因子合成
 │   │   ├── pipeline.py          # 因子流水线
 │   │   ├── research.py          # 因子研究
-│   │   ├── orchestrator.py      # 因子计算编排
 │   │   └── library/             # 因子库 (alpha101, fundamental, price_volume, technical)
 │   ├── backtest/                # 因子回测引擎
 │   │   ├── engine.py            # 事件驱动回测引擎
 │   │   ├── portfolio.py         # 组合管理 (T+1, 手数, 涨跌停)
 │   │   ├── cost_model.py        # 交易成本模型
 │   │   └── metrics.py           # 绩效指标
-│   ├── strategies/              # 因子策略生成
-│   │   ├── factor_strategy_generator.py  # 由因子配置生成策略代码
-│   │   ├── factor_strategy_routes.py     # 因子策略 API
-│   │   └── factor_strategies/            # 生成的策略文件
 │   ├── system/                  # 系统管理 (health/settings/schedules/endpoints)
 │   ├── auth/                    # JWT + RBAC 认证
 │   ├── dashboard/               # FastAPI 应用入口
@@ -178,23 +169,23 @@ Factor research:
 ## Factor Module UI Patterns
 
 ### Research Workflow Pipeline
-6 stages: **Compute** → **Screening** → **Analysis** → **Portfolio** → **Validation** → **Production**
+Stages: **Compute** → **Screening** → **Analysis** → **Validation** → **Production**
 Navigation: `ResearchWorkflowNav.vue` component on all factor pages.
 
-### Screening as Unified Multi-Factor Entry
+### Screening as Single-Factor Analysis Entry
 Factor Screening (`FactorScreening.vue`) is the central entry point for all analysis:
 - Filter factors by IC metrics, category, type, favorites
-- Select multiple factors → **Analyze dropdown** → choose any of 11 analysis types
-- Auto-navigates with `?factors=` query param; target pages auto-run analysis
+- Select **one** factor → **Analyze dropdown** → choose an analysis type
+- Auto-navigates with the `?factor=X` query param; the target page auto-runs analysis
 
-### 11 Analysis Types (all under `/factor` menu)
-| Section | Pages | Query Param |
-|---------|-------|-------------|
-| Comparison | FactorComparison, FactorCorrelation | `?factors=a,b` |
-| Regression | FamaMacBethAnalysis, FactorAttributionAnalysis | `?factors=a,b` |
-| Optimization | WeightOptimizationAnalysis, FactorGroupAnalysis, FactorCombination | `?factors=a,b` |
-| Stability | RollingICAnalysis, RegimeAnalysis | `?factor=X` |
-| Risk & Stats | FactorRiskAnalysis, FactorStats | `?factor=X` or `?factors=a,b` |
+### Analysis Types (all under `/factor` menu)
+| Section | Page | Query Param |
+|---------|------|-------------|
+| Stability | RollingICAnalysis | `?factor=X` |
+| Stability | RegimeAnalysis | `?factor=X` |
+| Risk & Stats | FactorRiskAnalysis | `?factor=X` |
+| Risk & Stats | StressTesting | `?factor=X` |
+| Risk & Stats | FactorStats | `?factor=X` |
 
 ### List→Detail Pattern
 All analysis pages follow: **History list** (stats + search + filter) → **click job** → **view saved result** (not re-run).
@@ -202,7 +193,7 @@ Results persist via `analysisJobsApi` (`factor_analysis_jobs` table).
 
 ### Backend Route Order (critical)
 In `backend/factors/routes.py`, specific routes MUST be included before `routes_core` which has the `/{factor_name}` catch-all:
-1. `routes_advanced` → 2. `routes_custom` → 3. `routes_management` → 4. `routes_fundamental` → 5. `routes_core` → ...
+1. `routes_advanced` → 2. `routes_custom` → 3. `routes_analysis` → 4. `routes_management` → 5. `routes_fundamental` → 6. `routes_core` → `routes_compute` → `routes_risk` → `routes_notifications` → `routes_live_gap`
 
 ## Production Environments
 

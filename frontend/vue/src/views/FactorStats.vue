@@ -149,59 +149,6 @@ async function runSignificanceTest() {
   } finally { sigLoading.value = false }
 }
 
-// ── Multiple Testing Correction (batch) ──
-const mtFactors = ref<any[]>([])
-const mtSelected = ref<string[]>([])
-const mtAlpha = ref(0.05)
-const mtMethod = ref('bh')
-const mtResult = ref<any>(null)
-const mtLoading = ref(false)
-const mtError = ref('')
-const mtSearch = ref('')
-
-const mtFiltered = computed(() => {
-  if (!mtSearch.value) return mtFactors.value
-  const q = mtSearch.value.toLowerCase()
-  return mtFactors.value.filter(f => f.factor_name.toLowerCase().includes(q))
-})
-
-function toggleMtFactor(name: string) {
-  const idx = mtSelected.value.indexOf(name)
-  if (idx >= 0) mtSelected.value.splice(idx, 1)
-  else mtSelected.value.push(name)
-}
-
-async function loadMtFactors() {
-  try {
-    const resp = await factorsApi.listFactorsWithIC() as any
-    mtFactors.value = (resp.factors || []).filter((f: any) => f.ic_mean != null)
-  } catch(e) { mtFactors.value = [] }
-}
-
-async function runMultipleTesting() {
-  if (mtSelected.value.length < 2) { mtError.value = 'Select at least 2 factors'; return }
-  mtLoading.value = true; mtError.value = ''; mtResult.value = null
-  try {
-    const result = await riskApi.multipleTesting({
-      factor_names: mtSelected.value,
-      alpha: mtAlpha.value,
-      method: mtMethod.value,
-    }) as any
-    mtResult.value = result
-
-    // Save to analysisJobsApi
-    await analysisJobsApi.create({
-      type: 'multiple_testing',
-      name: `Multiple Testing: ${mtSelected.value.length} factors (α=${mtAlpha.value}, ${mtMethod.value})`,
-      params: { factor_names: mtSelected.value, alpha: mtAlpha.value, method: mtMethod.value },
-      result,
-    })
-    await loadJobs()
-  } catch(e: any) {
-    mtError.value = e?.response?.data?.detail || 'Correction failed'
-  } finally { mtLoading.value = false }
-}
-
 function fmtPct(v: number | null) { return v != null ? (v * 100).toFixed(2) + '%' : '—' }
 function icClass(v: number) { return v > 0.03 ? 'positive' : v < -0.03 ? 'negative' : '' }
 function pClass(v: number) { return v < 0.01 ? 'positive' : v < 0.05 ? '' : 'negative' }
@@ -214,28 +161,15 @@ function fmtDuration(seconds: number) {
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 }
 
-const currentTab = ref<'significance' | 'multiple'>('significance')
-
 onMounted(async () => {
   await loadFactors()
-  await loadMtFactors()
   await loadJobs()
   // Auto-run from query params
   const preFactor = route.query.factor as string
   if (preFactor) {
     sigFactor.value = preFactor
     currentView.value = 'create'
-    currentTab.value = 'significance'
     runSignificanceTest()
-    return
-  }
-  const preFactors = route.query.factors as string
-  if (preFactors) {
-    mtSelected.value = preFactors.split(',').map(s => s.trim()).filter(Boolean)
-    currentView.value = 'create'
-    currentTab.value = 'multiple'
-    runMultipleTesting()
-    return
   }
 })
 </script>
@@ -247,7 +181,7 @@ onMounted(async () => {
     <div class="page-header">
       <div>
         <h2>Statistical Testing</h2>
-        <span class="stats">{{ currentView === 'list' ? 'P-value significance & multiple testing correction' : 'Test Results' }}</span>
+        <span class="stats">{{ currentView === 'list' ? 'P-value significance testing' : 'Test Results' }}</span>
       </div>
       <button v-if="currentView !== 'list'" class="btn btn-sm" @click="backToList">← Back to List</button>
     </div>
@@ -318,22 +252,14 @@ onMounted(async () => {
 
       <!-- New Test Buttons -->
       <div class="new-test-row">
-        <button class="btn btn-primary btn-sm" @click="currentView = 'create'; currentTab = 'significance'">🔬 New Significance Test</button>
-        <button class="btn btn-sm" @click="currentView = 'create'; currentTab = 'multiple'">📊 New Multiple Testing</button>
+        <button class="btn btn-primary btn-sm" @click="currentView = 'create'">🔬 New Significance Test</button>
       </div>
     </template>
 
     <!-- ═══ Create View ═══ -->
     <template v-if="currentView === 'create'">
-      <!-- Tab Switcher -->
-      <div class="tab-bar">
-        <button class="tab" :class="{ active: currentTab === 'significance' }" @click="currentTab = 'significance'">🔬 Factor Significance</button>
-        <button class="tab" :class="{ active: currentTab === 'multiple' }" @click="currentTab = 'multiple'">📊 Multiple Testing Correction</button>
-      </div>
-
       <!-- Significance Test -->
-      <template v-if="currentTab === 'significance'">
-        <div class="layout">
+      <div class="layout">
           <div class="left-panel">
             <div class="card">
               <div class="card-header"><span class="card-title">Select Factor</span></div>
@@ -384,7 +310,7 @@ onMounted(async () => {
                   </table>
                 </div>
 
-                <AnalysisQuickJump :factors="sigResult.all_factor_p_values ? Object.keys(sigResult.all_factor_p_values).slice(0, 30) : []" />
+                <AnalysisQuickJump :factors="sigFactor ? [sigFactor] : []" />
               </div>
             </template>
             <template v-if="!sigLoading && !sigResult">
@@ -392,56 +318,6 @@ onMounted(async () => {
             </template>
           </div>
         </div>
-      </template>
-
-      <!-- Multiple Testing -->
-      <template v-if="currentTab === 'multiple'">
-        <div class="layout">
-          <div class="left-panel">
-            <div class="card">
-              <div class="card-header"><span class="card-title">Select Factors ({{ mtSelected.length }})</span></div>
-              <input v-model="mtSearch" class="input-full" placeholder="Search..." />
-              <div class="factor-list">
-                <div v-for="f in mtFiltered" :key="f.factor_name"
-                     class="factor-item" :class="{ selected: mtSelected.includes(f.factor_name) }"
-                     @click="toggleMtFactor(f.factor_name)">
-                  <span class="factor-name">{{ f.factor_name }}</span>
-                  <span class="factor-ic" :class="icClass(f.ic_mean)">{{ fmtPct(f.ic_mean) }}</span>
-                </div>
-              </div>
-            </div>
-            <button class="btn btn-primary" :disabled="mtLoading || mtSelected.length < 2" @click="runMultipleTesting">
-              {{ mtLoading ? 'Computing...' : 'Run Correction' }}
-            </button>
-          </div>
-          <div class="right-panel">
-            <div v-if="mtError" class="error-banner">{{ mtError }}</div>
-            <div v-if="mtLoading" class="loading-state"><div class="spinner"></div><p>Computing...</p></div>
-            <template v-if="mtResult && !mtLoading">
-              <div class="card result-card">
-                <div class="card-header"><span class="card-title">{{ mtResult.n_tests }} Tests, α={{ mtResult.alpha }}</span></div>
-                <div v-if="mtResult.factors" class="factors-table">
-                  <table class="af"><thead><tr><th>Factor</th><th>IC Mean</th><th>IC Std</th><th>N</th><th>Raw p-value</th><th>Sig</th></tr></thead>
-                    <tbody><tr v-for="f in mtResult.factors" :key="f.factor">
-                      <td class="mono">{{ f.factor }}</td><td class="mono" :class="icClass(f.ic_mean || 0)">{{ fmtPct(f.ic_mean) }}</td><td class="mono">{{ f.ic_std?.toFixed(4) ?? '—' }}</td><td class="mono">{{ f.n_dates }}</td><td class="mono" :class="pClass(f.raw_p_value || 1)">{{ f.raw_p_value?.toFixed(6) ?? '—' }}</td><td>{{ f.raw_p_value < mtResult.alpha ? '✅' : '❌' }}</td>
-                    </tr></tbody>
-                  </table>
-                </div>
-                <div class="corrections-grid">
-                  <div v-if="mtResult.bonferroni" class="correction-box"><h4>Bonferroni</h4><p>Sig: <strong>{{ mtResult.bonferroni.n_significant }}</strong> / {{ mtResult.n_tests }}</p><p>Threshold: <code class="mono">{{ (mtResult.alpha / mtResult.n_tests).toFixed(6) }}</code></p></div>
-                  <div v-if="mtResult.fdr_bh" class="correction-box"><h4>FDR (BH)</h4><p>Sig: <strong>{{ mtResult.fdr_bh.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
-                  <div v-if="mtResult.fdr_by" class="correction-box"><h4>FDR (BY)</h4><p>Sig: <strong>{{ mtResult.fdr_by.n_significant }}</strong> / {{ mtResult.n_tests }}</p></div>
-                </div>
-
-                <AnalysisQuickJump :factors="mtSelected" />
-              </div>
-            </template>
-            <template v-if="!mtLoading && !mtResult">
-              <div class="placeholder"><p>Select 2+ factors to apply multiple testing corrections.</p></div>
-            </template>
-          </div>
-        </div>
-      </template>
     </template>
 
     <!-- ═══ Detail View ═══ -->

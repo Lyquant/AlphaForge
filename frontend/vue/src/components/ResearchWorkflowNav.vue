@@ -13,20 +13,13 @@ const router = useRouter()
 const stages = [
   { id: 'compute', label: 'Compute', icon: '⚙', path: '/factor-registry' },
   { id: 'screening', label: 'Screening', icon: '🔍', path: '/factor-screening' },
-  { id: 'analysis', label: 'Analysis', icon: '📊', path: '/factor-comparison' },
-  { id: 'portfolio', label: 'Portfolio', icon: '🔗', path: '/factor-combination' },
+  { id: 'analysis', label: 'Analysis', icon: '📊', path: '/rolling-ic' },
   { id: 'validation', label: 'Validation', icon: '🛡️', path: '/factor-risk' },
   { id: 'production', label: 'Production', icon: '🚀', path: '/factor-monitoring' },
 ]
 
 // Analysis sub-pages dropdown
 const analysisPages = [
-  { label: 'Comparison', path: '/factor-comparison' },
-  { label: 'Correlation', path: '/factor-correlation' },
-  { label: 'Fama-MacBeth', path: '/fama-macbeth' },
-  { label: 'Attribution', path: '/factor-attribution' },
-  { label: 'Weight Opt', path: '/weight-optimization' },
-  { label: 'Group BT', path: '/factor-group-backtest' },
   { label: 'Stat Tests', path: '/factor-stats' },
   { label: 'Rolling IC', path: '/rolling-ic' },
   { label: 'Regime', path: '/factor-regime-analysis' },
@@ -37,13 +30,12 @@ const showAnalysisDropdown = ref(false)
 // Map route path to current stage
 const currentStage = computed(() => {
   const path = route.path
-  if (path.includes('factor-registry') || path.includes('factor-pools') || path.includes('factor-editor')) return 'compute'
+  if (path.includes('factor-registry') || path.includes('factor-editor')) return 'compute'
   if (path.includes('factor-screening')) return 'screening'
   if (path.includes('factor-analysis') || (path.includes('/factor/') && !path.includes('/backtest'))) return 'analysis'
-  if (path.includes('factor-comparison') || path.includes('factor-correlation') || path.includes('fama-macbeth') || path.includes('factor-attribution') || path.includes('weight-optimization') || path.includes('factor-stats') || path.includes('rolling-ic') || path.includes('factor-regime')) return 'analysis'
-  if (path.includes('factor-combination') || path.includes('factor-strateg') || path.includes('factor-group-backtest')) return 'portfolio'
+  if (path.includes('factor-stats') || path.includes('rolling-ic') || path.includes('factor-regime')) return 'analysis'
   if (path.includes('factor-risk') || path.includes('factor-walk-forward') || path.includes('factor-stress-test')) return 'validation'
-  if (path.includes('factor-monitoring') || path.includes('factor-notes') || path.includes('factor-compute')) return 'production'
+  if (path.includes('factor-monitoring') || path.includes('factor-compute')) return 'production'
   if (path.includes('factor')) return 'analysis'
   return ''
 })

@@ -1,4 +1,4 @@
-"""Factor analysis routes — single factor analysis, decay, batch analysis, analysis jobs, backtest, correlation matrix, save-pool, factor detail."""
+"""Factor analysis routes — single factor analysis, decay, analysis jobs, backtest."""
 
 import json
 import logging
@@ -15,7 +15,6 @@ from fastapi import APIRouter, HTTPException
 from backend.factors.config import (
     DEFAULT_LOOKBACK_YEARS, MAX_ANALYSIS_SYMBOLS, DEFAULT_N_GROUPS,
 )
-from backend.factors.models import BatchAnalysisRequest
 from backend.factors.group_returns import compute_group_returns
 from backend.factors.data_loader import (
     _build_forward_returns, _get_factor_instruments,
@@ -278,7 +277,6 @@ def _load_cached_peer_correlation(factor_name: str, stock_pool: str) -> list[dic
     if not rows:
         return None
     return [{"factor": r["peer_factor"], "correlation": float(r["correlation"])} for r in rows]
-
 
 
 def _compute_peer_correlation(factor_name: str, stock_pool: str, symbols: list[str] = None) -> list[dict]:
@@ -893,52 +891,6 @@ def compute_analysis_progress(factor_name: str, stock_pool: str = ""):
 _batch_analysis_state: dict = {"status": "idle", "total": 0, "completed": 0, "current": "", "errors": []}
 
 
-@router.post("/analysis/batch")
-def batch_analyze_factors(req: BatchAnalysisRequest):
-    """Batch pre-compute analysis cache for multiple factors.
-
-    Triggers background computation of IC + Economic + Robustness
-    analysis for each factor, caching results for fast interactive reads.
-    """
-    with _batch_lock:
-        if _batch_analysis_state["status"] == "running":
-            return {"status": "already_running", "total": _batch_analysis_state["total"],
-                    "completed": _batch_analysis_state["completed"], "current": _batch_analysis_state["current"]}
-
-        _batch_analysis_state.update(
-            status="running",
-            total=len(req.factors),
-            completed=0,
-            current="",
-            errors=[],
-        )
-
-    def _run_batch():
-        for fname in req.factors:
-            try:
-                with _batch_lock:
-                    _batch_analysis_state["current"] = fname
-                # Trigger analysis which writes to cache
-                analyze_factor(fname, req.stock_pool)
-                with _batch_lock:
-                    _batch_analysis_state["completed"] += 1
-            except Exception as e:
-                with _batch_lock:
-                    _batch_analysis_state["errors"].append({"factor": fname, "error": str(e)})
-                    _batch_analysis_state["completed"] += 1
-
-        _batch_analysis_state.update(status="completed")
-
-    _analysis_pool.submit(_run_batch)
-    return {"status": "started", "total": len(req.factors)}
-
-
-@router.get("/analysis/batch/progress")
-def batch_analysis_progress():
-    """Get progress of batch analysis computation."""
-    return _batch_analysis_state
-
-
 # ── Backtest cache helpers ──
 
 def _load_backtest_cache(factor_name: str, stock_pool: str) -> dict | None:
@@ -1005,8 +957,6 @@ def _write_backtest_cache(factor_name: str, stock_pool: str, bt_result: dict, sc
          stats.get("ls_annualized", 0), stats.get("ls_sharpe", 0),
          stats.get("max_drawdown", 0), 0, score),
     )
-
-
 
 
 # ── Backtest ────────────────────────────────────────────────────
@@ -1085,144 +1035,5 @@ def factor_backtest(factor_name: str, stock_pool: str = "", start_date: str = ""
             logger.warning("Failed to write backtest cache for %s", factor_name)
 
     return result
-
-
-@router.post("/backtest/batch")
-def batch_backtest(stock_pool: str = "", start_date: str = "", end_date: str = ""):
-    """Batch backtest all factors, returning summary metrics for ranking."""
-    from backend.core.db import query
-    import json
-
-    # Fast path: serve from cache when no date filter
-    if not start_date and not end_date:
-        cache_rows = query(
-            "SELECT factor_name, ls_annualized, ls_sharpe, max_drawdown, hit_rate, score, total_dates, n_groups "
-            "FROM factor_backtest_cache WHERE stock_pool = %s ORDER BY score DESC",
-            (stock_pool,),
-        )
-        if cache_rows:
-            return {"results": [{
-                "factor_name": r["factor_name"],
-                "ls_annualized": float(r["ls_annualized"]),
-                "ls_sharpe": float(r["ls_sharpe"]),
-                "max_drawdown": float(r["max_drawdown"]),
-                "hit_rate": float(r["hit_rate"]),
-                "score": float(r["score"]),
-                "total_dates": int(r["total_dates"]),
-                "n_groups": int(r["n_groups"]),
-            } for r in cache_rows], "cached": True}
-
-    pool_symbols: list[str] = []
-    if stock_pool:
-        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
-        if pool_rows:
-            pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
-
-    # Get all distinct factor names
-    factor_sql = "SELECT DISTINCT factor_name FROM factor_values"
-    factor_params: list = []
-    if pool_symbols:
-        factor_sql += " WHERE instrument = ANY(%s)"
-        factor_params.append(pool_symbols)
-    if start_date:
-        factor_sql += (" AND " if pool_symbols else " WHERE ") + "date >= %s"
-        factor_params.append(start_date)
-    if end_date:
-        factor_sql += " AND date <= %s"
-        factor_params.append(end_date)
-    factor_names = [r["factor_name"] for r in query(factor_sql, tuple(factor_params))]
-    if not factor_names:
-        raise HTTPException(status_code=404, detail="No factors found")
-
-    # Load bar data once (shared across all factors)
-    bar_sql = "SELECT symbol, date, close FROM daily_bars WHERE symbol IN (SELECT DISTINCT instrument FROM factor_values WHERE factor_name = ANY(%s)"
-    bar_params = [factor_names] if factor_names else []
-    if start_date:
-        bar_sql += " AND date >= %s"
-        bar_params.append(start_date)
-    if end_date:
-        bar_sql += " AND date <= %s"
-        bar_params.append(end_date)
-    bar_sql += ")"
-    if pool_symbols:
-        bar_sql = "SELECT symbol, date, close FROM daily_bars WHERE symbol = ANY(%s)"
-        bar_params = [pool_symbols]
-        if start_date:
-            bar_sql += " AND date >= %s"
-            bar_params.append(start_date)
-        if end_date:
-            bar_sql += " AND date <= %s"
-            bar_params.append(end_date)
-    bar_sql += " ORDER BY symbol, date"
-    bar_rows = query(bar_sql, tuple(bar_params))
-    if not bar_rows:
-        raise HTTPException(status_code=404, detail="No bar data available")
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
-
-    results = []
-    for fname in factor_names:
-        try:
-            fv_sql = "SELECT instrument, date, factor_value FROM factor_values WHERE factor_name = %s"
-            fv_params: list = [fname]
-            if pool_symbols:
-                fv_sql += " AND instrument = ANY(%s)"
-                fv_params.append(pool_symbols)
-            if start_date:
-                fv_sql += " AND date >= %s"
-                fv_params.append(start_date)
-            if end_date:
-                fv_sql += " AND date <= %s"
-                fv_params.append(end_date)
-            fv_rows = query(fv_sql, tuple(fv_params))
-            if not fv_rows:
-                continue
-            pivot = pd.DataFrame(fv_rows).pivot_table(index=["date", "instrument"], columns="factor_name", values="factor_value")
-            bt = compute_group_returns(pivot, fwd, fname, start_date, end_date)
-            stats = bt["stats"]
-            hit_rate = sum(1 for r in bt.get("ls_cumulative", []) if r.get("ls_return", 0) > 0) / max(stats["total_dates"], 1)
-            sharpe = stats["ls_sharpe"]
-            score = min(MAX_ANALYSIS_SYMBOLS, max(0, round(
-                30 * min(abs(sharpe) / 2, 1) +
-                30 * min(stats["ls_annualized"] / 0.2, 1) +
-                20 * hit_rate +
-                20 * ((1 - abs(stats["max_drawdown"])) if stats["max_drawdown"] != 0 else 0.5)
-            )))
-            results.append({
-                "factor_name": fname,
-                "ls_annualized": stats["ls_annualized"],
-                "ls_sharpe": sharpe,
-                "max_drawdown": stats["max_drawdown"],
-                "hit_rate": round(hit_rate, 4),
-                "score": score,
-                "total_dates": stats["total_dates"],
-                "n_groups": bt["n_groups"],
-            })
-
-            # Cache individual factor result for single-factor backtest endpoint
-            if not start_date and not end_date:
-                try:
-                    _write_backtest_cache(fname, stock_pool, bt, score)
-                except Exception:
-                    pass
-
-        except Exception:
-            logger.exception("batch backtest failed for %s", fname)
-            continue
-
-    # Auto-advance workflow stage: evaluation → backtest
-    if results:
-        try:
-            from backend.core.db import execute
-            execute(
-                "UPDATE factor_registry SET workflow_stage = 'backtest' WHERE workflow_stage = 'evaluation' AND factor_name = ANY(%s)",
-                ([r["factor_name"] for r in results],),
-            )
-        except Exception:
-            logger.debug("Workflow stage auto-advance failed", exc_info=True)
-
-    return {"results": results}
 
 

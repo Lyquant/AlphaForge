@@ -363,11 +363,8 @@ onMounted(async () => {
               <button class="btn btn-sm" :disabled="!result.factor_name" @click="goToAnalysis(result.factor_name)">
                 → Deep Analysis
               </button>
-              <button class="btn btn-sm" @click="router.push({ path: '/factor-screening', query: { factors: result.factor_name } })">
+              <button class="btn btn-sm" @click="router.push('/factor-screening')">
                 → Screening
-              </button>
-              <button class="btn btn-sm" @click="router.push({ path: '/factor-combination', query: { factors: result.factor_name } })">
-                → Combination
               </button>
               <button class="btn btn-sm" @click="goToRisk(result.factor_name)">
                 → Risk

@@ -51,7 +51,7 @@ const factor = reactive({
   defaults: { max_symbols_per_pool: 5000, max_factors_per_query: 50, max_analysis_symbols: 100, default_lookback_years: 2, default_factor_limit: 200, default_forward_period: 1, default_ic_bins: 12, default_n_groups: 5 },
   portfolio: { initial_capital: 1000000, top_n: 30, cash_buffer: 0.05, commission_rate: 0.0003, stamp_duty_rate: 0.0005, slippage_bps: 3.0 },
   risk: { max_drawdown_pct: 0.15, max_single_weight: 0.10, var_confidence: 0.95, risk_aversion: 3.0, max_weight: 0.5 },
-  feature_flags: { enable_industry_neutral: true, enable_genetic_programming: true, enable_sse_notifications: true },
+  feature_flags: { enable_industry_neutral: true, enable_sse_notifications: true },
   data_retention: {
     factor_values_years: 2,
     factor_ic_timeseries_years: 1,
@@ -61,9 +61,7 @@ const factor = reactive({
     factor_alerts_days: 90,
   },
   monitoring: { lookback_days: 60, alert_threshold_warning: 0.5, alert_threshold_critical: 1.0 },
-  fama_macbeth: { winsorize_pct: 1.0, max_factors_per_regression: 20 },
   multiple_testing: { alpha: 0.05, method: 'bh' },
-  synthesis: { evolution_generations: 20, evolution_population: 50, mutation_rate: 0.1, crossover_rate: 0.7 },
   notifications: { max_notifications: 200, poll_interval_seconds: 2 },
 })
 
@@ -180,9 +178,7 @@ async function loadSettings() {
       if (s.factor.feature_flags) Object.assign(factor.feature_flags, s.factor.feature_flags)
       if (s.factor.data_retention) Object.assign(factor.data_retention, s.factor.data_retention)
       if (s.factor.monitoring) Object.assign(factor.monitoring, s.factor.monitoring)
-      if (s.factor.fama_macbeth) Object.assign(factor.fama_macbeth, s.factor.fama_macbeth)
       if (s.factor.multiple_testing) Object.assign(factor.multiple_testing, s.factor.multiple_testing)
-      if (s.factor.synthesis) Object.assign(factor.synthesis, s.factor.synthesis)
       if (s.factor.notifications) Object.assign(factor.notifications, s.factor.notifications)
     }
 
@@ -538,15 +534,6 @@ onMounted(() => { loadSettings(); loadSyncStatus(); loadStockPools() })
               </td>
             </tr>
             <tr>
-              <td>Genetic Programming</td>
-              <td>
-                <label class="toggle-label">
-                  <input type="checkbox" v-model="factor.feature_flags.enable_genetic_programming" />
-                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                </label>
-              </td>
-            </tr>
-            <tr>
               <td>SSE Notifications</td>
               <td>
                 <label class="toggle-label">
@@ -601,30 +588,6 @@ onMounted(() => { loadSettings(); loadSyncStatus(); loadStockPools() })
             <tr><td>Lookback Days</td><td><input v-model.number="factor.monitoring.lookback_days" type="number" min="7" max="365" class="num-input" /></td></tr>
             <tr><td>IC Drift Warning Threshold</td><td><input v-model.number="factor.monitoring.alert_threshold_warning" type="number" step="0.1" min="0" max="1" class="num-input" /></td></tr>
             <tr><td>IC Drift Critical Threshold</td><td><input v-model.number="factor.monitoring.alert_threshold_critical" type="number" step="0.1" min="0" max="1" class="num-input" /></td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="card">
-        <h3>Fama-MacBeth</h3>
-        <table class="af settings-table">
-          <thead><tr><th>Setting</th><th>Value</th></tr></thead>
-          <tbody>
-            <tr><td>Winsorize %</td><td><input v-model.number="factor.fama_macbeth.winsorize_pct" type="number" step="0.5" min="0" max="10" class="num-input" /></td></tr>
-            <tr><td>Max Factors Per Regression</td><td><input v-model.number="factor.fama_macbeth.max_factors_per_regression" type="number" min="1" max="50" class="num-input" /></td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="card">
-        <h3>Synthesis / Evolution</h3>
-        <table class="af settings-table">
-          <thead><tr><th>Setting</th><th>Value</th></tr></thead>
-          <tbody>
-            <tr><td>Evolution Generations</td><td><input v-model.number="factor.synthesis.evolution_generations" type="number" min="1" max="100" class="num-input" /></td></tr>
-            <tr><td>Population Size</td><td><input v-model.number="factor.synthesis.evolution_population" type="number" min="10" max="200" class="num-input" /></td></tr>
-            <tr><td>Mutation Rate</td><td><input v-model.number="factor.synthesis.mutation_rate" type="number" step="0.05" min="0" max="1" class="num-input" /></td></tr>
-            <tr><td>Crossover Rate</td><td><input v-model.number="factor.synthesis.crossover_rate" type="number" step="0.05" min="0" max="1" class="num-input" /></td></tr>
           </tbody>
         </table>
       </div>

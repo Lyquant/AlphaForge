@@ -425,15 +425,6 @@ CREATE TABLE IF NOT EXISTS factor_backtest_cache (
     PRIMARY KEY (factor_name, stock_pool)
 );
 
-CREATE TABLE IF NOT EXISTS factor_comparison_cache (
-    stock_pool   TEXT NOT NULL DEFAULT '',
-    results      JSONB,
-    n_factors    INTEGER,
-    universe_size INTEGER,
-    computed_at  TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (stock_pool)
-);
-
 -- ═══════════════════════════════════════════════════════════
 -- Auth / Users
 -- ═══════════════════════════════════════════════════════════

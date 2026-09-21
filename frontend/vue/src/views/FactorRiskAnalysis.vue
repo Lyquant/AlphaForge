@@ -54,54 +54,6 @@ const wfConfig = ref({
   embargo_days: 5,
 })
 
-// ── Batch Walk-Forward ──
-const batchMode = ref(false)
-const wfBatchSelected = ref<string[]>([])
-const wfBatchLoading = ref(false)
-const wfBatchResults = ref<any[]>([])
-const wfBatchProgress = ref({ status: 'idle', total: 0, completed: 0, current: '' })
-const wfBatchSelectAll = ref(false)
-
-const wfBatchSelectedCount = computed(() => wfBatchSelected.value.length)
-const sortedBatchResults = computed(() =>
-  [...wfBatchResults.value].sort((a, b) => b.mean_oos_ic - a.mean_oos_ic)
-)
-
-function selectAllFactors() {
-  if (wfBatchSelectAll.value) {
-    wfBatchSelected.value = []
-    wfBatchSelectAll.value = false
-  } else {
-    wfBatchSelected.value = factorList.value.map(f => f.factor_name)
-    wfBatchSelectAll.value = true
-  }
-}
-
-async function runBatchWalkForward() {
-  if (wfBatchSelected.value.length === 0) return
-  wfBatchLoading.value = true
-  wfBatchResults.value = []
-  try {
-    await riskApi.batchWalkForward({
-      factors: wfBatchSelected.value,
-      stock_pool: stockPool.value || undefined,
-      ...wfConfig.value,
-    }) as any
-    // Poll progress
-    const pollInterval = setInterval(async () => {
-      const resp = await riskApi.batchWalkForwardProgress() as any
-      wfBatchProgress.value = resp
-      if (resp.status === 'completed' || resp.status === 'failed') {
-        clearInterval(pollInterval)
-        wfBatchLoading.value = false
-        if (resp.results) wfBatchResults.value = resp.results
-      }
-    }, 1000)
-  } catch (e: any) {
-    wfBatchLoading.value = false
-  }
-}
-
 // ── Risk Analysis ──
 const riskResult = ref<any>(null)
 const riskLoading = ref(false)
@@ -488,20 +440,6 @@ async function runPortfolioRisk() {
   }
 }
 
-function createStrategyFromPortfolio() {
-  if (!portfolioData.value) return
-  router.push({
-    path: '/factor-strategies',
-    query: {
-      factors: (portfolioData.value.factors || []).join(','),
-    },
-  })
-}
-
-function backToCombination() {
-  router.push('/factor-combination')
-}
-
 function renderPortfolioCharts() {
   if (!portfolioResult.value || !portfolioData.value) return
   renderPortEquityChart()
@@ -576,7 +514,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
         <span class="stats">Transaction costs · Walk-forward · Risk metrics · Multiple testing</span>
       </div>
       <div class="header-actions">
-        <button class="btn btn-sm btn-success" v-if="factorName" @click="router.push({ path: '/factor-strategies', query: { factors: factorName } })" title="Create strategy from this factor">🚀 Strategy</button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')">← Screening</button>
       </div>
     </div>
@@ -605,14 +542,7 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div class="portfolio-banner">
         <div class="portfolio-info">
           <h3>📊 Portfolio Risk Analysis</h3>
-          <span class="portfolio-label">{{ portfolioData?.label || 'Multi-Factor Combination' }}</span>
-          <span v-if="portfolioData?.factors" class="portfolio-factors">
-            {{ (portfolioData.factors as string[]).join(', ') }}
-          </span>
-        </div>
-        <div class="portfolio-actions">
-          <button class="btn btn-sm" @click="backToCombination">← Back to Combination</button>
-          <button class="btn btn-sm btn-success" @click="createStrategyFromPortfolio">🚀 Create Strategy</button>
+          <span class="portfolio-label">{{ portfolioData?.label || 'Portfolio' }}</span>
         </div>
       </div>
 
@@ -688,14 +618,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
           on {{ portfolioResult.stop_loss.trigger_date }}.
         </div>
 
-        <!-- Next steps -->
-        <div class="card" style="margin-top: 12px;">
-          <div class="card-title">Next Steps</div>
-          <div class="next-actions">
-            <button class="btn btn-success btn-sm" @click="createStrategyFromPortfolio">🚀 Create Strategy</button>
-            <button class="btn btn-sm" @click="backToCombination">← Back to Combination</button>
-          </div>
-        </div>
       </template>
     </template>
 
@@ -817,75 +739,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <!-- Walk-Forward Content -->
       <div class="walkforward-content">
 
-      <!-- Batch Mode Toggle -->
-      <div class="wf-mode-toggle">
-        <button class="mode-btn" :class="{ active: !batchMode }" @click="batchMode = false">Single Factor</button>
-        <button class="mode-btn" :class="{ active: batchMode }" @click="batchMode = true">Batch Mode</button>
-      </div>
-
-      <!-- Batch Mode -->
-      <div v-if="batchMode">
-        <div class="card" style="margin-bottom: 12px;">
-          <div class="card-header">
-            <span class="card-title">Batch Walk-Forward</span>
-            <div>
-              <button class="btn btn-xs" @click="selectAllFactors">{{ wfBatchSelectAll ? 'Deselect All' : 'Select All' }}</button>
-              <button class="btn btn-xs btn-primary" :disabled="wfBatchLoading || wfBatchSelected.length === 0" @click="runBatchWalkForward" style="margin-left: 4px;">
-                {{ wfBatchLoading ? 'Running...' : `Run Batch (${wfBatchSelected.length})` }}
-              </button>
-            </div>
-          </div>
-
-          <!-- Factor Selection -->
-          <div class="factor-checkbox-grid">
-            <label v-for="f in factorList" :key="f.factor_name" class="factor-checkbox" :class="{ selected: wfBatchSelected.includes(f.factor_name) }">
-              <input type="checkbox" :value="f.factor_name" v-model="wfBatchSelected" />
-              <span class="factor-name">{{ f.factor_name }}</span>
-              <span class="factor-ic">IC={{ (f.ic_mean ?? 0).toFixed(3) }}</span>
-            </label>
-          </div>
-
-          <!-- Progress -->
-          <div v-if="wfBatchLoading || wfBatchProgress.status === 'running'" class="progress-bar-compact" style="margin-top: 8px;">
-            <div class="progress-fill" :style="{ width: (wfBatchProgress.total > 0 ? (wfBatchProgress.completed / wfBatchProgress.total * 100) : 0) + '%' }"></div>
-            <span class="progress-pct">{{ wfBatchProgress.completed }}/{{ wfBatchProgress.total }}</span>
-          </div>
-        </div>
-
-        <!-- Batch Results -->
-        <template v-if="wfBatchResults.length">
-          <div class="card card-table">
-            <div class="card-title">Batch Results (sorted by OOS IC ↓)</div>
-            <table class="af stat-table">
-              <thead>
-                <tr>
-                  <th>Factor</th>
-                  <th>Splits</th>
-                  <th>IS IC</th>
-                  <th>OOS IC</th>
-                  <th>OOS IR</th>
-                  <th>Degradation</th>
-                  <th>Consistency</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="r in sortedBatchResults" :key="r.factor_name">
-                  <td class="mono">{{ r.factor_name }}</td>
-                  <td>{{ r.n_splits }}</td>
-                  <td class="mono" :class="r.mean_is_ic > 0.02 ? 'positive' : ''">{{ fmtPct(r.mean_is_ic) }}</td>
-                  <td class="mono" :class="r.mean_oos_ic > 0.02 ? 'positive' : r.mean_oos_ic < -0.02 ? 'negative' : ''">{{ fmtPct(r.mean_oos_ic) }}</td>
-                  <td class="mono">{{ fmtNum(r.mean_oos_ir) }}</td>
-                  <td class="mono" :class="r.mean_degradation < 0.3 ? 'positive' : r.mean_degradation > 0.7 ? 'negative' : ''">{{ fmtPct(r.mean_degradation) }}</td>
-                  <td class="mono" :class="r.oos_consistency > 0.6 ? 'positive' : 'negative'">{{ fmtPct(r.oos_consistency) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </template>
-      </div>
-
-      <!-- Single Factor Mode -->
-      <div v-else>
       <!-- Config -->
       <div class="card" style="margin-bottom: 12px;">
         <div class="card-header">
@@ -986,7 +839,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
       <div v-else-if="wfLoading" class="placeholder"><div class="spinner"></div><p>Running walk-forward validation...</p></div>
       <div v-else class="placeholder">
         <p>Select a factor and configure the validation scheme, then click <strong>Run Analysis</strong>.</p>
-      </div>
       </div>
       </div>
 
@@ -1224,23 +1076,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .config-item input, .config-item select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 12px; }
 .config-hint { font-size: 9px; color: var(--text2); font-family: var(--mono); }
 
-/* Walk-Forward Batch Mode */
-.wf-mode-toggle { display: flex; gap: 4px; margin-bottom: 12px; }
-.mode-btn { padding: 4px 12px; border: 1px solid var(--border); background: none; color: var(--text2); cursor: pointer; font-size: 11px; border-radius: 4px; }
-.mode-btn.active { border-color: var(--primary); color: var(--primary); background: rgba(64,158,255,0.08); }
-
-.factor-checkbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px; max-height: 200px; overflow-y: auto; }
-.factor-checkbox { display: flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 11px; border-radius: 4px; cursor: pointer; background: var(--bg); }
-.factor-checkbox.selected { background: var(--selected-bg); border-left: 2px solid var(--primary); }
-.factor-checkbox input { margin: 0; }
-.factor-checkbox .factor-name { font-family: var(--mono); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.factor-checkbox .factor-ic { font-family: var(--mono); font-size: 10px; color: var(--text2); }
-
-/* Progress */
-.progress-bar-compact { height: 20px; background: var(--bg); border-radius: 4px; position: relative; overflow: hidden; }
-.progress-fill { height: 100%; background: var(--primary); transition: width 0.3s; }
-.progress-pct { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; font-family: var(--mono); color: var(--text2); }
-
 /* Cards */
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
 .card-title { font-size: 10px; text-transform: uppercase; color: var(--text2); font-weight: 600; margin-bottom: 10px; }
@@ -1290,9 +1125,6 @@ onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handle
 .portfolio-info { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .portfolio-info h3 { margin: 0; font-size: 15px; }
 .portfolio-label { font-size: 12px; color: var(--text2); }
-.portfolio-factors { font-size: 11px; color: var(--text2); font-family: var(--mono); }
-.portfolio-actions { display: flex; gap: 8px; }
-.next-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .error-banner { background: #fef2f2; color: #dc2626; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
 .placeholder { text-align: center; color: var(--text2); font-size: 13px; padding: 60px; }

@@ -1,9 +1,8 @@
-"""Factor risk routes — transaction costs, walk-forward, risk analysis, batch walk-forward."""
+"""Factor risk routes — transaction costs, walk-forward, risk analysis."""
 
 import json
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
@@ -12,13 +11,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 
 from backend.factors.services import _sanitize
-from backend.factors.models import (
-    PortfolioWalkForwardRequest, BatchWalkForwardRequest,
-    PortfolioRiskRequest,
-)
-
-# Thread pool for background risk jobs (max 2 concurrent)
-_risk_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='factor-risk')
+from backend.factors.models import PortfolioRiskRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -277,197 +270,9 @@ def analyze_portfolio_risk(req: PortfolioRiskRequest):
 # ── Portfolio Walk-Forward ─────────────────────────────────────────────
 
 
-@router.post("/portfolio/walk-forward")
-def portfolio_walk_forward(req: PortfolioWalkForwardRequest):
-    """Walk-forward validation for a factor portfolio.
-
-    Uses the same portfolio construction logic but with train/test splits
-    to measure out-of-sample predictive power of the factor combination.
-    """
-    from backend.core.db import query
-    from backend.factors.combiner import combine_factors, cross_sectional_normalize
-    from backend.factors.walk_forward import WalkForwardValidator
-    import json
-
-    # Resolve stock pool
-    pool_symbols: list[str] = []
-    if req.stock_pool:
-        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (req.stock_pool, req.stock_pool))
-        if pool_rows:
-            pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
-
-    if not pool_symbols:
-        sample_rows = query(
-            "SELECT DISTINCT instrument FROM factor_values WHERE factor_name = %s ORDER BY instrument LIMIT 500",
-            (req.factors[0],),
-        )
-        pool_symbols = [r["instrument"] for r in sample_rows] if sample_rows else []
-
-    if not pool_symbols:
-        raise HTTPException(status_code=400, detail="No symbols available")
-
-    # Load factor values
-    ph = ",".join(["%s"] * len(req.factors))
-    params: list = list(req.factors) + [pool_symbols]
-    date_filter = ""
-    if req.start_date:
-        date_filter += " AND date >= %s"
-        params.append(req.start_date)
-    if req.end_date:
-        date_filter += " AND date <= %s"
-        params.append(req.end_date)
-
-    factor_rows = query(
-        f"SELECT instrument, date, factor_name, factor_value FROM factor_values "
-        f"WHERE factor_name IN ({ph}) AND instrument = ANY(%s){date_filter}",
-        tuple(params),
-    )
-    if not factor_rows:
-        raise HTTPException(status_code=404, detail="No factor data found")
-
-    factor_df = pd.DataFrame(factor_rows)
-    pivot = factor_df.pivot_table(index=["date", "instrument"], columns="factor_name", values="factor_value")
-
-    # Build forward returns
-    all_symbols = sorted(factor_df["instrument"].unique().tolist())[:1000]
-    bar_rows = query(
-        "SELECT symbol, date, close FROM daily_bars WHERE symbol = ANY(%s) ORDER BY symbol, date",
-        (all_symbols,),
-    )
-    if not bar_rows:
-        raise HTTPException(status_code=404, detail="No bar data")
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
-
-    # Normalize factor data
-    norm_pivot = cross_sectional_normalize(pivot)
-
-    # Run walk-forward
-    wf = WalkForwardValidator(
-        scheme=req.scheme,
-        train_months=req.train_months,
-        test_months=req.test_months,
-        embargo_days=req.embargo_days,
-    )
-
-    # Create a temporary composite factor column for walk-forward
-    available = [c for c in req.factors if c in norm_pivot.columns]
-    if not available:
-        raise HTTPException(status_code=400, detail="None of the requested factors exist")
-
-    composite_signal = norm_pivot[available].mean(axis=1)
-    composite_pivot = composite_signal.to_frame("composite")
-
-    wf_result = wf.validate(composite_pivot, fwd.to_frame(), "composite")
-
-    return _sanitize({
-        "scheme": req.scheme,
-        "factors_used": available,
-        "method": req.method,
-        "n_splits": wf_result.n_splits,
-        "mean_is_ic": round(wf_result.mean_is_ic, 4),
-        "mean_oos_ic": round(wf_result.mean_oos_ic, 4),
-        "mean_oos_ir": round(wf_result.mean_oos_ir, 2),
-        "mean_oos_hit_rate": round(wf_result.mean_oos_hit_rate, 4),
-        "mean_degradation": round(wf_result.mean_degradation, 4),
-        "oos_consistency": round(wf_result.oos_consistency, 4),
-        "splits": wf_result.to_dict().get("splits", []),
-    })
-
-
 # ── Batch Walk-Forward ─────────────────────────────────────────────────
 
 _batch_wf_state: dict = {"status": "idle", "total": 0, "completed": 0, "current": "", "results": []}
-
-
-@router.post("/risk/batch-walk-forward")
-def batch_walk_forward(req: BatchWalkForwardRequest):
-    """Run walk-forward validation for multiple factors in background."""
-    if _batch_wf_state["status"] == "running":
-        return {"status": "already_running"}
-
-    import threading
-
-    _batch_wf_state.update(
-        status="running",
-        total=len(req.factors),
-        completed=0,
-        current="",
-        results=[],
-    )
-
-    def _run_batch():
-        from backend.core.db import query
-        from backend.factors.walk_forward import WalkForwardValidator
-
-        # Load forward returns once
-        all_symbols = list(set(
-            r["instrument"] for r in query(
-                "SELECT DISTINCT instrument FROM factor_values WHERE factor_name = ANY(%s)",
-                (req.factors,),
-            )
-        ))[:500]
-
-        bar_rows = query(
-            "SELECT symbol, date, close FROM daily_bars WHERE symbol = ANY(%s) ORDER BY symbol, date",
-            (all_symbols,),
-        )
-        if not bar_rows:
-            _batch_wf_state.update(status="failed", error="No bar data")
-            return
-        bar_df = pd.DataFrame(bar_rows)
-        bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-        bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-        fwd = bar_df.dropna(subset=["forward_return"]).set_index(["date", "symbol"])["forward_return"]
-
-        wf = WalkForwardValidator(
-            scheme=req.scheme,
-            train_months=req.train_months,
-            test_months=req.test_months,
-            embargo_days=req.embargo_days,
-        )
-
-        for fname in req.factors:
-            try:
-                _batch_wf_state["current"] = fname
-                rows = query(
-                    "SELECT instrument, date, factor_value FROM factor_values WHERE factor_name = %s AND instrument = ANY(%s)",
-                    (fname, all_symbols),
-                )
-                if not rows:
-                    _batch_wf_state["completed"] += 1
-                    continue
-
-                fdf = pd.DataFrame(rows)
-                fpivot = fdf.pivot_table(index=["date", "instrument"], columns="factor_name", values="factor_value")
-
-                wf_result = wf.validate(fpivot, fwd.to_frame(), fname)
-
-                _batch_wf_state["results"].append({
-                    "factor_name": fname,
-                    "n_splits": wf_result.n_splits,
-                    "mean_is_ic": round(wf_result.mean_is_ic, 4),
-                    "mean_oos_ic": round(wf_result.mean_oos_ic, 4),
-                    "mean_oos_ir": round(wf_result.mean_oos_ir, 2),
-                    "mean_degradation": round(wf_result.mean_degradation, 4),
-                    "oos_consistency": round(wf_result.oos_consistency, 4),
-                })
-            except Exception as e:
-                logger.warning(f"Batch WF failed for {fname}: {e}")
-            finally:
-                _batch_wf_state["completed"] += 1
-
-        _batch_wf_state.update(status="completed")
-
-    _risk_pool.submit(_run_batch)
-    return {"status": "started", "total": len(req.factors)}
-
-
-@router.get("/risk/batch-walk-forward/progress")
-def batch_walk_forward_progress():
-    return _batch_wf_state
 
 
 # ── Fundamental Data Overview ───────────────────────────────────────────────

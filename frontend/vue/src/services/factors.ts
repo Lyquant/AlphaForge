@@ -31,14 +31,6 @@ export const factorsApi = {
   listFactorsByType: (factorType: string, stockPool?: string) =>
     api.get('/factor/factors-with-ic', { params: { stock_pool: stockPool, factor_type: factorType } }),
 
-  // Portfolio
-  buildPortfolio: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; initial_capital?: number; start_date?: string; end_date?: string; orthogonalize?: boolean; industry_neutral?: boolean; winsorize?: boolean; winsorize_pct?: number; rebalance_freq?: string }) =>
-    api.post('/factor/portfolio', data),
-
-  // Portfolio Walk-Forward
-  portfolioWalkForward: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; scheme?: string; train_months?: number; test_months?: number; embargo_days?: number }) =>
-    api.post('/factor/portfolio/walk-forward', data),
-
   // Custom Factor
   evaluateCustomFactor: (data: { expression: string; factor_name: string; symbols?: string[]; start_date?: string; end_date?: string }) =>
     api.post('/factor/custom/evaluate', data),
@@ -53,20 +45,6 @@ export const factorsApi = {
   deleteComputeJob: (id: string) =>
     api.delete(`/factor/compute/jobs/${id}`),
 
-  // Correlation Matrix
-  correlationMatrix: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string }) =>
-    api.post('/factor/correlation-matrix', data),
-
-  // Batch Analysis
-  batchAnalyze: (data: { factors: string[]; stock_pool?: string }) =>
-    api.post('/factor/analysis/batch', data),
-  batchAnalysisProgress: () =>
-    api.get('/factor/analysis/batch/progress'),
-
-  // Batch Backtest
-  batchBacktest: (params: { stock_pool?: string }) =>
-    api.post('/factor/backtest/batch', null, { params }),
-
   // Custom Factor Editor (legacy alias)
   computeCustom: (data: { expression: string; stock_pool?: string; start_date?: string; end_date?: string; factor_name?: string; save?: boolean }) =>
     api.post('/factor/custom/evaluate', data),
@@ -75,40 +53,13 @@ export const factorsApi = {
   updateWorkflowStage: (factorName: string, stage: string) =>
     api.patch(`/factor/workflow/${encodeURIComponent(factorName)}`, null, { params: { stage } }),
 
-  // Save Pool — persist selected stocks from combination/backtest as a stock pool
-  savePool: (data: { name: string; description?: string; stock_pool?: string }) =>
-    api.post('/factor/save-pool', null, { params: data }),
-
   // Data Diagnostics
   dataDiagnostics: () =>
     api.get('/factor/data-diagnostics'),
 }
 
-export const factorBacktestApi = {
-  run: (params: { factor_name: string; stock_pool?: string; start_date?: string; end_date?: string }) =>
-    api.get('/factor/backtest', { params }),
-  batch: (params: { stock_pool?: string; start_date?: string; end_date?: string }) =>
-    api.post('/factor/backtest/batch', null, { params }),
-  strategy: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; initial_capital?: number; start_date?: string; end_date?: string; rebalance_freq?: string; commission_rate?: number; stamp_duty_rate?: number; slippage_bps?: number }) =>
-    api.post('/factor/strategy/backtest', data),
-}
-
-// Strategy backtest (dedicated endpoint with full cost/risk modeling)
-export const strategyBacktestApi = {
-  run: (data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number; initial_capital?: number; start_date?: string; end_date?: string; rebalance_freq?: string }) =>
-    api.post('/factor/strategy/backtest', data),
-}
-
 // ── Advanced Analysis API ─────────────────────────────────────────────────
 export const advancedAnalysisApi = {
-  // Fama-MacBeth Regression
-  famaMacbeth: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string; winsorize_pct?: number }) =>
-    api.post('/factor/fama-macbeth', data),
-
-  // Factor Attribution
-  attribution: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string }) =>
-    api.post('/factor/attribution', data),
-
   // Rolling IC Analysis
   rollingIC: (factorName: string, params?: { stock_pool?: string; window?: number; step?: number; start_date?: string; end_date?: string }) =>
     api.get('/factor/rolling-ic', { params: { factor_name: factorName, ...params } }),
@@ -141,58 +92,6 @@ export const advancedAnalysisApi = {
   // Stress Test
   stressTest: (data: { factor_name: string; stock_pool?: string; start_date?: string; end_date?: string }) =>
     api.post('/factor/stress-test', data),
-
-  // Portfolio Weight Optimization
-  optimizeWeights: (data: { factors: string[]; stock_pool?: string; method?: string; start_date?: string; end_date?: string; risk_aversion?: number; max_weight?: number }) =>
-    api.post('/factor/portfolio/optimize', data),
-
-  // Factor Knowledge Graph
-  knowledgeGraph: (params?: { stock_pool?: string; min_correlation?: number; top_n?: number }) =>
-    api.get('/factor/knowledge-graph', { params }),
-}
-
-export const factorStrategyApi = {
-  list: () => api.get('/factor-strategies').then(r => (r as any)),
-  create: (data: { name: string; factors: string[]; stock_pool?: string; method?: string; top_n?: number; initial_capital?: number; backtest_metrics?: Record<string, any> }) =>
-    api.post('/factor-strategies', data),
-  get: (id: string) => api.get(`/factor-strategies/${id}`),
-  update: (id: string, data: { code: string }) => api.put(`/factor-strategies/${id}`, data),
-  delete: (id: string) => api.delete(`/factor-strategies/${id}`),
-}
-
-// ── Create strategy from research session/portfolio result ──
-function createStrategyFromResult(
-  name: string,
-  factors: string[],
-  config: { method?: string; top_n?: number; stock_pool?: string; initial_capital?: number },
-  metrics?: Record<string, any>,
-  sessionId?: string,
-) {
-  return factorStrategyApi.create({
-    name,
-    factors,
-    method: config.method || 'equal_weight',
-    top_n: config.top_n || 30,
-    stock_pool: config.stock_pool || '',
-    initial_capital: config.initial_capital || 1000000,
-    backtest_metrics: metrics || {},
-  })
-}
-
-export const factorBacktestCacheApi = {
-  list: (stockPool?: string) => api.get('/factor/backtest/batch', { params: { stock_pool: stockPool } }),
-}
-
-// ── Factor Combinations Persistence ──
-export const factorCombinationsApi = {
-  list: () => api.get('/factor/combinations'),
-  create: (data: { name: string; factors: string[]; method: string; top_n: number; stock_pool?: string; metrics: Record<string, any> }) =>
-    api.post('/factor/combinations', data),
-  get: (id: string) => api.get(`/factor/combinations/${id}`),
-  update: (id: string, data: { name?: string; metrics?: Record<string, any> }) =>
-    api.put(`/factor/combinations/${id}`, data),
-  delete: (id: string) =>
-    api.delete(`/factor/combinations/${id}`),
 }
 
 // ── Filter Presets ──
@@ -214,18 +113,6 @@ export const favoritesApi = {
     api.delete(`/factor/favorites/${encodeURIComponent(factorName)}`, { params: { user_id: userId || 'default' } }),
 }
 
-// ── Research Notes ──
-export const notesApi = {
-  create: (data: { factors: string[]; notes: string; tags?: string[]; title?: string; method?: string; top_n?: number; stock_pool?: string; sharpe?: number; annual_return?: number; max_drawdown?: number; win_rate?: number }) =>
-    api.post('/factor/notes', data),
-  list: (params?: { limit?: number; tag?: string; search?: string }) =>
-    api.get('/factor/notes', { params }),
-  update: (noteId: string, data: { title?: string; notes?: string; tags?: string[] }) =>
-    api.put(`/factor/notes/${noteId}`, data),
-  delete: (noteId: string) =>
-    api.delete(`/factor/notes/${noteId}`),
-}
-
 // ── Risk & Validation API ──
 export const riskApi = {
   transactionCosts: (params: { factor_name: string; stock_pool?: string; commission_rate?: number; stamp_duty_rate?: number; slippage_bps?: number; market_impact_coeff?: number }) =>
@@ -236,37 +123,8 @@ export const riskApi = {
     api.post('/factor/risk/analysis', null, { params }),
   portfolioRisk: (data: { portfolio_value: { date: string; value: number }[]; commission_rate?: number; stamp_duty_rate?: number; slippage_bps?: number; market_impact_coeff?: number; max_drawdown_pct?: number; max_single_weight?: number; var_confidence?: number }) =>
     api.post('/factor/risk/portfolio', data),
-  multipleTesting: (data: { factor_names?: string[]; ic_values?: number[][]; p_values?: number[]; alpha?: number; method?: string }) =>
-    api.post('/factor/stats/multiple-testing', data),
   significanceTest: (params: { factor_name: string; stock_pool?: string; alpha?: number }) =>
     api.get(`/factor/stats/correction/${encodeURIComponent(params.factor_name)}`, { params: { stock_pool: params.stock_pool, alpha: params.alpha } }),
-  // Batch Walk-Forward
-  batchWalkForward: (data: { factors: string[]; stock_pool?: string; scheme?: string; train_months?: number; test_months?: number; embargo_days?: number }) =>
-    api.post('/factor/risk/batch-walk-forward', data),
-  batchWalkForwardProgress: () =>
-    api.get('/factor/risk/batch-walk-forward/progress'),
-}
-
-// ── Factor Pools ──
-export const factorPoolsApi = {
-  list: () => api.get('/factor/pools'),
-  get: (id: string) => api.get(`/factor/pools/${id}`),
-  create: (data: { name: string; description?: string; factor_names?: string[] }) =>
-    api.post('/factor/pools', null, {
-      params: {
-        name: data.name,
-        description: data.description || '',
-        factor_names: JSON.stringify(data.factor_names || []),
-      },
-    }),
-  update: (id: string, data: { name?: string; description?: string; factor_names?: string[] }) => {
-    const params: Record<string, any> = {}
-    if (data.name !== undefined) params.name = data.name
-    if (data.description !== undefined) params.description = data.description
-    if (data.factor_names !== undefined) params.factor_names = JSON.stringify(data.factor_names)
-    return api.put(`/factor/pools/${id}`, null, { params })
-  },
-  delete: (id: string) => api.delete(`/factor/pools/${id}`),
 }
 
 // ── Analysis Jobs (Correlation / Comparison / GroupBacktest history) ──
@@ -290,15 +148,8 @@ export const industryIcApi = {
     api.get('/factor/industry-ic-breakdown', { params: { factor_name: factorName, ...params } }),
 }
 
-// ── Factor Exposure (Barra-style) ──
-export const factorExposureApi = {
-  compute: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string }) =>
-    api.post('/factor/factor-exposure', data),
-}
-
 // ── Multiple Testing Correction ──
 export const multipleTestingApi = {
   apply: (data: { p_values: number[]; method?: string; alpha?: number }) =>
     api.post('/factor/multiple-testing', data),
 }
-export { createStrategyFromResult }

@@ -75,13 +75,6 @@ DEFAULT_VAR_CONFIDENCE = _get_factor_setting("risk.var_confidence", 0.95)
 DEFAULT_RISK_AVERSION = _get_factor_setting("risk.risk_aversion", 3.0)
 DEFAULT_MAX_WEIGHT = _get_factor_setting("risk.max_weight", 0.5)
 
-# ── Mining Defaults ──
-DEFAULT_MIN_ABS_IC = _get_factor_setting("mining.min_abs_ic", 0.02)
-DEFAULT_MIN_IR = _get_factor_setting("mining.min_ir", 0.3)
-DEFAULT_MIN_SYMBOLS = _get_factor_setting("mining.min_symbols", 50)
-DEFAULT_TRAIN_RATIO = _get_factor_setting("mining.train_ratio", 0.7)
-DEFAULT_MAX_MINE_CANDIDATES = _get_factor_setting("mining.max_mine_candidates", 200)
-
 # ── Walk-Forward Defaults ──
 DEFAULT_WF_SCHEME = _get_factor_setting("walk_forward.scheme", "expanding")
 DEFAULT_WF_TRAIN_MONTHS = _get_factor_setting("walk_forward.train_months", 12)
@@ -93,19 +86,9 @@ DEFAULT_LOOKBACK_DAYS = _get_factor_setting("monitoring.lookback_days", 60)
 DEFAULT_ALERT_THRESHOLD_WARNING = _get_factor_setting("monitoring.alert_threshold_warning", 0.5)
 DEFAULT_ALERT_THRESHOLD_CRITICAL = _get_factor_setting("monitoring.alert_threshold_critical", 1.0)
 
-# ── Fama-MacBeth Defaults ──
-DEFAULT_WINSORIZE_PCT = _get_factor_setting("fama_macbeth.winsorize_pct", 1.0)
-MAX_FACTORS_PER_REGRESSION = _get_factor_setting("fama_macbeth.max_factors_per_regression", 20)
-
 # ── Multiple Testing Defaults ──
 DEFAULT_MT_ALPHA = _get_factor_setting("multiple_testing.alpha", 0.05)
 DEFAULT_MT_METHOD = _get_factor_setting("multiple_testing.method", "bh")
-
-# ── Synthesis Defaults ──
-DEFAULT_EVOLUTION_GENERATIONS = _get_factor_setting("synthesis.evolution_generations", 20)
-DEFAULT_EVOLUTION_POPULATION = _get_factor_setting("synthesis.evolution_population", 50)
-DEFAULT_MUTATION_RATE = _get_factor_setting("synthesis.mutation_rate", 0.1)
-DEFAULT_CROSSOVER_RATE = _get_factor_setting("synthesis.crossover_rate", 0.7)
 
 # ── Notification Limits ──
 MAX_NOTIFICATIONS = _get_factor_setting("notifications.max_notifications", 200)

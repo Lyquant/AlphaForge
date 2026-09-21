@@ -14,22 +14,13 @@ const navMap: Record<string, { label: string; parent?: string; actions?: Array<{
   'FactorRegistry': { label: 'Factor Registry', parent: '/factor-screening' },
   'FactorScreening': { label: 'Factor Screening' },
   'FactorAnalysis': { label: 'Factor Analysis', parent: '/factor-screening' },
-  'FactorComparison': { label: 'Factor Comparison', parent: '/factor-screening' },
-  'FactorCorrelation': { label: 'Correlation Matrix', parent: '/factor-screening' },
-  'FamaMacBethAnalysis': { label: 'Fama-MacBeth', parent: '/factor-screening' },
-  'FactorAttributionAnalysis': { label: 'Factor Attribution', parent: '/factor-screening' },
-  'WeightOptimizationAnalysis': { label: 'Weight Optimization', parent: '/factor-screening' },
   'FactorRiskAnalysis': { label: 'Risk Analysis', parent: '/factor-screening' },
   'FactorStats': { label: 'Statistical Testing', parent: '/factor-screening' },
   'RollingICAnalysis': { label: 'Rolling IC', parent: '/factor-screening' },
   'RegimeAnalysis': { label: 'Market Regime', parent: '/factor-screening' },
-  'FactorCombination': { label: 'Factor Combination', parent: '/factor-screening' },
-  'FactorGroupAnalysis': { label: 'Group Backtest', parent: '/factor-screening' },
   'WalkForwardValidation': { label: 'Walk-Forward', parent: '/factor-screening' },
   'StressTesting': { label: 'Stress Testing', parent: '/factor-screening' },
   'FactorMonitoring': { label: 'Monitoring', parent: '/factor-screening' },
-  'FactorNotes': { label: 'Research Notes' },
-  'FactorPools': { label: 'Factor Pools' },
   'FactorEditor': { label: 'Factor Editor' },
 }
 
@@ -76,10 +67,7 @@ defineExpose({ trackNavigation })
       </button>
       <span class="breadcrumb-sep">›</span>
       <span class="breadcrumb-current">{{ currentInfo.label }}</span>
-      <span v-if="route.query.factors" class="breadcrumb-factors">
-        · {{ (route.query.factors as string).split(',').slice(0, 3).join(', ') }}{{ (route.query.factors as string).split(',').length > 3 ? ` +${(route.query.factors as string).split(',').length - 3}` : '' }}
-      </span>
-      <span v-else-if="route.query.factor" class="breadcrumb-factors">
+      <span v-if="route.query.factor" class="breadcrumb-factors">
         · {{ route.query.factor }}
       </span>
     </div>

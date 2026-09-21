@@ -231,8 +231,8 @@ function backToList() { currentView.value = 'list'; disposeCharts() }
 
 onMounted(async () => {
   await loadFactors(); await loadPools(); await loadJobs()
-  const preFactors = route.query.factors as string
-  if (preFactors) { selectedFactors.value = preFactors.split(',').map(s => s.trim()).filter(Boolean); currentView.value = 'create' }
+  const preFactor = route.query.factor as string
+  if (preFactor) { selectedFactors.value = [preFactor]; currentView.value = 'create' }
   window.addEventListener('resize', handleResize)
 })
 onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handleResize) })

@@ -5,7 +5,7 @@
  */
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { factorStrategyApi } from '@/services/factors'
+import { factorsApi } from '@/services/factors'
 import { useFormatting } from '../composables'
 
 const router = useRouter()
@@ -13,27 +13,31 @@ const { fmtShort } = useFormatting()
 
 const loading = ref(false)
 const stats = ref({
-  strategies: 0,
+  factors: 0,
 })
 const recentActivity = ref<any[]>([])
 
 async function loadDashboard() {
   loading.value = true
   try {
-    const sResp = await factorStrategyApi.list().catch(() => ({ strategies: [] }))
-    const strategies = (sResp as any)?.strategies || []
+    const resp = await factorsApi.list(200).catch(() => ({ factors: [] }))
+    const factors = (resp as any)?.factors || []
 
     stats.value = {
-      strategies: strategies.length,
+      factors: factors.length,
     }
 
     // Recent activity
-    const activity: any[] = []
-    for (const s of strategies.slice(0, 5)) {
-      activity.push({ type: 'strategy', label: s.name || 'Strategy', detail: `${(s.factors || s.config?.factors || []).length} factors`, time: s.created_at || '', route: '/factor-strategies' })
-    }
-    activity.sort((a, b) => (b.time || '').localeCompare(a.time || ''))
-    recentActivity.value = activity.slice(0, 8)
+    recentActivity.value = [...factors]
+      .sort((a: any, b: any) => (b.created_at || '').localeCompare(a.created_at || ''))
+      .slice(0, 8)
+      .map((f: any) => ({
+        type: 'factor',
+        label: f.name || 'Factor',
+        detail: f.category || '',
+        time: f.created_at || '',
+        route: `/factor/${encodeURIComponent(f.name)}`,
+      }))
   } catch (e) {
     // Silently handle
   } finally {
@@ -60,21 +64,21 @@ onMounted(loadDashboard)
     <template v-else>
       <!-- Metric cards -->
       <div class="metric-grid">
-        <div class="metric-card" @click="navigate('/factor-strategies')">
-          <div class="metric-icon strat-icon">📋</div>
-          <div class="metric-body">
-            <div class="metric-value">{{ stats.strategies }}</div>
-            <div class="metric-label">Strategies</div>
-          </div>
-          <div class="metric-sub">from factor research</div>
-        </div>
         <div class="metric-card" @click="navigate('/factor-registry')">
-          <div class="metric-icon">📚</div>
+          <div class="metric-icon strat-icon">📚</div>
           <div class="metric-body">
-            <div class="metric-value">Factors</div>
-            <div class="metric-label">Factor Registry</div>
+            <div class="metric-value">{{ stats.factors }}</div>
+            <div class="metric-label">Factors</div>
           </div>
-          <div class="metric-sub">Browse & screen factors</div>
+          <div class="metric-sub">Registered in the library</div>
+        </div>
+        <div class="metric-card" @click="navigate('/factor-compute-jobs')">
+          <div class="metric-icon">⚙️</div>
+          <div class="metric-body">
+            <div class="metric-value">Jobs</div>
+            <div class="metric-label">Compute Jobs</div>
+          </div>
+          <div class="metric-sub">Factor computation runs</div>
         </div>
         <div class="metric-card" @click="navigate('/system-health')">
           <div class="metric-icon sys-icon">🔧</div>
@@ -82,7 +86,7 @@ onMounted(loadDashboard)
             <div class="metric-value">System</div>
             <div class="metric-label">Health & Settings</div>
           </div>
-          <div class="metric-sub">Server · DB · QMT</div>
+          <div class="metric-sub">Server · DB · Data sources</div>
         </div>
       </div>
 
@@ -93,9 +97,8 @@ onMounted(loadDashboard)
           <div class="quick-links">
             <button class="quick-link" @click="navigate('/factor-screening')">📊 Factor Screening</button>
             <button class="quick-link" @click="navigate('/factor-registry')">📚 Factor Registry</button>
-            <button class="quick-link" @click="navigate('/factor-strategies')">📋 Factor Strategies</button>
-            <button class="quick-link" @click="navigate('/factor-combination')">🔗 Factor Combination</button>
-            <button class="quick-link" @click="navigate('/factor-pools')">🗂️ Factor Pools</button>
+            <button class="quick-link" @click="navigate('/factor-editor')">🛠️ Factor Editor</button>
+            <button class="quick-link" @click="navigate('/factor-compute-jobs')">⚙️ Compute Jobs</button>
             <button class="quick-link" @click="navigate('/system-settings')">⚙️ Settings</button>
           </div>
         </div>
@@ -114,7 +117,7 @@ onMounted(loadDashboard)
             </div>
           </div>
           <div v-else class="dash-empty">
-            <p>No recent activity. Start by creating a strategy from factor research.</p>
+            <p>No recent activity. Register a factor to get started.</p>
           </div>
         </div>
       </div>

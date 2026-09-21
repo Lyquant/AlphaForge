@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { factorsApi, notesApi, industryIcApi, factorExposureApi } from '@/services/factors'
+import { factorsApi, industryIcApi, advancedAnalysisApi } from '@/services/factors'
 import * as echarts from 'echarts'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 
@@ -75,10 +75,6 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
-function createPortfolio() {
-  router.push({ path: '/factor-combination', query: { factors: factorName.value } })
-}
-
 async function generatePoolFromFactor() {
   if (!factorName.value || !result.value) return
   try {
@@ -92,60 +88,8 @@ async function generatePoolFromFactor() {
   } catch(e) { /* ignored */ }
 }
 
-function runBacktest() {
-  router.push(`/factor/${encodeURIComponent(factorName.value)}/backtest`)
-}
-
-// ── Research Notes ──
-const showNotes = ref(false)
-const notes = ref<any[]>([])
-const newNoteText = ref('')
-const newNoteTags = ref('')
-const noteSubmitting = ref(false)
 const showSettings = ref(false)
 
-async function loadNotes() {
-  try {
-    const resp = await notesApi.list({ search: factorName.value }) as any
-    notes.value = (resp.notes || []).filter((n: any) =>
-      n.factors?.includes(factorName.value)
-    )
-  } catch(e) { notes.value = [] }
-}
-
-async function saveNote() {
-  if (!newNoteText.value.trim()) return
-  noteSubmitting.value = true
-  try {
-    const stats = result.value?.ic_stats || {}
-    const rs = result.value?.stats || {}
-    await notesApi.create({
-      factors: [factorName.value],
-      notes: newNoteText.value.trim(),
-      tags: newNoteTags.value.split(',').map(t => t.trim()).filter(Boolean),
-      title: `Note on ${factorName.value}`,
-      ic_mean: stats.ic_mean,
-      ic_ir: stats.ic_ir,
-      sharpe: rs.ls_sharpe,
-      annual_return: rs.ls_annualized,
-      max_drawdown: rs.max_drawdown,
-    })
-    newNoteText.value = ''
-    newNoteTags.value = ''
-    await loadNotes()
-  } catch(e: any) {
-    alert('Failed to save note: ' + (e?.response?.data?.detail || 'Unknown'))
-  } finally { noteSubmitting.value = false }
-}
-
-async function deleteNote(noteId: string) {
-  try {
-    await notesApi.delete(noteId)
-    await loadNotes()
-  } catch(e) { /* ignored */ }
-}
-
-// Load notes when result loads
 const origRenderAllCharts = function() { /* placeholder */ }
 
 let icChart: echarts.ECharts | null = null
@@ -191,7 +135,7 @@ const tabs = [
   { id: 'economic', label: '💰 Economic', sections: ['sec-economic'] },
   { id: 'stability', label: '📈 Stability', sections: ['sec-decay', 'sec-robustness'] },
   { id: 'advanced', label: '🔬 Advanced', sections: ['sec-industry-ic', 'sec-rolling', 'sec-regime', 'sec-stress'] },
-  { id: 'more', label: '⋯ More', sections: ['sec-peer', 'sec-diagnostics', 'sec-comparison', 'sec-notes'] },
+  { id: 'more', label: '⋯ More', sections: ['sec-peer', 'sec-diagnostics', 'sec-comparison'] },
 ]
 const activeTab = ref('ic')
 const loadedTabs = ref(new Set<string>(['ic'])) // lazy load
@@ -214,7 +158,6 @@ const sections = ref([
   { id: 'sec-peer', label: 'Peer Correlation' },
   { id: 'sec-diagnostics', label: 'Factor Diagnostics' },
   { id: 'sec-comparison', label: 'Top Factors' },
-  { id: 'sec-notes', label: 'Notes' },
 ])
 const activeSection = ref('sec-ic')
 
@@ -456,7 +399,7 @@ async function runAnalysis() {
 
 watch(() => [route.params.factor, route.query.lib], () => { runAnalysis() })
 
-onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); loadNotes(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize); window.addEventListener('scroll', updateActiveSection);
+onMounted(() => { runAnalysis(); loadFactorList(); loadDecayTrend(); window.addEventListener('keydown', handleKeydown); window.addEventListener('resize', handleResize); window.addEventListener('scroll', updateActiveSection);
   // Auto-scroll to hash section (e.g., #sec-industry-ic from Screening)
   if (window.location.hash) {
     nextTick(() => setTimeout(() => scrollToSection(window.location.hash.slice(1)), 2000))
@@ -732,12 +675,8 @@ function handleResize() {
           {{ showSettings ? '▲ Settings' : '⚙️ Settings' }}
         </button>
         <button class="btn btn-sm" @click="router.push('/factor-screening')" title="Screening">Screening</button>
-        <button class="btn btn-sm" @click="router.push('/factor-correlation')" title="Correlation Matrix">Correlation</button>
-        <button class="btn btn-sm" @click="runBacktest">Backtest</button>
         <button class="btn btn-sm" @click="router.push({ path: '/factor-risk', query: { factor: factorName } })" title="Risk & Validation">🛡️ Risk</button>
-        <button class="btn btn-primary btn-sm" @click="createPortfolio">+ Portfolio</button>
         <button class="btn btn-sm" @click="exportReport" :disabled="!result" title="Export analysis report">📄 Export</button>
-        <button class="btn btn-sm" @click="showNotes = !showNotes" title="Research Notes">📝 Notes</button>
       </div>
     </div>
 
@@ -1185,36 +1124,6 @@ function handleResize() {
       </div>
       <div v-else class="card"><div class="empty">Loading top factors...</div></div>
 
-      <!-- ═══ Research Notes ═══ -->
-      <div id="sec-notes" class="section-title" style="cursor: pointer" @click="showNotes = !showNotes">
-        📝 Research Notes <span style="font-weight: normal; text-transform: none; font-size: 11px;">({{ notes.length }}) {{ showNotes ? '▲' : '▼' }}</span>
-      </div>
-      <template v-if="showNotes">
-        <div class="card" style="margin-bottom: 12px;">
-          <textarea v-model="newNoteText" class="note-textarea" placeholder="Write research notes for this factor..."></textarea>
-          <div style="display: flex; gap: 8px; margin-top: 6px;">
-            <input v-model="newNoteTags" class="note-tag-input" placeholder="Tags (comma separated)" />
-            <button class="btn btn-xs btn-primary" :disabled="noteSubmitting || !newNoteText.trim()" @click="saveNote">{{ noteSubmitting ? 'Saving...' : 'Save Note' }}</button>
-          </div>
-        </div>
-        <div v-for="note in notes" :key="note.id" class="card note-card">
-          <div class="note-header">
-            <span class="note-date">{{ note.created_at?.slice(0, 16).replace('T', ' ') || '' }}</span>
-            <div style="display: flex; gap: 4px; align-items: center;">
-              <span v-if="note.tags?.length" class="note-tags">{{ note.tags.join(', ') }}</span>
-              <button class="btn btn-xs btn-danger" @click="deleteNote(note.id)" title="Delete note">×</button>
-            </div>
-          </div>
-          <div class="note-body">{{ note.notes }}</div>
-          <div v-if="note.ic_mean != null || note.sharpe" class="note-metrics">
-            <span v-if="note.ic_mean != null">IC: {{ (note.ic_mean * 100).toFixed(2) }}%</span>
-            <span v-if="note.ic_ir != null">· IR: {{ note.ic_ir.toFixed(2) }}</span>
-            <span v-if="note.sharpe">· Sharpe: {{ note.sharpe.toFixed(2) }}</span>
-            <span v-if="note.annual_return != null">· Ann: {{ (note.annual_return * 100).toFixed(2) }}%</span>
-          </div>
-        </div>
-        <div v-if="!notes.length" class="card"><div class="empty">No notes yet. Write your first research note above.</div></div>
-      </template>
       </div> <!-- End More tab -->
     </template>
   </div>

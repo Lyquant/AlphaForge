@@ -1,110 +1,16 @@
-"""Factor custom routes — correlation matrix, custom factor, analysis jobs, factor detail."""
+"""Factor custom routes — custom factor, analysis jobs."""
 
 import json
 import logging
 from datetime import datetime
 from typing import Optional
 
-import numpy as np
-import pandas as pd
 from fastapi import APIRouter, HTTPException
 
-from backend.factors.models import CorrelationRequest, AnalysisJobCreate
+from backend.factors.models import AnalysisJobCreate
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-
-@router.post("/correlation-matrix")
-def compute_factor_correlation(req: CorrelationRequest):
-    """Compute pairwise Spearman correlation matrix for a set of factors.
-
-    Loads factor values from factor_values, aligns by (date, instrument),
-    flattens to per-factor vectors, and computes spearmanr for each pair.
-    """
-    from backend.core.db import query
-    import json
-    import pandas as pd
-
-    # Resolve stock pool symbols
-    pool_symbols: list[str] = []
-    if req.stock_pool:
-        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (req.stock_pool, req.stock_pool))
-        if pool_rows:
-            pool_symbols = json.loads(pool_rows[0]["symbols"]) if isinstance(pool_rows[0]["symbols"], str) else []
-
-    # Build date filter
-    date_clause = ""
-    date_params: list = []
-    if req.start_date:
-        date_clause += " AND date >= %s"
-        date_params.append(req.start_date)
-    if req.end_date:
-        date_clause += " AND date <= %s"
-        date_params.append(req.end_date)
-
-    # Load factor values — one query per factor to avoid huge IN clause blowup
-    # Limit to 500 instruments to keep computation tractable
-    all_factor_data: dict[str, pd.DataFrame] = {}
-    for fname in req.factors:
-        sym_filter = ""
-        params: list = [fname]
-        if pool_symbols:
-            sym_filter = " AND instrument = ANY(%s)"
-            params.append(pool_symbols[:500])
-        params.extend(date_params)
-
-        rows = query(
-            f"SELECT instrument, date, factor_value FROM factor_values "
-            f"WHERE factor_name = %s{sym_filter}{date_clause} ORDER BY date, instrument",
-            tuple(params),
-        )
-        if not rows:
-            continue
-        df = pd.DataFrame(rows)
-        df["date"] = pd.to_datetime(df["date"])
-        all_factor_data[fname] = df.set_index(["date", "instrument"])["factor_value"]
-
-    if len(all_factor_data) < 2:
-        return {"error": "Insufficient data — need at least 2 factors with values", "matrix": [], "factor_names": []}
-
-    # Find common indices across all factors
-    common_idx = None
-    for df in all_factor_data.values():
-        if common_idx is None:
-            common_idx = df.index
-        else:
-            common_idx = common_idx.intersection(df.index)
-
-    if common_idx is None or len(common_idx) < 10:
-        return {"error": f"Insufficient common observations ({len(common_idx) if common_idx is not None else 0}), need >= 10", "matrix": [], "factor_names": []}
-
-    # Build aligned matrix: factors × observations
-    factor_names = sorted(all_factor_data.keys())
-    n = len(factor_names)
-    m = len(common_idx)
-
-    from scipy.stats import spearmanr
-
-    matrix = [[0.0] * n for _ in range(n)]
-    for i in range(n):
-        matrix[i][i] = 1.0
-        for j in range(i + 1, n):
-            vi = all_factor_data[factor_names[i]].loc[common_idx].dropna()
-            vj = all_factor_data[factor_names[j]].loc[common_idx].dropna()
-            common = vi.index.intersection(vj.index)
-            if len(common) < 5:
-                continue
-            corr, _ = spearmanr(vi.loc[common].values, vj.loc[common].values)
-            if not np.isnan(corr):
-                matrix[i][j] = round(float(corr), 3)
-                matrix[j][i] = round(float(corr), 3)
-
-    return {
-        "matrix": matrix,
-        "factor_names": factor_names,
-        "n_observations": m,
-    }
 
 
 # ── Analysis Jobs ───────────────────────────────────────────────────

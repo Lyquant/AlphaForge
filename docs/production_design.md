@@ -33,15 +33,15 @@
 
 ### Design Pattern
 - **list→detail with persistent jobs**: Every analysis type saves results to DB, shows history list, click to view saved result
-- **ResearchWorkflowNav**: 6-stage navigation on every page (Compute→Screen→Analyze→Portfolio→Validate→Production)
+- **ResearchWorkflowNav**: stage navigation on every page (Compute→Screen→Analyze→Validate→Production)
 - **AnalysisQuickJump**: Cross-page navigation component
 - **Filter presets + favorites**: Save named filter configs, star important factors
 - **useListData/usePolling composables**: Free search, pagination, auto-refresh
 
 ### Strengths
-- 11 analysis types, all following consistent pattern
+- Single-factor analysis types, all following a consistent pattern
 - Factor screening is best-in-class with multi-dimensional filtering
-- Robust validation (walk-forward, risk metrics, multiple testing)
+- Robust validation (walk-forward, risk metrics, stress testing)
 - Publish-to-production workflow (discovery→evaluation→backtest→approved→production)
 
 ### Remaining Gaps
