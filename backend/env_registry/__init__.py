@@ -1,1 +1,0 @@
-"""Training environment config registry."""

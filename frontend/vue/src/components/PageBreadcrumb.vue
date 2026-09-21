@@ -20,7 +20,6 @@ const navMap: Record<string, { label: string; parent?: string; actions?: Array<{
   'FactorAttributionAnalysis': { label: 'Factor Attribution', parent: '/factor-screening' },
   'WeightOptimizationAnalysis': { label: 'Weight Optimization', parent: '/factor-screening' },
   'FactorRiskAnalysis': { label: 'Risk Analysis', parent: '/factor-screening' },
-  'FactorTesting': { label: 'Factor Testing', parent: '/factor-screening' },
   'FactorStats': { label: 'Statistical Testing', parent: '/factor-screening' },
   'RollingICAnalysis': { label: 'Rolling IC', parent: '/factor-screening' },
   'RegimeAnalysis': { label: 'Market Regime', parent: '/factor-screening' },
@@ -31,7 +30,6 @@ const navMap: Record<string, { label: string; parent?: string; actions?: Array<{
   'FactorMonitoring': { label: 'Monitoring', parent: '/factor-screening' },
   'FactorNotes': { label: 'Research Notes' },
   'FactorPools': { label: 'Factor Pools' },
-  'FactorMining': { label: 'Factor Mining' },
   'FactorEditor': { label: 'Factor Editor' },
 }
 

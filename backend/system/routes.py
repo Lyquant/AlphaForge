@@ -55,22 +55,6 @@ class GPUInfo(BaseModel):
     temperature_c: int
 
 
-class RunningTask(BaseModel):
-    task_id: str
-    worker_id: str
-    progress: float
-    status: str
-    assigned_at: str | None = None
-    interim_metrics: dict | None = None
-
-
-class QueuedTask(BaseModel):
-    task_id: str
-    status: str
-    priority: int = 0
-    params: dict | None = None
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -224,28 +208,6 @@ async def system_gpus():
             temperature_c=g["temperature_c"],
         ))
     return result
-
-
-@router.get("/running-tasks")
-async def running_tasks():
-    """Return currently running tasks."""
-    try:
-        from backend.tasks.routes import list_tasks
-        running = [t for t in list_tasks(None, "running")]
-        return {"tasks": running, "total": len(running)}
-    except (ImportError, ModuleNotFoundError):
-        return {"tasks": [], "total": 0}
-
-
-@router.get("/queued-tasks")
-async def queued_tasks():
-    """Return queued tasks."""
-    try:
-        from backend.tasks.routes import list_tasks
-        queued = [t for t in list_tasks(None, "queued")]
-        return {"tasks": queued, "total": len(queued)}
-    except (ImportError, ModuleNotFoundError):
-        return {"tasks": [], "total": 0}
 
 
 @router.post("/migrate")

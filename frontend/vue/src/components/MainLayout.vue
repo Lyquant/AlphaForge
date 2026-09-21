@@ -63,10 +63,6 @@ async function handleLogout() {
 
 const topMenuItems = [
   { label: 'Factors', path: '/factor', module: 'factor' },
-  { label: 'ML', path: '/ml', module: 'ml' },
-  { label: 'Strategies', path: '/strategies', module: 'ml' },
-  { label: 'Tasks', path: '/tasks', module: 'ml' },
-  { label: 'Trading', path: '/trading', module: 'trading' },
   { label: 'Data', path: '/data', module: 'data' },
   { label: 'System', path: '/system', module: 'system' },
 ]
@@ -97,12 +93,10 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
     { title: 'Research', items: [
       { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
       { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
-      { key: 'FactorMining', label: 'Factor Mining', path: '/factor-mining', icon: 'mining' },
       { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
     ] },
     { title: 'Single Factor', items: [
       { key: 'FactorScreening', label: 'Factor Analysis', path: '/factor-screening', icon: 'data' },
-      { key: 'FactorTesting', label: 'Factor Testing', path: '/factor-testing', icon: 'experiments' },
       { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'history' },
       { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'overview' },
     ] },
@@ -129,32 +123,6 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorMonitoring', label: 'Monitoring', path: '/factor-monitoring', icon: 'health' },
       { key: 'FactorNotes', label: 'Research Notes', path: '/factor-notes', icon: 'workspace' },
       { key: 'FactorComputeJobs', label: 'Compute Jobs', path: '/factor-compute-jobs', icon: 'kanban' },
-    ] },
-  ],
-  '/strategies': [
-    { title: 'Management', items: [
-      { key: 'StrategyHub', label: 'All Strategies', path: '/strategies', icon: 'strategies' },
-      { key: 'StrategyBuilder', label: 'Create Strategy', path: '/strategies/create', icon: 'factory' },
-    ] },
-  ],
-  '/ml': [
-    { title: 'Training', items: [
-      { key: 'MLExperiments', label: 'ML Experiments', path: '/experiments', icon: 'experiments' },
-      { key: 'MLExperimentComparison', label: 'ML Compare', path: '/experiment-compare', icon: 'compare' },
-      { key: 'MLTrainingEnvs', label: 'ML Training Envs', path: '/training-envs', icon: 'env' },
-    ] },
-  ],
-  '/tasks': [
-    { title: '', items: [
-      { key: 'TasksQueue', label: 'Task Queue', path: '/tasks', icon: 'models' },
-      { key: 'Pipeline', label: 'Pipeline', path: '/pipeline', icon: 'pipeline' },
-      { key: 'Workers', label: 'Workers', path: '/workers', icon: 'env' },
-    ] },
-  ],
-  '/trading': [
-    { title: 'Accounts', items: [
-      { key: 'TradingAccounts', label: 'All Accounts', path: '/trading/accounts', icon: 'health' },
-      { key: 'TradingStrategies', label: 'Deployed Strategies', path: '/trading/strategies', icon: 'compare' },
     ] },
   ],
   '/data': [
@@ -189,33 +157,12 @@ const filteredSidebarItems = computed(() => {
 })
 
 const activeKey = computed(() => {
-  if (route.path.startsWith('/task/')) return 'TasksQueue'
-  if (route.path.startsWith('/training/')) return 'MLExperiments'
-  if (route.path.startsWith('/model/')) return 'MLModels'
-  if (route.path.startsWith('/strategy/')) return 'MLStrategies'
-  if (route.path.startsWith('/trading/accounts/')) return 'TradingAccounts'  // detail highlights parent
-  if (route.path === '/trading/accounts') return 'TradingAccounts'
-  if (route.path === '/trading/strategies') return 'TradingStrategies'
-  if (route.path === '/workers') return 'Workers'
-  if (route.path === '/pipeline') return 'Pipeline'
-  if (route.path === '/tasks') return 'TasksQueue'
-  if (route.path.startsWith('/monitor') || route.path.startsWith('/schedule') || route.path.startsWith('/pipeline')) return 'TasksQueue'
-  // ML pages
-  if (route.path === '/experiment-compare') return 'MLExperimentComparison'
-  if (route.path === '/experiments') return 'MLExperiments'
-  if (route.path === '/models') return 'MLModels'
-  if (route.path === '/training-envs') return 'MLTrainingEnvs'
-  // Strategy Layer
-  if (route.path === '/strategies') return 'StrategyHub'
-  if (route.path.startsWith('/strategies/')) return 'StrategyHub'  // detail or build highlights Hub
-  if (route.path === '/strategies/create') return 'StrategyBuilder'
   // Factor pages — order matters: specific paths before catch-all
   // Factor Analysis pages
   if (route.path === '/fama-macbeth') return 'FamaMacBethAnalysis'
   if (route.path === '/factor-attribution') return 'FactorAttributionAnalysis'
   if (route.path === '/weight-optimization') return 'WeightOptimizationAnalysis'
   if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
-  if (route.path === '/factor-testing') return 'FactorTesting'
   if (route.path === '/factor-monitoring') return 'FactorMonitoring'
   if (route.path === '/factor-notes') return 'FactorNotes'
   if (route.path === '/factor-walk-forward') return 'WalkForwardValidation'
@@ -224,7 +171,6 @@ const activeKey = computed(() => {
   if (route.path === '/rolling-ic') return 'RollingICAnalysis'
   if (route.path === '/factor-regime-analysis') return 'RegimeAnalysis'
   if (route.path === '/factor-compute-jobs') return 'FactorComputeJobs'
-  if (route.path === '/factor-strategies' || route.path.startsWith('/factor-strategy/')) return 'FactorStrategies'
   if (route.path === '/factor-combination') return 'FactorCombination'
   if (route.path === '/factor-group-backtest') return 'FactorGroupBacktest'
   if (route.path === '/factor-pools') return 'FactorPools'
@@ -232,9 +178,6 @@ const activeKey = computed(() => {
   if (route.path === '/factor-correlation') return 'FactorCorrelation'
   if (route.path === '/factor-comparison') return 'FactorComparison'
   if (route.path === '/factor-screening') return 'FactorScreening'
-  if (route.path === '/factor-mining' || route.path.startsWith('/factor-mining/')) {
-    return 'FactorMining'  // detail page highlights parent Mining
-  }
   if (route.path === '/factor-registry') return 'FactorRegistry'
   if (route.path.startsWith('/factor/')) {
     return 'FactorRegistry'  // /factor/:factor and /factor/:factor/backtest → highlight parent Registry

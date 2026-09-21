@@ -12,29 +12,20 @@
 ┌────────────────────────────────────┐
 │       Backend (FastAPI, Linux)      │
 │  - Factor module (complete)        │
-│  - ML/Training module              │
-│  - Live Trading monitoring         │
-│  - Paper Trading simulation        │
+│  - Data ingestion & storage        │
 │  - System management               │
 └────────────────┬───────────────────┘
                  │ HTTP (pull)
                  ▼
 ┌────────────────────────────────────┐
-│    QMT Trading Terminal (Windows)   │
-│  - Real trade execution            │
-│  - Paper trade execution           │
-│  - Market data source              │
-└────────────────────────────────────┘
-                 │
-                 ▼
-┌────────────────────────────────────┐
-│    Training Worker (GPU machine)    │
-│  - RL, Qlib, Optuna, Factor envs   │
-│  - HTTP polling backend for tasks  │
+│    Market Data Sources              │
+│  - BaoStock (fetcher)              │
+│  - TuShare (validator)             │
+│  - AkShare (financial + fallback)  │
 └────────────────────────────────────┘
 ```
 
-**Key Design Principle**: Real trading execution happens ONLY on the QMT terminal. The backend/frontend handles configuration, monitoring, and analysis — never direct order execution.
+**Key Design Principle**: The platform is a research system. It ingests historical market data, computes and evaluates factors, and runs factor backtests — it never places orders.
 
 ---
 
@@ -48,7 +39,7 @@
 - **useListData/usePolling composables**: Free search, pagination, auto-refresh
 
 ### Strengths
-- 13+ analysis types, all following consistent pattern
+- 11 analysis types, all following consistent pattern
 - Factor screening is best-in-class with multi-dimensional filtering
 - Robust validation (walk-forward, risk metrics, multiple testing)
 - Publish-to-production workflow (discovery→evaluation→backtest→approved→production)
@@ -56,109 +47,31 @@
 ### Remaining Gaps
 - No collaboration features (sharing, comments, audit trail)
 - FactorAnalysis page inconsistent (no job history, re-computes each load)
-- No real-time factor values for live trading
+- No factor versioning UI
 
 ---
 
-## 3. ML/Training Module — Grade: B (improved from C)
+## 3. Data Module — Grade: C+
 
 ### Architecture
-```
-Frontend (Experiments, TrainingDetail, ModelDetail, StrategyStudio)
-    ↓
-Backend (/api/tasks, /api/training/envs, /api/ml, /api/strategies)
-    ↓
-Worker (RL, Qlib, Optuna, Factor envs with GPU training)
-```
-
-### What Works
-- Worker: JWT auth, heartbeat, retry, GPU detection — solid
-- QlibEnv: Real LightGBM + Ridge training with backtest metrics
-- RLEnv: Real SB3 PPO/A2C training
-- StrategyStudio: Full 3-step wizard (create→backtest→deploy)
-- Task queue: PostgreSQL-backed, SELECT FOR UPDATE SKIP LOCKED
-- Model registry: Real artifact storage and retrieval
-
-### Bug Fixes Applied
-- task_stats(): Fixed TaskStats model field mismatch
-- Experiments.vue: Fixed response shape (array vs wrapped)
-- TrainingDetail.vue: Fixed back button target
-- ModelDetail.vue: Fixed Sharpe shown as percentage, replaced synthetic charts
-- TrainingEnvs.vue: Added missing testEnv endpoint
+- BaoStock is the primary source for daily bars, stock lists, and stock status; AkShare is the configured fallback and the source for financial reports
+- Sync jobs run as background threads; progress lives in an in-process state dict and each run is recorded in `sync_run_history`
+- Bars land in PostgreSQL (`daily_bars`), queried via psycopg2
+- Minute/tick ingestion is not implemented — factor research and backtesting are daily-frequency
 
 ### Remaining Gaps
-- No auto-refresh for running experiments (added polling)
-- No filter presets for experiments
-- Experiment comparison not wired from experiments list
-- Iteration tasks in service.py are in-memory (lost on restart)
+- TuShare validation is sampled, not exhaustive, so most rows remain `unchecked`; raising `sample_pct` costs rate-limit budget
+- No incremental-sync watermark; long ranges re-fetch in full
+- The validation gate covers a sample only; a mismatch is recorded but does not block or re-fetch the row
 
 ---
 
-## 4. Live Trading Module — Grade: B+ (improved from C+)
-
-### Architecture
-```
-QMT Terminal (real execution via xtquant)
-    ↓ QMT API (positions/orders/account)
-Backend qmt_fetcher (30s polling)
-    ↓ PostgreSQL (live_positions, live_orders, live_pnl, live_accounts)
-Frontend (LiveTrading, LiveTradingDetail)
-```
+## 4. System Module — Grade: B+
 
 ### What Works
-- Data flow: QMT → fetcher → DB → frontend (pull-based, resilient)
-- Connection health endpoint (terminal status + fetcher health)
-- Proxy caching for terminal passthrough (15s TTL)
-
-### Bug Fixes Applied
-- Order deduplication: INSERT → UPSERT (prevents 28k duplicate rows/day)
-- PnL snapshots: Now persisted on every fetch cycle (equity curve was empty)
-- Connection health UI: Shows terminal connectivity + data age in header
-- Alerting system: Connection drop/recovery + drawdown breach notifications
-
-### Remaining Gaps
-- No manual order entry UI
-- No risk limit configuration UI
-- 10s polling too slow for intraday (no WebSocket)
-- No order reconciliation
-
----
-
-## 5. Paper Trading Module — Grade: B+ (improved from C+)
-
-### Architecture
-```
-Backend paper_engine (factor signal computation + simulation)
-    ↓ PostgreSQL (paper_accounts, paper_orders, paper_positions, paper_pnl)
-Frontend (PaperTradingManage — canonical page)
-```
-
-### What Works
-- Factor portfolio deployment: one-click from research → paper
-- Historical backfill: full replay of available data
-- Live deploy: deploys to backend AND pushes config to QMT terminal
-- Strategy execution: daily rebalance with A-share rules (T+1, 100-lot, fees)
-
-### Bug Fixes Applied
-- T+1 compliance: Positions track buy_date, only sell if bought before today
-- Concurrency control: Per-account threading lock prevents read-modify-write races
-- Page deduplication: MyStrategies + PaperTrading → redirect to PaperTradingManage
-
-### Remaining Gaps
-- No paper vs live comparison view
-- No transaction cost breakdown
-- No benchmark comparison (CSI 300 overlay)
-- No strategy config versioning
-
----
-
-## 6. System Module — Grade: B+
-
-### What Works
-- Health monitoring: 4 components checked (server, DB, QMT, workers)
+- Health monitoring: server + database + registered endpoints
 - Settings center: 3 tabs (Data/Factor/System), 30+ configurable parameters
-- User management: RBAC with per-module permissions
-- Worker JWT auth: Per-node identity, 24h expiry
+- User management: RBAC with per-module permissions (factor, data, system)
 
 ### Remaining Gaps
 - No audit log for settings changes
@@ -167,28 +80,25 @@ Frontend (PaperTradingManage — canonical page)
 
 ---
 
-## 7. Production Readiness Summary
+## 5. Production Readiness Summary
 
-| Module | Before | After | Critical Issues Fixed |
-|--------|--------|-------|----------------------|
-| Factor | B+ | B+ | Workflow API, SQL injection fix |
-| ML | C | B | QlibEnv real training, charts, stats fix |
-| Live | C+ | B+ | Order dedup, PnL, alerts, connection UI |
-| Paper | C+ | B+ | T+1 compliance, concurrency lock, dedup |
-| System | B | B+ | Settings center, migration fixes |
-| Data | C | C+ | Sync works, settings unified |
+| Module | Grade | Notes |
+|--------|-------|-------|
+| Factor | B+ | Workflow API, SQL injection fix |
+| Data | C+ | Sync works, settings unified, daily-frequency only |
+| System | B+ | Settings center, migration fixes |
 
 ### Remaining P1/P2 Items
 1. Factor documentation system
 2. Collaboration features (sharing, comments)
-3. WebSocket for real-time trading updates
-4. Paper vs live comparison view
-5. Factor versioning UI
+3. Factor versioning UI
+4. Incremental sync watermark
+5. Full-coverage validation (currently sampled)
 
 ---
 
-## 8. Test Coverage
+## 6. Test Coverage
 
-- **77 unit tests** passing (imports, structure, business logic)
-- **7 runtime tests** passing (API endpoint verification against production)
-- Tests verify: QlibEnv training, task_stats SQL, SQL injection fix, paper locks, order dedup, alerting, T+1, workflow
+- Unit tests under `backend/factors/tests/` and `backend/core/tests/`
+- Covers factor evaluator, combiner, orchestrator, pipeline, synthesizer, and DB layer
+- Runtime tests via `scripts/test_production.sh` (public API endpoints against a deployed server)

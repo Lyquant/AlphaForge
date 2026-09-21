@@ -15,7 +15,8 @@ async def list_schedules():
 
     # 1. Auto Sync
     try:
-        from backend.data_sources.routes import get_sync_status, _get_section
+        from backend.data_sources.routes import get_sync_status
+        from backend.system.settings import _get_section
         sync = get_sync_status()
         data = _get_section("data")
         schedule = data.get("schedule", {})
@@ -33,46 +34,32 @@ async def list_schedules():
                 "sync_on_weekend": schedule.get("sync_on_weekend", False),
                 "sync_on_startup": schedule.get("sync_on_startup", True),
                 "daily_auto_sync": freqs.get("daily", {}).get("auto_sync", True),
-                "minute_auto_sync": freqs.get("minute", {}).get("auto_sync", True),
             },
         })
     except Exception as e:
         tasks.append({"name": "Auto Sync", "type": "data_sync", "status": f"error: {e}"})
 
-    # 2. QMT Fetcher
+    # 2. Health Monitor
     try:
-        from backend.live_trading.qmt_fetcher import (
-            _last_fetch, _last_success, _error_count,
-        )
-        import time
-        now = time.time()
-        tasks.append({
-            "name": "QMT Fetcher",
-            "type": "qmt_fetch",
-            "running": True,  # Always running if started
-            "last_fetch": _last_fetch,
-            "last_success": _last_success,
-            "consecutive_errors": _error_count,
-            "seconds_since_fetch": round(now - _last_fetch, 0) if _last_fetch else None,
-        })
-    except Exception as e:
-        tasks.append({"name": "QMT Fetcher", "type": "qmt_fetch", "status": f"error: {e}"})
+        from datetime import datetime, timezone
 
-    # 3. Health Monitor
-    try:
-        from backend.system.health import _last_refresh, _last_health
+        from backend.system.health import _last_refresh
         tasks.append({
             "name": "Health Monitor",
             "type": "health_check",
             "running": True,
-            "last_refresh": _last_refresh.isoformat() if _last_refresh else None,
+            "last_refresh": (
+                datetime.fromtimestamp(_last_refresh, tz=timezone.utc).isoformat()
+                if _last_refresh
+                else None
+            ),
         })
     except Exception as e:
         tasks.append({"name": "Health Monitor", "type": "health_check", "status": f"error: {e}"})
 
-    # 4. Stale Task Reclaimer
+    # 3. Stale Compute Reclaimer
     tasks.append({
-        "name": "Stale Task Reclaimer",
+        "name": "Stale Compute Reclaimer",
         "type": "stale_reclaim",
         "running": True,
         "interval": "60s",

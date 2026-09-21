@@ -1,10 +1,8 @@
 # AlphaForge - Makefile
 #
 # Usage:
-#   make setup-venvs     Create conda environments (af-backend, af-worker)
+#   make setup-venvs     Create conda environment (af-backend)
 #   make dev-backend     Start backend server (port 8200)
-#   make dev-worker      Start training worker
-#   make dev-all         Start both backend and worker
 #   make install         Install dependencies
 #   make lint            Run ruff check
 #   make format          Run ruff format + fix
@@ -16,12 +14,8 @@
 #   make deploy-backend  Deploy backend to remote server
 #   make deploy-frontend Deploy frontend to remote server
 #   make deploy-all      Deploy backend + frontend
-#   make deploy-worker   Deploy training worker
-#   make deploy-trading  Deploy trading terminal
-#   make deploy-all      Deploy all ends (backend + frontend + trading)
-#   make factor-pipeline Run factor mining → screening → backtest → output strategy config
 
-.PHONY: setup-venvs dev-backend dev-worker dev-all install lint format typecheck check test test-cov clean deploy-backend deploy-frontend deploy-all deploy-worker deploy-trading factor-pipeline
+.PHONY: setup-venvs dev-backend install lint format typecheck check test test-cov clean deploy-backend deploy-frontend deploy-all
 
 # ── Development ──
 
@@ -29,13 +23,8 @@ setup-venvs:
 	bash scripts/setup_venvs.sh
 
 dev-backend:
-	bash scripts/start_backend.sh
-
-dev-worker:
-	bash scripts/start_worker.sh
-
-dev-all:
-	bash scripts/start_all.sh
+	conda run -n af-backend env PYTHONPATH=. DEV_MODE=true \
+		uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
 
 # ── Dependencies ──
 
@@ -83,15 +72,4 @@ deploy-backend:
 deploy-frontend:
 	bash scripts/deploy_frontend.sh
 
-deploy-worker:
-	bash scripts/deploy_worker.sh
-
-deploy-trading:
-	bash scripts/deploy_trading.sh
-
-deploy-all: deploy-backend deploy-frontend deploy-trading
-
-# ── Factor Pipeline ──
-
-factor-pipeline:
-	PYTHONPATH=. python -m backend.scripts.factor_pipeline
+deploy-all: deploy-backend deploy-frontend

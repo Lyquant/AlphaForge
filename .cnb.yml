@@ -1,5 +1,5 @@
 # AlphaForge CI/CD Pipeline — CNB
-# Deploy is now done via direct SSH: make deploy-backend / deploy-frontend / deploy-trading
+# Deploy is now done via direct SSH: make deploy-backend / make deploy-frontend
 # See .deploy.env.example for configuration.
 
 # ── main 分支：CI 检查 + Issue 自动联动 ──
@@ -11,7 +11,7 @@ main:
           script: |
             apt-get update -qq && apt-get install -y -qq python3-pip
             pip3 install ruff 2>/dev/null || true
-            ruff check backend/ worker/ --exclude __pycache__ || true
+            ruff check backend/ --exclude __pycache__ || true
 
         # commit message 含 fix #N / close #N 时自动关闭 Issue
         - name: update-issue

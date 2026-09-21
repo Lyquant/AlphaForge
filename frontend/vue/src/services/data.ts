@@ -1,26 +1,5 @@
 import api from './client'
 
-export const paperApi = {
-  createAccount: (data: object) => api.post('/paper/accounts', data),
-  listAccounts: () => api.get('/paper/accounts').then(r => (r as any) as any[]),
-  listStrategies: () => api.get('/paper/strategies').then(r => (r as any) as any),
-  getAccount: (id: string) => api.get(`/paper/accounts/${id}`),
-  assignStrategies: (id: string, strategyIds: string[]) => api.post(`/paper/accounts/${id}/strategies`, { strategy_ids: strategyIds }),
-  setUniverse: (id: string, symbols: string[]) => api.post(`/paper/accounts/${id}/universe`, { symbols }),
-  setStockPool: (id: string, stockPoolId: string) => api.post(`/paper/accounts/${id}/stock_pool`, { stock_pool_id: stockPoolId }),
-  stop: (id: string) => api.post(`/paper/accounts/${id}/stop`),
-  start: (id: string) => api.post(`/paper/accounts/${id}/start`),
-  delete: (id: string) => api.delete(`/paper/accounts/${id}`),
-  getEquity: (id: string) => api.get(`/paper/accounts/${id}/equity`),
-  getOrders: (id: string, limit?: number) => api.get(`/paper/accounts/${id}/orders`, { params: { limit } }),
-  getPositions: (id: string) => api.get(`/paper/accounts/${id}/positions`),
-  deployFactor: (id: string, data: { factors: string[]; stock_pool?: string; method?: string; top_n?: number }) => api.post(`/paper/accounts/${id}/deploy`, data),
-  execute: (id: string) => api.post(`/paper/accounts/${id}/execute`),
-  backfill: (id: string) => api.post(`/paper/accounts/${id}/backfill`),
-  getStatus: (id: string) => api.get(`/paper/accounts/${id}/status`),
-  getSignals: (id: string) => api.get(`/paper/accounts/${id}/signals`),
-}
-
 export const syncApi = {
   trigger: (frequency: string) => api.post('/data/sync', { frequency }),
   status: () => api.get('/data/sync-status').then(r => (r as any) as any[]),
@@ -44,7 +23,7 @@ export const poolsApi = {
   removeSymbol: (id: string, symbol: string) => api.delete(`/data/pools/${id}/symbols/${symbol}`),
   getStockStatus: (params?: { st?: boolean; suspended?: boolean; delisted?: boolean }) =>
     api.get('/data/pools/stock-status', { params }).then(r => (r as any) as { stocks: any[]; total: number }),
-  syncQMTPools: () => api.post('/data/pools/sync-qmt-pools').then(r => (r as any) as { pools: any[] }),
+  syncPools: () => api.post('/data/pools/sync-pools').then(r => (r as any) as { pools: any[] }),
 }
 
 export const financialApi = {

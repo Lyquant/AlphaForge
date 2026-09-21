@@ -2,8 +2,8 @@
  * Composable for periodic polling with automatic cleanup.
  *
  * Replaces the 7+ instances of manual setInterval + onMounted/onUnmounted
- * boilerplate across views (Overview, LiveTrading, PaperTrading, SystemHealth,
- * ComputeMonitor, FactorMining, FactorRegistry).
+ * boilerplate across views (DataOverview, SystemHealth, FactorMonitoring,
+ * FactorComputeJobs, FactorRegistry).
  *
  * Usage:
  *   const { start, stop, isActive } = usePolling(loadData, 15000)

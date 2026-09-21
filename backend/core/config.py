@@ -16,23 +16,14 @@ FUNDAMENTAL_DB = DATA_ROOT / "fundamental.db"
 METADATA_DIR = DATA_ROOT / "metadata"
 LOG_DIR = DATA_ROOT / "logs"
 
-# qlib integration
-QLIB_DATA_DIR = DATA_ROOT / "qlib"
-QLIB_PROVIDER_CONFIG = {
-    "provider_uri": str(QLIB_DATA_DIR),
-    "calendar_provider": "LocalCalendarProvider",
-    "instrument_provider": "LocalInstrumentProvider",
-    "feature_provider": "LocalFeatureProvider",
-    "expression_provider": "LocalExpressionProvider",
-    "dataset_provider": "LocalDatasetProvider",
-    "dataset_cache_dir": DATA_ROOT / "qlib_cache",
-}
-
 # Data source settings
 AKSHARE_MAX_RETRIES = 3
 AKSHARE_RETRY_DELAY = 2  # seconds
 AKSHARE_REQUEST_DELAY = 0.1  # seconds between requests
 BAOSTOCK_LOGIN_MAX_RETRIES = 2
+
+# TuShare requires an account token; without it validation degrades to skipped.
+TUSHARE_TOKEN_ENV = "TUSHARE_TOKEN"
 
 # Trading calendar
 TRADING_HOURS = {
@@ -101,98 +92,7 @@ class QualityConfig:
 stock_universe = StockUniverse()
 quality_config = QualityConfig()
 
-# Trading terminal connection (used by strategy deploy API)
-QMT_TERMINAL_URL = os.environ.get("QMT_TERMINAL_URL") or os.environ.get("QMT_URL", "http://localhost:9000")
-
-# Trading terminal API token — legacy static token, kept for backward compatibility.
-# New deployments should use JWT via TRADING_SECRET.
-# Read order: env var > PostgreSQL metadata table.
-def _get_trading_token() -> str:
-    env_token = os.environ.get("TRADING_API_TOKEN", "")
-    if env_token:
-        return env_token
-    try:
-        from backend.core.db import query
-        rows = query("SELECT value FROM metadata WHERE key = 'trading_api_token'")
-        if rows:
-            return rows[0]["value"]
-    except Exception:
-        pass
-    return ""
-
-
-def _get_backend_to_qmt_token() -> str:
-    """Generate a JWT token for backend→QMT requests.
-
-    The backend acts as a 'trading client' — generates its own JWT using
-    the same signing secret as the auth module. QMT validates it.
-
-    Token is cached in metadata table for reuse across restarts.
-    """
-    import time
-    try:
-        from backend.core.db import execute, query
-        # Check for existing valid token
-        rows = query("SELECT value FROM metadata WHERE key = 'backend_to_qmt_token'")
-        if rows:
-            token = rows[0]["value"]
-            # Quick check: if it's a JWT, verify expiry
-            if "." in token:
-                parts = token.split(".")
-                if len(parts) == 3:
-                    import base64, json
-                    try:
-                        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=="))
-                        if payload.get("exp", 0) > time.time() + 3600:  # Still valid for 1+ hour
-                            return token
-                    except Exception:
-                        pass
-
-        # Generate new token
-        auth_secret = os.environ.get("ALPHAFORGE_AUTH_SECRET")
-        if not auth_secret:
-            # Fallback to legacy static token
-            return _get_trading_token()
-
-        from itsdangerous import URLSafeTimedSerializer
-        s = URLSafeTimedSerializer(auth_secret, salt="alphaforge-auth-token")
-        max_age = 24 * 3600  # 24 hours
-        payload = {
-            "u": "backend:server",
-            "r": "backend",
-            "n": "backend",
-            "exp": int(time.time()) + max_age,
-        }
-        token = s.dumps(payload)
-        # Store for reuse
-        execute(
-            "INSERT INTO metadata (key, value) VALUES ('backend_to_qmt_token', %s) "
-            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-            (token,),
-        )
-        return token
-    except Exception:
-        return _get_trading_token()
-
-
-def get_qmt_headers() -> dict:
-    """Get headers for HTTP requests to QMT terminal.
-
-    Prefers legacy X-Api-Token for compatibility with QMT server.
-    JWT is not used because QMT server may not have the same auth secret configured.
-    """
-    # Use legacy X-Api-Token (most compatible)
-    token = _get_trading_token()
-    if token:
-        return {"X-Api-Token": token}
-    # Fallback to JWT if no legacy token
-    jwt_token = _get_backend_to_qmt_token()
-    if jwt_token and "." in jwt_token:  # Looks like a JWT
-        return {"Authorization": f"Bearer {jwt_token}"}
-    return {}
-
-
 def ensure_dirs():
     """确保所有数据目录存在"""
-    for d in [DAILY_DATA_DIR, MINUTE_DATA_DIR, METADATA_DIR, LOG_DIR, QLIB_DATA_DIR]:
+    for d in [DAILY_DATA_DIR, MINUTE_DATA_DIR, METADATA_DIR, LOG_DIR]:
         d.mkdir(parents=True, exist_ok=True)

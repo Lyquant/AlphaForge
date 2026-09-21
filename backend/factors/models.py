@@ -1,34 +1,12 @@
 """Shared Pydantic models for factor module routes.
 
 Extracted from duplicate definitions in:
-- routes_mining.py
 - routes_portfolio.py
 - routes_risk.py
 - routes_custom.py
 """
 
 from pydantic import BaseModel, Field
-
-
-# ── Mining & Testing ────────────────────────────────────────────────────
-
-class MiningJobCreate(BaseModel):
-    """Start a factor mining job."""
-    name: str
-    stock_pool: str = ""
-    min_abs_ic: float = 0.015
-    min_ir: float = 0.1
-    min_symbols: int = 50
-    train_ratio: float = 0.6
-
-
-class TestJobCreate(BaseModel):
-    """Run factor testing on existing factors."""
-    factors: list[str]
-    stock_pool: str = ""
-    start_date: str = ""
-    end_date: str = ""
-    benchmark: str = "000300"
 
 
 # ── Portfolio ────────────────────────────────────────────────────────────

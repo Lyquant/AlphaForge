@@ -6,7 +6,6 @@ Now backed by PostgreSQL with filesystem fallback.
 
 import json
 import logging
-from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -29,10 +28,6 @@ class FactorStrategyCreate(BaseModel):
 
 class FactorStrategyUpdate(BaseModel):
     code: str
-
-
-class FactorStrategyDeploy(BaseModel):
-    account_id: str
 
 
 # ── Endpoints ───────────────────────────────────────────────────────
@@ -212,68 +207,3 @@ async def delete_factor_strategy_endpoint(strategy_id: str):
     # Delete from filesystem
     delete_strategy(strategy_id)
     return {"ok": True, "deleted": strategy_id}
-
-
-@router.post("/{strategy_id}/deploy")
-async def deploy_factor_strategy(strategy_id: str, req: FactorStrategyDeploy):
-    """Deploy a factor strategy to a paper trading account.
-
-    1. Verifies strategy code exists
-    2. Links strategy to paper account
-    3. Runs initial backfill
-    """
-    from backend.strategies.factor_strategy_generator import load_strategy_code, load_strategy_config
-
-    code = load_strategy_code(strategy_id)
-    if not code:
-        # Try DB
-        from backend.core.db import execute_one
-        row = execute_one("SELECT code FROM factor_strategies WHERE id = %s", (strategy_id,))
-        if row:
-            code = row.get("code", "")
-        else:
-            raise HTTPException(status_code=404, detail=f"Strategy '{strategy_id}' code not found")
-
-    config = load_strategy_config(strategy_id) or {}
-
-    # Deploy to paper account
-    from backend.live_trading.paper_engine import PaperAccountState, _resolve_stock_pool
-    from backend.core.db import query
-    import pandas as pd
-
-    # Verify account exists
-    account_row = query("SELECT id, initial_capital FROM paper_accounts WHERE id = %s", (req.account_id,))
-    if not account_row:
-        raise HTTPException(status_code=404, detail=f"Paper account '{req.account_id}' not found")
-
-    # Deploy factors (use the same deploy logic as paper_engine)
-    from backend.live_trading.paper_engine import _backfill_account
-
-    # Save strategy config to account notes
-    strategy_config = {
-        "type": "factor_portfolio",
-        "strategy_id": strategy_id,
-        "factors": config.get("factors", []),
-        "stock_pool": config.get("stock_pool", ""),
-        "method": config.get("method", "equal_weight"),
-        "top_n": config.get("top_n", 3),
-        "deployed_at": datetime.now().isoformat(),
-    }
-    from backend.live_trading.paper_engine import PaperStrategyConfig
-    PaperStrategyConfig.save(req.account_id, strategy_config)
-
-    # Run backfill
-    backfill_config = {
-        "factors": config.get("factors", []),
-        "method": config.get("method", "equal_weight"),
-        "top_n": config.get("top_n", 3),
-        "stock_pool": config.get("stock_pool", ""),
-    }
-    backfill_result = _backfill_account(req.account_id, backfill_config)
-
-    return {
-        "status": "deployed",
-        "account_id": req.account_id,
-        "strategy_id": strategy_id,
-        "backfill": backfill_result,
-    }

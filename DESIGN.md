@@ -80,15 +80,11 @@ Data-center style dashboard for quantitative fund operations. Clean, information
 
 | Page | Route | Description |
 |------|-------|-------------|
-| 概览 | `#overview` | Portfolio summary, equity curve, factor IC, recent trades |
-| 运营监控 | `#operations` | Full pipeline status, training tasks, strategy states |
+| 概览 | `#overview` | Factor IC summary, recent analysis jobs |
 | DataForge | `#data-center` | Data source status, quality metrics |
 | ForgeCore | `#factor-workshop` | Factor IC rankings, analysis |
-| 策略管理 | `#strategy-mgmt` | Strategy control, params, pause/resume |
-| 训练监控 | `#training-monitor` | Training tasks, model registry |
 | 回测中心 | `#backtest-center` | Backtest results, trade records |
 | RiskForge | `#risk-control` | VaR, drawdown, risk exposure |
-| TradeForge | `#live-monitor` | Live positions, P&L, alerts |
 
 ## API Endpoints
 
@@ -119,7 +115,7 @@ Data-center style dashboard for quantitative fund operations. Clean, information
 - Single CDN dependency: Chart.js
 - FastAPI backend serving HTML + JSON API
 - SPA with client-side page switching (no router)
-- Auto-refresh every 30s on operations/training pages
+- Auto-refresh every 30s on operation pages
 - Mobile responsive with overlay sidebar
 
 ## Authentication

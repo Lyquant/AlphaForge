@@ -121,5 +121,4 @@ ANALYSIS_JOB_RETENTION_DAYS = _get_factor_setting("data_retention.analysis_job_r
 
 # ── Feature Flags ──
 ENABLE_INDUSTRY_NEUTRAL = _get_factor_setting("feature_flags.enable_industry_neutral", True)
-ENABLE_GENETIC_PROGRAMMING = _get_factor_setting("feature_flags.enable_genetic_programming", True)
 ENABLE_SSE_NOTIFICATIONS = _get_factor_setting("feature_flags.enable_sse_notifications", True)

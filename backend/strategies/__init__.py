@@ -1,10 +1,6 @@
-"""Strategies — strategy research framework.
+"""Factor strategies — generate and manage factor portfolio strategies.
 
 Directory structure:
-- framework/: Base classes, RL environments, trainers
-- user/: User-created strategies (each .py file = one strategy)
+- factor_strategy_generator.py: generates Python strategy code from a factor config
+- factor_strategies/: generated strategy files and template
 """
-
-from backend.strategies.framework.base import BaseStrategy, StrategyResult, BacktestResult
-
-__all__ = ["BaseStrategy", "StrategyResult", "BacktestResult"]

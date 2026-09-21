@@ -94,7 +94,7 @@ const syncingQMT = ref(false)
 async function doSyncQMTPools() {
   syncingQMT.value = true
   try {
-    const resp = await poolsApi.syncQMTPools()
+    const resp = await poolsApi.syncPools()
     const count = resp.pools?.length || 0
     alert(`Synced ${count} QMT pools`)
     await loadPools()

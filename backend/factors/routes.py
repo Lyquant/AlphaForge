@@ -6,7 +6,6 @@ Refactored from a single 6000+ line file into domain-specific modules:
 - routes_fundamental.py: Stock pools, factors-with-IC, data diagnostics, fundamental overview
 - routes_compute.py:    Factor compute (dispatch, cancel, progress, job history)
 - routes_analysis.py:   Single factor analysis, decay, batch analysis, analysis jobs, backtest
-- routes_mining.py:     Factor mining jobs, templates, factor testing
 - routes_portfolio.py:  Portfolio construction, strategy backtest, correlation matrix
 - routes_risk.py:       Transaction costs, walk-forward validation, risk analysis
 - routes_custom.py:     Custom factor, analysis jobs, factor detail endpoint
@@ -281,14 +280,6 @@ def _run_migrations():
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ,
                 duration_seconds REAL, error TEXT
             )"""),
-        ("factor_test_results", """
-            CREATE TABLE IF NOT EXISTS factor_test_results (
-                id TEXT PRIMARY KEY, factors JSONB NOT NULL DEFAULT '[]',
-                stock_pool TEXT DEFAULT '', benchmark TEXT DEFAULT '000300',
-                status TEXT DEFAULT 'pending', progress FLOAT DEFAULT 0,
-                metrics_json JSONB DEFAULT '[]', error TEXT DEFAULT '',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ
-            )"""),
         ("compute_jobs", """
             CREATE TABLE IF NOT EXISTS compute_jobs (
                 id TEXT PRIMARY KEY, library_id TEXT DEFAULT '', library_name TEXT DEFAULT '',
@@ -410,7 +401,6 @@ from backend.factors import (
     routes_fundamental,
     routes_live_gap,
     routes_management,
-    routes_mining,
     routes_notifications,
     routes_portfolio,
     routes_risk,
@@ -425,7 +415,6 @@ for sub in [
     routes_fundamental,  # MUST be before core: stock-pools, factors-with-ic, data-diagnostics
     routes_core,
     routes_compute,
-    routes_mining,
     routes_portfolio,
     routes_risk,
     routes_notifications, # notifications (read-only, no conflicts)

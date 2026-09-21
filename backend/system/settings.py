@@ -2,8 +2,8 @@
 
 Provides GET/PUT for all module-level settings stored in the
 `system_settings` table. Settings are grouped by section:
-- data:   QMT URL, sync schedules, retention, data source routing
-- factor: thread pools, analysis defaults, mining/portfolio/risk params, feature flags
+- data:   sync schedules, retention, data source routing
+- factor: thread pools, analysis defaults, portfolio/risk params, feature flags
 - system: timeouts, cleanup policies
 
 All settings merge DB-stored values with code defaults as fallback.
@@ -30,17 +30,24 @@ router = APIRouter(prefix="/api/system/settings", tags=["system-settings"])
 # ---------------------------------------------------------------------------
 
 _DEFAULT_DATA: dict[str, Any] = {
-    "qmt_url": "http://localhost:9000",
-    "stock_pool": "qmt_沪深A股",     # Default stock pool for data sync
+    "stock_pool": "沪深A股",     # Default stock pool for data sync
     "frequencies": {
         "daily":   {"auto_sync": True, "retention_days": 730},
         "minute":  {"auto_sync": True, "retention_days": 90},
         "tick":    {"auto_sync": False, "retention_days": 30},
     },
     "sources": {
-        "daily_bars":  {"primary": "qmt", "fallbacks": ["akshare", "baostock"]},
-        "minute_bars": {"primary": "qmt", "fallbacks": []},
+        "daily_bars":  {"primary": "baostock", "fallbacks": ["akshare"]},
         "fundamental": {"primary": "akshare", "fallbacks": ["baostock"]},
+        "stock_info":  {"primary": "baostock", "fallbacks": ["akshare"]},
+    },
+    "validation": {
+        "enabled": True,
+        "source": "tushare",
+        "sample_pct": 0.1,            # Fraction of symbols cross-checked per sync
+        "sample_max_symbols": 20,     # Hard cap to stay inside TuShare rate limits
+        "close_tolerance": 1e-3,      # Relative tolerance for close price
+        "volume_tolerance": 1e-3,     # Relative tolerance for volume
     },
     "schedule": {
         "sync_time_utc": "08:00",   # 16:00 CST = 08:00 UTC
@@ -73,13 +80,6 @@ _DEFAULT_FACTOR: dict[str, Any] = {
         "default_n_groups": 5,
         "default_community_top_n": 30,
     },
-    "mining": {
-        "min_abs_ic": 0.02,
-        "min_ir": 0.3,
-        "min_symbols": 50,
-        "train_ratio": 0.7,
-        "max_mine_candidates": 200,
-    },
     "portfolio": {
         "initial_capital": 1_000_000,
         "top_n": 30,
@@ -105,7 +105,6 @@ _DEFAULT_FACTOR: dict[str, Any] = {
     },
     "feature_flags": {
         "enable_industry_neutral": True,
-        "enable_genetic_programming": True,
         "enable_sse_notifications": True,
     },
     "data_retention": {
@@ -141,32 +140,6 @@ _DEFAULT_FACTOR: dict[str, Any] = {
     },
 }
 
-_DEFAULT_TRADING: dict[str, Any] = {
-    "qmt_fetcher": {
-        "fetch_interval_seconds": 30,
-        "alert_threshold_drawdown": -0.05,
-        "drawdown_cooldown_seconds": 3600,
-        "connection_alert_cooldown_seconds": 600,
-        "timeout_seconds": 10,
-    },
-    "paper": {
-        "cost_rate": 0.001,
-        "cash_buffer_pct": 0.05,
-        "top_n": 3,
-        "initial_capital": 1_000_000.0,
-    },
-    "risk_control": {
-        "max_order_amount": 500_000,
-        "max_position_ratio": 0.10,
-        "max_daily_loss": 50_000,
-        "max_positions": 20,
-    },
-    "proxy": {
-        "ttl_seconds": 15,
-        "timeout_seconds": 10,
-    },
-}
-
 _DEFAULT_BACKTEST: dict[str, Any] = {
     "initial_capital": 1_000_000.0,
     "cost": {
@@ -182,13 +155,6 @@ _DEFAULT_BACKTEST: dict[str, Any] = {
     },
 }
 
-_DEFAULT_WORKER: dict[str, Any] = {
-    "poll_interval_seconds": 3,
-    "heartbeat_interval_seconds": 30,
-    "max_errors": 20,
-    "task_timeout_seconds": 3600,
-}
-
 _DEFAULT_AUTH: dict[str, Any] = {
     "token_expiry_hours": 24,
     "token_expiry_remember_days": 7,
@@ -199,28 +165,18 @@ _DEFAULT_AUTH: dict[str, Any] = {
 
 _DEFAULT_SYSTEM: dict[str, Any] = {
     "compute_job_timeout_seconds": 1800,
-    "heartbeat_timeout_seconds": 120,
-    "poll_error_max": 20,
     "cleanup_policies": {
         "compute_log_retention_days": 30,
         "analysis_job_retention_days": 90,
         "minute_data_retention_days": 90,
         "daily_data_retention_days": 3650,
     },
-    "worker": {
-        "poll_interval_seconds": 3,
-        "heartbeat_interval_seconds": 30,
-        "max_errors": 20,
-        "task_timeout_seconds": 3600,
-    },
 }
 
 _DEFAULTS = {
     "data": _DEFAULT_DATA,
     "factor": _DEFAULT_FACTOR,
-    "trading": _DEFAULT_TRADING,
     "backtest": _DEFAULT_BACKTEST,
-    "worker": _DEFAULT_WORKER,
     "auth": _DEFAULT_AUTH,
     "system": _DEFAULT_SYSTEM,
 }
@@ -234,8 +190,16 @@ class FreqConfig(BaseModel):
     retention_days: int = 365
 
 class SourceConfig(BaseModel):
-    primary: str = "qmt"
+    primary: str = "baostock"
     fallbacks: list[str] = Field(default_factory=list)
+
+class ValidationSettings(BaseModel):
+    enabled: bool = True
+    source: str = "tushare"
+    sample_pct: float = Field(default=0.1, ge=0, le=1)
+    sample_max_symbols: int = Field(default=20, ge=0, le=500)
+    close_tolerance: float = Field(default=1e-3, ge=0, le=1)
+    volume_tolerance: float = Field(default=1e-3, ge=0, le=1)
 
 class SyncLimits(BaseModel):
     batch_size: int = Field(default=50, ge=1, le=500)
@@ -244,24 +208,23 @@ class SyncLimits(BaseModel):
     http_timeout_seconds: int = Field(default=30, ge=5, le=120)
 
 class DataSettings(BaseModel):
-    qmt_url: str = "http://localhost:9000"
-    stock_pool: str = "qmt_沪深A股"
+    stock_pool: str = "沪深A股"
     frequencies: dict[str, FreqConfig] = Field(default_factory=lambda: {
         "daily": FreqConfig(retention_days=730, auto_sync=True),
         "minute": FreqConfig(retention_days=90, auto_sync=True),
         "tick": FreqConfig(retention_days=30, auto_sync=False),
     })
     sources: dict[str, SourceConfig] = Field(default_factory=lambda: {
-        "daily_bars": SourceConfig(primary="qmt", fallbacks=["akshare", "baostock"]),
-        "minute_bars": SourceConfig(primary="qmt", fallbacks=[]),
+        "daily_bars": SourceConfig(primary="baostock", fallbacks=["akshare"]),
         "fundamental": SourceConfig(primary="akshare", fallbacks=["baostock"]),
+        "stock_info": SourceConfig(primary="baostock", fallbacks=["akshare"]),
     })
+    validation: ValidationSettings = Field(default_factory=ValidationSettings)
     schedule: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_DATA["schedule"]))
     sync_limits: SyncLimits = Field(default_factory=SyncLimits)
 
 class FeatureFlags(BaseModel):
     enable_industry_neutral: bool = True
-    enable_genetic_programming: bool = True
     enable_sse_notifications: bool = True
 
 class FactorSettings(BaseModel):
@@ -269,7 +232,6 @@ class FactorSettings(BaseModel):
     analysis_pool_workers: int = Field(default=3, ge=1, le=8)
     compute_job_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
     defaults: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["defaults"]))
-    mining: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["mining"]))
     portfolio: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["portfolio"]))
     risk: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["risk"]))
     walk_forward: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["walk_forward"]))
@@ -280,35 +242,6 @@ class FactorSettings(BaseModel):
     multiple_testing: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["multiple_testing"]))
     synthesis: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["synthesis"]))
     notifications: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["notifications"]))
-
-class QmtFetcherSettings(BaseModel):
-    fetch_interval_seconds: int = Field(default=30, ge=5, le=120)
-    alert_threshold_drawdown: float = Field(default=-0.05, ge=-1.0, le=0)
-    drawdown_cooldown_seconds: int = Field(default=3600, ge=60, le=86400)
-    connection_alert_cooldown_seconds: int = Field(default=600, ge=60, le=86400)
-    timeout_seconds: int = Field(default=10, ge=1, le=60)
-
-class PaperSettings(BaseModel):
-    cost_rate: float = Field(default=0.001, ge=0, le=0.1)
-    cash_buffer_pct: float = Field(default=0.05, ge=0, le=0.5)
-    top_n: int = Field(default=3, ge=1, le=100)
-    initial_capital: float = Field(default=1_000_000.0, ge=10000)
-
-class RiskControlSettings(BaseModel):
-    max_order_amount: float = Field(default=500_000, ge=1000)
-    max_position_ratio: float = Field(default=0.10, ge=0, le=1.0)
-    max_daily_loss: float = Field(default=50_000, ge=1000)
-    max_positions: int = Field(default=20, ge=1, le=100)
-
-class ProxySettings(BaseModel):
-    ttl_seconds: int = Field(default=15, ge=1, le=300)
-    timeout_seconds: int = Field(default=10, ge=1, le=60)
-
-class TradingSettings(BaseModel):
-    qmt_fetcher: QmtFetcherSettings = Field(default_factory=QmtFetcherSettings)
-    paper: PaperSettings = Field(default_factory=PaperSettings)
-    risk_control: RiskControlSettings = Field(default_factory=RiskControlSettings)
-    proxy: ProxySettings = Field(default_factory=ProxySettings)
 
 class CostSettings(BaseModel):
     commission_rate: float = Field(default=0.00025, ge=0, le=0.01)
@@ -326,12 +259,6 @@ class BacktestSettings(BaseModel):
     cost: CostSettings = Field(default_factory=CostSettings)
     engine: EngineSettings = Field(default_factory=EngineSettings)
 
-class WorkerSettings(BaseModel):
-    poll_interval_seconds: int = Field(default=3, ge=1, le=30)
-    heartbeat_interval_seconds: int = Field(default=30, ge=5, le=300)
-    max_errors: int = Field(default=20, ge=1, le=100)
-    task_timeout_seconds: int = Field(default=3600, ge=60, le=86400)
-
 class AuthSettings(BaseModel):
     token_expiry_hours: int = Field(default=24, ge=1, le=168)
     token_expiry_remember_days: int = Field(default=7, ge=1, le=30)
@@ -347,25 +274,19 @@ class CleanupPolicies(BaseModel):
 
 class SystemSettings(BaseModel):
     compute_job_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
-    heartbeat_timeout_seconds: int = Field(default=120, ge=30, le=600)
-    poll_error_max: int = Field(default=20, ge=1, le=100)
     cleanup_policies: CleanupPolicies = Field(default_factory=CleanupPolicies)
 
 class AllSettings(BaseModel):
     data: DataSettings
     factor: FactorSettings
-    trading: TradingSettings
     backtest: BacktestSettings
-    worker: WorkerSettings
     auth: AuthSettings
     system: SystemSettings
 
 class SettingsUpdate(BaseModel):
     data: DataSettings | None = None
     factor: FactorSettings | None = None
-    trading: TradingSettings | None = None
     backtest: BacktestSettings | None = None
-    worker: WorkerSettings | None = None
     auth: AuthSettings | None = None
     system: SystemSettings | None = None
 
@@ -397,19 +318,9 @@ def get_factor_retention() -> dict:
     return factor.get("data_retention", dict(_DEFAULT_FACTOR["data_retention"]))
 
 
-def get_trading_settings() -> dict:
-    """Return trading settings."""
-    return _get_section("trading")
-
-
 def get_backtest_settings() -> dict:
     """Return backtest settings."""
     return _get_section("backtest")
-
-
-def get_worker_settings() -> dict:
-    """Return worker settings."""
-    return _get_section("worker")
 
 
 def get_auth_settings() -> dict:
@@ -448,9 +359,7 @@ async def get_settings():
     return AllSettings(
         data=_get_section("data"),
         factor=_get_section("factor"),
-        trading=_get_section("trading"),
         backtest=_get_section("backtest"),
-        worker=_get_section("worker"),
         auth=_get_section("auth"),
         system=_get_section("system"),
     )
@@ -470,9 +379,7 @@ async def update_settings(body: SettingsUpdate):
     updated = {
         "data": body.data is not None,
         "factor": body.factor is not None,
-        "trading": body.trading is not None,
         "backtest": body.backtest is not None,
-        "worker": body.worker is not None,
         "auth": body.auth is not None,
         "system": body.system is not None,
     }
@@ -480,12 +387,8 @@ async def update_settings(body: SettingsUpdate):
         _save_section("data", body.data.model_dump())
     if body.factor is not None:
         _save_section("factor", body.factor.model_dump())
-    if body.trading is not None:
-        _save_section("trading", body.trading.model_dump())
     if body.backtest is not None:
         _save_section("backtest", body.backtest.model_dump())
-    if body.worker is not None:
-        _save_section("worker", body.worker.model_dump())
     if body.auth is not None:
         _save_section("auth", body.auth.model_dump())
     if body.system is not None:
@@ -497,9 +400,7 @@ async def update_settings(body: SettingsUpdate):
     return AllSettings(
         data=_get_section("data"),
         factor=_get_section("factor"),
-        trading=_get_section("trading"),
         backtest=_get_section("backtest"),
-        worker=_get_section("worker"),
         auth=_get_section("auth"),
         system=_get_section("system"),
     )

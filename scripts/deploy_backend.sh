@@ -30,7 +30,7 @@ echo "[1/3] Syncing files to server..."
 rsync -avz --delete \
     -e "ssh $SSH_OPTS" \
     --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
-    --exclude 'venv-backend' --exclude 'venv-worker' \
+    --exclude 'venv-backend' \
     --exclude 'data/' --exclude '*.log' \
     --exclude '.git/' \
     backend/ ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PATH}/backend/
@@ -68,7 +68,6 @@ export DATABASE_URL="\${DATABASE_URL:-postgresql://alphaforge:alphaforge@localho
 export PYTHONPATH="\$DEPLOY_PATH"
 export DASHBOARD_HOST=0.0.0.0
 export DASHBOARD_PORT=8200
-export WORKER_SECRET="\${WORKER_SECRET:-alphaforge2026-worker-key}"
 
 nohup venv-backend/bin/python3 -m uvicorn backend.dashboard.app:app \\
     --host 0.0.0.0 --port 8200 \\

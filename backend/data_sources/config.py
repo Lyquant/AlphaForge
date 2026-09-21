@@ -1,34 +1,37 @@
 """Data source configuration — which data types use which source.
 
 Centralized configuration for multi-source data routing:
-- daily_bars → QMT / AkShare / BaoStock
-- minute_bars → QMT
-- tick_bars → QMT
+- daily_bars → BaoStock / AkShare
 - fundamental → AkShare / BaoStock
+- stock_info → BaoStock / AkShare
 - factor_computation → pipeline (internal)
+- validation → TuShare (cross-checks fetched bars)
 
 Each source has:
 - priority: primary source for the data type
 - fallback: secondary source if primary fails
 - config: source-specific parameters
+
+The runtime source of truth is the settings section `data.sources`; this map
+mirrors its defaults.
 """
 
 from typing import Optional
 
 # ── Data Source Types ──
-SOURCE_QMT = "qmt"
 SOURCE_AKSHARE = "akshare"
 SOURCE_BAOSTOCK = "baostock"
+SOURCE_TUSHARE = "tushare"  # validation only, never fetches bars
 SOURCE_PIPELINE = "pipeline"  # Internal factor computation
+
+VALIDATOR_SOURCE = SOURCE_TUSHARE
 
 # ── Default Source Mapping ──
 # Maps data_type -> (primary_source, fallback_sources)
 DEFAULT_SOURCE_MAP: dict[str, tuple[str, list[str]]] = {
-    "daily_bars": (SOURCE_QMT, [SOURCE_AKSHARE, SOURCE_BAOSTOCK]),
-    "minute_bars": (SOURCE_QMT, []),
-    "tick_bars": (SOURCE_QMT, []),
+    "daily_bars": (SOURCE_BAOSTOCK, [SOURCE_AKSHARE]),
     "fundamental": (SOURCE_AKSHARE, [SOURCE_BAOSTOCK]),
-    "stock_info": (SOURCE_AKSHARE, [SOURCE_BAOSTOCK]),
+    "stock_info": (SOURCE_BAOSTOCK, [SOURCE_AKSHARE]),
     "factor_values": (SOURCE_PIPELINE, []),
 }
 
@@ -64,9 +67,9 @@ class SourceRegistry:
         self._source_map: dict[str, tuple[str, list[str]]] = dict(DEFAULT_SOURCE_MAP)
 
         # Register default sources
-        self.register(SourceConfig(SOURCE_QMT, enabled=False))  # Requires QMT terminal
-        self.register(SourceConfig(SOURCE_AKSHARE, enabled=True))
         self.register(SourceConfig(SOURCE_BAOSTOCK, enabled=True))
+        self.register(SourceConfig(SOURCE_AKSHARE, enabled=True))
+        self.register(SourceConfig(SOURCE_TUSHARE, enabled=True))
         self.register(SourceConfig(SOURCE_PIPELINE, enabled=True))
 
     def register(self, config: SourceConfig):

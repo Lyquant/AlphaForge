@@ -1,5 +1,6 @@
 """Stock Pool Management API — CRUD for named stock pools."""
 
+import asyncio
 import json
 import uuid
 from datetime import datetime
@@ -105,13 +106,13 @@ async def get_stock_status(
     return {"stocks": rows, "total": len(rows)}
 
 
-@router.post("/sync-qmt-pools")
-async def sync_qmt_pools():
-    """Manually sync QMT sector pools into stock_pools table."""
-    from backend.data_sources.routes import _get_qmt_url, _sync_qmt_sector_pools
-    qmt_url = _get_qmt_url()
-    _sync_qmt_sector_pools(qmt_url)
-    rows = query("SELECT id, name, symbol_count FROM stock_pools WHERE id LIKE 'pool_qmt_%%'")
+@router.post("/sync-pools")
+async def sync_pools():
+    """Manually sync the A-share universe pool and stock status from the configured fetcher."""
+    from backend.data_sources.routes import _sync_pools
+
+    await asyncio.to_thread(_sync_pools)
+    rows = query("SELECT id, name, symbol_count FROM stock_pools WHERE pool_type = 'sector'")
     return {"ok": True, "pools": [{"id": r["id"], "name": r["name"], "count": r["symbol_count"]} for r in rows]}
 
 

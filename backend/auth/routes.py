@@ -166,34 +166,6 @@ async def logout():
     return response
 
 
-@router.post("/worker-login")
-async def worker_login(request: Request):
-    """Authenticate a training worker with WORKER_SECRET and return a JWT token.
-
-    The token is valid for 24 hours and identifies the worker by node_id.
-    """
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON body")
-
-    secret = body.get("secret", "").strip()
-    node_name = body.get("node_name", "").strip()
-    node_id = body.get("node_id", "").strip()
-
-    if not secret:
-        raise HTTPException(status_code=400, detail="Secret required")
-
-    expected = os.environ.get("WORKER_SECRET")
-    if not expected or not secret or not hmac.compare_digest(secret, expected):
-        raise HTTPException(status_code=401, detail="Invalid worker secret")
-
-    from backend.auth import create_worker_token
-    token = create_worker_token(node_id, node_name)
-    logger.info(f"Worker '{node_name}' ({node_id}) authenticated")
-    return {"token": token}
-
-
 @router.get("/me")
 async def current_user(request: Request):
     """Get current authenticated user info."""

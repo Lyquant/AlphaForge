@@ -12,7 +12,6 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 
 from backend.factors.models import (
-    MiningJobCreate, TestJobCreate,
     PortfolioRequest, StrategyBacktestRequest,
 )
 

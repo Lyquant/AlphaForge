@@ -1,11 +1,12 @@
-# AlphaForge v2.0 — 策略研发平台
+# AlphaForge v2.0 — 因子管理平台
 
-基于机器学习的量化策略研发平台，核心功能：
+面向 A 股市场的因子研究与因子管理平台，核心功能：
 
-1. **ML 实验管理** — 策略到模型的全流程管理，实验跟踪、超参搜索、结果对比
-2. **因子挖掘** — 因子计算、IC评估、因子研究、因子筛选
+1. **因子计算** — 因子库管理、批量计算、IC 评估
+2. **因子研究** — 筛选、相关性、Fama-MacBeth、分组回测、因子合成
+3. **因子组合与验证** — 组合权重优化、滚动 IC、regime 分析、walk-forward、压力测试
 
-## 三端架构
+## 两端架构
 
 ```
 ┌─────────────────────┐
@@ -19,24 +20,21 @@
            │ HTTP
            ▼
 ┌─────────────────────┐
-│  Trading (Windows)   │  QMT + xtquant (独立部署)
+│  Data Sources        │  BaoStock (取数) + TuShare (校验)
 └─────────────────────┘
 ```
 
-三端代码零依赖，各自独立虚拟环境，仅通过 HTTP API 在运行时通信。
+两端代码零依赖，各自独立虚拟环境，仅通过 HTTP API 在运行时通信。
 
 ## Quick Start (开发环境)
 
 ```bash
 # 一次性：创建 conda 环境
 make setup-venvs
-# 创建 af-backend 和 af-worker 两个 conda 环境
+# 创建 af-backend conda 环境
 
-# 终端 1 — 后端 (port 8200)
+# 后端 (port 8200)
 make dev-backend
-
-# 终端 2 — 训练 Worker
-make dev-worker
 
 # 前端 (另开终端)
 cd frontend/vue && npm run dev
@@ -48,8 +46,6 @@ cd frontend/vue && npm run dev
 ```
 AlphaForge/
 ├── backend/           # 服务端 — FastAPI 应用
-├── trading/           # 交易终端 — Windows QMT (独立部署)
-├── worker/            # 训练 Worker — 独立部署到 GPU 机器
 ├── frontend/vue/      # 前端 — Vue 3 + TypeScript
 ├── CLAUDE.md          # 完整架构文档
 ├── Makefile           # 项目命令
@@ -62,7 +58,5 @@ AlphaForge/
 |---|---------|
 | **Backend** | `make deploy-backend` → 远程 Linux (nginx 反代 80) |
 | **Frontend** | `make deploy-frontend` → 远程 Linux (nginx 静态文件) |
-| **Trading** | `make deploy-trading` → 远程 Windows (47.108.150.173) |
-| **Worker** | 手动复制到 GPU 机器，`./run.sh` 启动 |
 
 详见 `CLAUDE.md` 中的 Production Environments 章节。

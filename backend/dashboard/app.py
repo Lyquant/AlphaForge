@@ -1,6 +1,6 @@
-"""AlphaForge Dashboard — 策略管理平台
+"""AlphaForge Dashboard — 因子管理平台
 
-Original project restored. Serves frontend + API routes.
+Serves frontend + factor/data/system API routes.
 """
 
 import asyncio
@@ -96,17 +96,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"System settings migration skipped: {e}")
 
-    # Run live trading indexes migration
-    try:
-        from pathlib import Path
-        from backend.core.db import execute
-        sql_file = Path(__file__).resolve().parent.parent / "auth" / "migrations" / "003_live_trading_indexes.sql"
-        if sql_file.exists():
-            execute(sql_file.read_text())
-            logger.info("Live trading indexes initialized")
-    except Exception as e:
-        logger.warning(f"Live trading indexes migration skipped: {e}")
-
     # Run factor workflow migration
     try:
         from pathlib import Path
@@ -120,18 +109,6 @@ async def lifespan(app: FastAPI):
 
     from backend.system.health import start_health_monitor
     start_health_monitor()
-    try:
-        from backend.live_trading.qmt_fetcher import start_fetcher
-        start_fetcher(interval=30)
-    except Exception as e:
-        logger.warning(f"QMT fetcher not available: {e}")
-
-    # Start paper trading auto-scheduler
-    try:
-        from backend.live_trading.paper_engine import start_paper_scheduler
-        start_paper_scheduler()
-    except Exception as e:
-        logger.warning(f"Paper scheduler not available: {e}")
 
     # Start auto-sync background loop
     try:
@@ -141,22 +118,18 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Auto-sync/table-alias start failed: {e}")
 
-    # Start stale task reclaimer (background loop — checks every 60s)
+    # Start stale compute-job reclaimer (background loop — checks every 60s)
     _reclaimer_stop = asyncio.Event()
 
     async def _reclaim_stale_tasks_bg():
         while not _reclaimer_stop.is_set():
             try:
-                from backend.system.training_nodes import reclaim_stale_tasks
                 from backend.factors.routes_compute import reclaim_stale_compute_jobs
-                reclaimed = reclaim_stale_tasks()
-                if reclaimed:
-                    logger.warning("Reclaimed %d stale task(s) from dead workers", reclaimed)
                 reclaimed_jobs = reclaim_stale_compute_jobs()
                 if reclaimed_jobs:
                     logger.warning("Reclaimed %d stale compute job(s)", reclaimed_jobs)
             except Exception as e:
-                logger.warning(f"Stale task reclaimer error: {e}")
+                logger.warning(f"Stale compute reclaimer error: {e}")
             await asyncio.sleep(60)
 
     _reclaimer_task = asyncio.create_task(_reclaim_stale_tasks_bg())
@@ -171,7 +144,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="AlphaForge",
-    description="ML-driven quantitative strategy research platform",
+    description="Factor research and management platform",
     version="2.0.0",
     lifespan=lifespan,
 )
@@ -299,19 +272,11 @@ _PUBLIC_READ_PATHS = {
     "/api/auth/me",              # any authenticated user can check their own identity
     "/api/auth/permissions/me",  # users can always check their own permissions
     "/api/system/health",        # system health status (read-only, all users)
-    "/api/data/history/daily",   # worker fetch training data (read-only)
+    "/api/data/history/daily",   # read-only historical bars
 }
 
 _PUBLIC_WRITE_PREFIXES = (
     "/api/system/endpoints/",       # endpoint heartbeat, unregister
-)
-
-_WORKER_TOKEN_PREFIXES = (
-    "/api/training/nodes/",         # worker register, heartbeat, poll, result
-)
-
-_TRADING_TOKEN_PREFIXES = (
-    "/api/trading/",                # trading terminal endpoints (history, trading, etc.)
 )
 
 # URL prefix → module name mapping for permission checks
@@ -319,16 +284,8 @@ _MODULE_MAP = [
     ("/api/factor/", "factor"),
     ("/api/data-pools/", "data"),
     ("/api/data/", "data"),
-    ("/api/ml/", "ml"),
-    ("/api/tasks/", "ml"),
-    ("/api/training/", "ml"),
-    ("/api/trading/", "trading"),   # unified trading (live + paper)
-    ("/api/live/", "trading"),       # legacy compat
-    ("/api/strategy/", "trading"),   # legacy compat
-    ("/api/paper/", "trading"),      # legacy compat
     ("/api/system/", "system"),
     ("/api/auth/", "system"),
-    ("/api/backtest/", "ml"),
 ]
 
 
@@ -393,11 +350,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         method = request.method
 
-        # Worker endpoints — handled by dedicated auth below, skip user auth
-        if path.startswith(_WORKER_TOKEN_PREFIXES):
-            pass  # Fall through to worker auth section
         # Always allow GET/HEAD for public paths
-        elif method not in _WRITE_METHODS:
+        if method not in _WRITE_METHODS:
             if path in _PUBLIC_READ_PATHS or path in _PUBLIC_WRITE_PATHS:
                 return await call_next(request)
             # Check read permission for module endpoints
@@ -411,79 +365,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         if path in _PUBLIC_WRITE_PATHS or path.startswith(_PUBLIC_WRITE_PREFIXES):
             return await call_next(request)
-
-        # Worker auth for training node endpoints
-        # POST /register uses WORKER_SECRET (one-time). All other endpoints use JWT Bearer token.
-        if path.startswith(_WORKER_TOKEN_PREFIXES):
-            worker_secret = os.environ.get("WORKER_SECRET")
-            if not worker_secret:
-                return JSONResponse(status_code=503, content={"detail": "Worker auth not configured"})
-
-            # Registration — uses WORKER_SECRET (one-time bootstrap)
-            if path.rstrip("/").endswith("/register") and method == "POST":
-                secret = request.headers.get("X-Worker-Token", "")
-                if not secret or not hmac.compare_digest(secret, worker_secret):
-                    return JSONResponse(status_code=401, content={"detail": "Invalid worker secret"})
-                return await call_next(request)
-
-            # All other endpoints — require JWT Bearer token
-            auth_header = request.headers.get("Authorization", "")
-            if not auth_header.startswith("Bearer "):
-                return JSONResponse(status_code=401, content={"detail": "Worker JWT token required"})
-            from backend.auth import verify_worker_token
-            worker_info = verify_worker_token(auth_header[7:])
-            if not worker_info:
-                return JSONResponse(status_code=401, content={"detail": "Invalid or expired worker token"})
-            return await call_next(request)
-
-        # Trading terminal auth for trading endpoints
-        # POST /register uses TRADING_SECRET. All other endpoints use JWT Bearer token.
-        if path.startswith(_TRADING_TOKEN_PREFIXES):
-            trading_secret = os.environ.get("TRADING_SECRET")
-            if not trading_secret:
-                return JSONResponse(status_code=503, content={"detail": "Trading auth not configured"})
-
-            # Registration — uses TRADING_SECRET (one-time bootstrap)
-            if "/auth/register" in path and method == "POST":
-                secret = request.headers.get("X-Trading-Secret", "")
-                if not secret or not hmac.compare_digest(secret, trading_secret):
-                    return JSONResponse(status_code=401, content={"detail": "Invalid trading secret"})
-                return await call_next(request)
-
-            # Token refresh — requires valid Bearer token
-            if "/auth/refresh" in path and method == "POST":
-                auth_header = request.headers.get("Authorization", "")
-                if not auth_header.startswith("Bearer "):
-                    return JSONResponse(status_code=401, content={"detail": "Bearer token required"})
-                from backend.auth import verify_trading_token
-                info = verify_trading_token(auth_header[7:])
-                if not info:
-                    return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
-                return await call_next(request)
-
-            # All other trading endpoints — require JWT Bearer token
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
-                from backend.auth import verify_trading_token
-                trading_info = verify_trading_token(auth_header[7:])
-                if not trading_info:
-                    return JSONResponse(status_code=401, content={"detail": "Invalid or expired trading token"})
-                return await call_next(request)
-
-            # Allow legacy X-Api-Token for backward compatibility (backend-to-QMT requests)
-            legacy_token = request.headers.get("X-Api-Token", "")
-            if legacy_token:
-                # Check against stored token in metadata table
-                try:
-                    from backend.core.db import query
-                    rows = query("SELECT value FROM metadata WHERE key = 'trading_api_token'")
-                    if rows and rows[0]["value"] == legacy_token:
-                        return await call_next(request)
-                except Exception:
-                    pass
-                return JSONResponse(status_code=401, content={"detail": "Invalid token"})
-
-            return JSONResponse(status_code=401, content={"detail": "Trading JWT token or X-Api-Token required"})
 
         # Auto-create admin on first run if no users exist.
         # Requires ALPHAFORGE_ADMIN_USER and ALPHAFORGE_ADMIN_PASSWORD env vars.
@@ -559,32 +440,7 @@ from backend.core.db import init_schema as _init_db
 
 _init_db()
 
-try:
-    from backend.backtest.routes import router as ml_router
-    app.include_router(ml_router)
-except ImportError as e:
-    logger.warning(f"ML routes not available: {e}")
-
-try:
-    from backend.live_trading.routes import router as live_router
-    app.include_router(live_router)
-except ImportError as e:
-    logger.warning(f"Live routes not available: {e}")
-
-# Unified trading API (paper + live)
-try:
-    from backend.trading import trading_router
-    app.include_router(trading_router)
-except ImportError as e:
-    logger.warning(f"Trading routes not available: {e}")
-
 # Data management APIs
-try:
-    from backend.env_registry.routes import router as training_router
-    app.include_router(training_router)
-except ImportError as e:
-    logger.warning(f"Training routes not available: {e}")
-
 try:
     from backend.data_sources.routes import router as data_router
     app.include_router(data_router)
@@ -604,22 +460,6 @@ try:
     app.include_router(factor_router)
 except ImportError as e:
     logger.warning(f"Factor routes not available: {e}")
-
-# Strategy factory/registry/components API
-try:
-    from backend.strategies.routes import deploy_router
-    from backend.strategies.routes import router as strategy_router
-    app.include_router(strategy_router)
-    app.include_router(deploy_router)
-except ImportError as e:
-    logger.warning(f"Strategy routes not available: {e}")
-
-# Strategy Studio API (create → backtest → deploy)
-try:
-    from backend.strategies.studio_routes import router as studio_router
-    app.include_router(studio_router)
-except ImportError as e:
-    logger.warning(f"Strategy Studio routes not available: {e}")
 
 # Factor strategy API
 try:
@@ -656,13 +496,6 @@ try:
 except ImportError as e:
     logger.warning(f"System schedules routes not available: {e}")
 
-# Trading terminal auth (JWT registration + refresh)
-try:
-    from backend.system.trading_auth import router as trading_auth_router
-    app.include_router(trading_auth_router)
-except ImportError as e:
-    logger.warning(f"Trading auth routes not available: {e}")
-
 # Unified endpoint management
 try:
     from backend.system.endpoints import router as endpoints_router
@@ -670,48 +503,12 @@ try:
 except ImportError as e:
     logger.warning(f"Endpoints routes not available: {e}")
 
-# Training node management (remote GPU workers)
-try:
-    from backend.system.training_nodes import router as training_nodes_router
-    app.include_router(training_nodes_router)
-except ImportError as e:
-    logger.warning(f"Training node routes not available: {e}")
-
-# Task management API
-try:
-    from backend.tasks.routes import router as task_router
-    app.include_router(task_router)
-except ImportError as e:
-    logger.warning(f"Task routes not available: {e}")
-
-# Paper trading APIs
-try:
-    from backend.live_trading.paper_trading import router as paper_router
-    app.include_router(paper_router)
-except ImportError as e:
-    logger.warning(f"Paper trading routes not available: {e}")
-
-# Factor portfolio paper trading deploy APIs
-try:
-    from backend.live_trading.paper_engine import router as paper_engine_router
-    app.include_router(paper_engine_router)
-except ImportError as e:
-    logger.warning(f"Paper engine routes not available: {e}")
-
 # Authentication APIs
 try:
     from backend.auth.routes import router as auth_router
     app.include_router(auth_router)
 except ImportError as e:
     logger.warning(f"Auth routes not available: {e}")
-
-
-# Strategy management (CRUD + sandboxed execution)
-try:
-    from backend.strategies.management import router as mgmt_router
-    app.include_router(mgmt_router)
-except ImportError as e:
-    logger.warning(f"Strategy management routes not available: {e}")
 
 
 # ═══════════════════════════════════════════════════════════

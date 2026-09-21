@@ -10,16 +10,23 @@ CREATE TABLE IF NOT EXISTS system_settings (
 -- Initialize with default values derived from hardcoded config constants.
 INSERT INTO system_settings (key, value) VALUES
 ('data', '{
-    "qmt_url": "http://localhost:9000",
     "frequencies": {
         "daily":    {"auto_sync": true,  "retention_days": 730},
         "minute":   {"auto_sync": true,  "retention_days": 90},
         "tick":     {"auto_sync": false, "retention_days": 30}
     },
     "sources": {
-        "daily_bars":    {"primary": "qmt",      "fallbacks": ["akshare", "baostock"]},
-        "minute_bars":   {"primary": "qmt",      "fallbacks": []},
-        "fundamental":   {"primary": "akshare",  "fallbacks": ["baostock"]}
+        "daily_bars":    {"primary": "baostock", "fallbacks": ["akshare"]},
+        "fundamental":   {"primary": "akshare",  "fallbacks": ["baostock"]},
+        "stock_info":    {"primary": "baostock", "fallbacks": ["akshare"]}
+    },
+    "validation": {
+        "enabled": true,
+        "source": "tushare",
+        "sample_pct": 0.1,
+        "sample_max_symbols": 20,
+        "close_tolerance": 0.001,
+        "volume_tolerance": 0.001
     }
 }'::jsonb),
 ('factor', '{

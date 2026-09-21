@@ -1,5 +1,5 @@
 #!/bin/bash
-# Create and configure conda environments for backend and training worker.
+# Create and configure the conda environment for the backend.
 #
 # Usage: bash scripts/setup_venvs.sh [--recreate]
 #   --recreate  Delete existing conda envs and start fresh
@@ -8,7 +8,6 @@ set -e
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONDA_ENV_BACKEND="${CONDA_ENV_BACKEND:-af-backend}"
-CONDA_ENV_WORKER="${CONDA_ENV_WORKER:-af-worker}"
 PYTHON_VERSION="3.11"
 
 recreate=false
@@ -75,14 +74,6 @@ setup_backend() {
     create_env "$CONDA_ENV_BACKEND" "-e $PROJECT_ROOT[dev]"
 }
 
-# ── Worker ──
-
-setup_worker() {
-    echo ""
-    echo "--- Worker ($CONDA_ENV_WORKER) ---"
-    create_env "$CONDA_ENV_WORKER" "-r $PROJECT_ROOT/worker/requirements.txt"
-}
-
 # ── Run ──
 
 echo "=== Setting up conda environments ==="
@@ -91,13 +82,10 @@ echo "Conda base:   $CONDA_BASE"
 echo ""
 
 setup_backend
-setup_worker
 
 echo ""
 echo "=== Done ==="
 echo ""
 echo "Start backend:  conda activate $CONDA_ENV_BACKEND && PYTHONPATH=. DEV_MODE=true uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload"
-echo "Start worker:   cd worker && conda activate $CONDA_ENV_WORKER && cp -n .env.example .env && SERVER_URL=http://127.0.0.1:8200 python worker.py"
 echo ""
-echo "Or use: make dev-backend   (terminal 1)"
-echo "        make dev-worker    (terminal 2)"
+echo "Or use: make dev-backend"

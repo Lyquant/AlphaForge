@@ -13,7 +13,6 @@ from fastapi import APIRouter, HTTPException
 
 from backend.factors.services import _sanitize
 from backend.factors.models import (
-    MiningJobCreate, TestJobCreate,
     PortfolioWalkForwardRequest, BatchWalkForwardRequest,
     PortfolioRiskRequest,
 )

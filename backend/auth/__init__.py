@@ -46,7 +46,7 @@ ROLE_VIEWER = "viewer"
 DEFAULT_ROLES = [ROLE_ADMIN, ROLE_VIEWER]
 
 # Available modules for permission system
-AVAILABLE_MODULES = ["factor", "data", "ml", "live", "paper", "system"]
+AVAILABLE_MODULES = ["factor", "data", "system"]
 
 
 def _ensure_permissions_table():
@@ -371,84 +371,3 @@ def get_token_permissions(token: str) -> dict | None:
     except (BadSignature, SignatureExpired):
         return None
 
-
-# --- Worker token helpers ---
-
-WORKER_ROLE = "worker"
-
-
-def create_worker_token(node_id: str, node_name: str) -> str:
-    """Create a JWT token for a training worker. Valid for 24 hours."""
-    s = _get_token_serializer()
-    import time
-    max_age = 24 * 3600  # 24 hours
-
-    payload = {
-        "u": f"worker:{node_id}",
-        "r": WORKER_ROLE,
-        "n": node_name,
-        "exp": int(time.time()) + max_age,
-    }
-    return s.dumps(payload)
-
-
-def verify_worker_token(token: str) -> dict | None:
-    """Verify a worker token. Returns {node_id, node_name} or None."""
-    import time
-    s = _get_token_serializer()
-    try:
-        payload = s.loads(token, max_age=TOKEN_EXPIRY_REMEMBER)
-        if payload.get("exp", 0) < time.time():
-            return None
-        if payload.get("r") != WORKER_ROLE:
-            return None
-        username = payload.get("u", "")
-        if not username.startswith("worker:"):
-            return None
-        return {
-            "node_id": username.split(":", 1)[1],
-            "node_name": payload.get("n", ""),
-        }
-    except (BadSignature, SignatureExpired):
-        return None
-
-
-# --- Trading terminal token ---
-
-TRADING_ROLE = "trading"
-
-
-def create_trading_token(node_id: str, node_name: str) -> str:
-    """Create a JWT token for the trading terminal. Valid for 24 hours."""
-    s = _get_token_serializer()
-    import time
-    max_age = 24 * 3600  # 24 hours
-
-    payload = {
-        "u": f"trading:{node_id}",
-        "r": TRADING_ROLE,
-        "n": node_name,
-        "exp": int(time.time()) + max_age,
-    }
-    return s.dumps(payload)
-
-
-def verify_trading_token(token: str) -> dict | None:
-    """Verify a trading terminal token. Returns {node_id, node_name} or None."""
-    import time
-    s = _get_token_serializer()
-    try:
-        payload = s.loads(token, max_age=TOKEN_EXPIRY_REMEMBER)
-        if payload.get("exp", 0) < time.time():
-            return None
-        if payload.get("r") != TRADING_ROLE:
-            return None
-        username = payload.get("u", "")
-        if not username.startswith("trading:"):
-            return None
-        return {
-            "node_id": username.split(":", 1)[1],
-            "node_name": payload.get("n", ""),
-        }
-    except (BadSignature, SignatureExpired):
-        return None

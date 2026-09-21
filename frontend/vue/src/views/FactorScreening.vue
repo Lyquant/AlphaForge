@@ -592,7 +592,6 @@ const analysisSections = [
     items: [
       { label: '📉 Rolling IC', path: '/rolling-ic', min: 1, desc: 'IC stability over time' },
       { label: '🌡️ Market Regime', path: '/factor-regime-analysis', min: 1, desc: 'Bull/bear sensitivity' },
-      { label: '🧪 Factor Testing', path: '/factor-testing', min: 1, desc: 'Batch IC evaluation' },
     ],
   },
   {

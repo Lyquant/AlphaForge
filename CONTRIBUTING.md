@@ -19,7 +19,7 @@ pre-commit install
 Follow conventional commits:
 
 ```
-feat: add RL timing environment
+feat: add rolling IC analysis page
 fix: handle NaN in factor IC calculation
 docs: update README with deployment steps
 ```
@@ -34,16 +34,14 @@ make test
 make test-cov
 
 # Run specific test file
-pytest server/tests/test_integration.py -v
+pytest backend/factors/tests/test_evaluator_extended.py -v
 ```
 
 ## Module Ownership
 
 | Module | Primary |
 |--------|---------|
-| server/ | Backend |
-| trading/ | Trading |
-| worker/ | QuantML |
+| backend/ | Backend |
 | frontend/ | Frontend |
 
 ## Adding New Features
@@ -56,6 +54,6 @@ pytest server/tests/test_integration.py -v
 
 ## Data Protection
 
-- Production data directories (`server/data/daily/`, `server/data/minute/`, `server/data/factors/`, `server/data/qlib/`) are excluded from git
+- Production data directories (`backend/data/runtime/`) are excluded from git
 - In production mode (`DEV_MODE=false`), write operations are blocked by middleware
 - Always use `DEV_MODE=true` for development work that modifies data

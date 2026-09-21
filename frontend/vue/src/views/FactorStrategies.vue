@@ -3,13 +3,13 @@
  * Factor Strategies — Central management hub for all strategies
  * generated from factor research.
  *
- * Workflow: factor research → create strategy → backtest → deploy → monitor
- * All strategies live here. Paper trading deploys strategies, not raw factors.
+ * Workflow: factor research → create strategy → backtest
+ * All strategies live here.
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { factorsApi, factorStrategyApi, strategyBacktestApi } from '@/services/factors'
-import { poolsApi, paperApi } from '@/services/data'
+import { poolsApi } from '@/services/data'
 import { useListData } from '../composables'
 import ResearchWorkflowNav from '@/components/ResearchWorkflowNav.vue'
 
@@ -24,14 +24,12 @@ interface Strategy {
   created_at: string
   source_session_id?: string
   backtest_metrics?: Record<string, any>
-  status: 'draft' | 'backtesting' | 'deployed' | 'stopped'
+  status: 'draft' | 'backtesting'
   // Performance metrics
   sharpe?: number
   annual_return?: number
   max_drawdown?: number
   win_rate?: number
-  // Deployment
-  deployed_accounts?: string[]
 }
 
 const router = useRouter()
@@ -119,50 +117,6 @@ async function deleteStrategy(s: Strategy) {
     alert(e?.response?.data?.detail || 'Delete failed')
   }
 }
-
-async function openStrategy(s: Strategy) {
-  router.push(`/factor-strategy/${s.id}`)
-}
-
-// ── Quick Deploy from list ──
-const deployModal = ref(false)
-const deployTarget = ref<Strategy | null>(null)
-const deployAccounts = ref<any[]>([])
-const deployAccountId = ref('')
-const deployLoading = ref(false)
-const deployResult = ref<'idle' | 'success' | 'error'>('idle')
-const deployErrMsg = ref('')
-
-async function openDeploy(s: Strategy) {
-  deployTarget.value = s
-  deployModal.value = true
-  deployResult.value = 'idle'
-  deployErrMsg.value = ''
-  try {
-    const accts = await paperApi.listAccounts() as any
-    deployAccounts.value = Array.isArray(accts) ? accts : (accts as any).accounts || []
-    if (deployAccounts.value.length > 0) deployAccountId.value = deployAccounts.value[0].id
-  } catch(e) { deployAccounts.value = [] }
-}
-
-async function confirmDeploy() {
-  if (!deployTarget.value || !deployAccountId.value) return
-  deployLoading.value = true
-  deployResult.value = 'idle'
-  try {
-    await factorStrategyApi.deploy(deployTarget.value.id, { account_id: deployAccountId.value })
-    deployResult.value = 'success'
-    setTimeout(() => {
-      deployModal.value = false
-      router.push(`/paper-trading/${deployAccountId.value}`)
-    }, 1500)
-  } catch(e: any) {
-    deployErrMsg.value = e?.response?.data?.detail || 'Deploy failed'
-    deployResult.value = 'error'
-  } finally { deployLoading.value = false }
-}
-
-function closeDeploy() { deployModal.value = false; deployTarget.value = null }
 
 // ── Backtest Modal ──
 const btModal = ref(false)
@@ -288,11 +242,11 @@ function fmtCapital(n: number) {
 }
 
 function statusColor(s: string) {
-  return { draft: 'status-draft', backtesting: 'status-testing', deployed: 'status-deployed', stopped: 'status-stopped' }[s] || 'status-draft'
+  return { draft: 'status-draft', backtesting: 'status-testing' }[s] || 'status-draft'
 }
 
 function statusLabel(s: string) {
-  return { draft: 'Draft', backtesting: 'Backtesting', deployed: 'Deployed', stopped: 'Stopped' }[s] || s
+  return { draft: 'Draft', backtesting: 'Backtesting' }[s] || s
 }
 
 // Pre-select from route query params (from FactorPools, FactorBacktest, etc.)
@@ -320,7 +274,7 @@ onMounted(async () => {
     <div class="page-header">
       <div>
         <h2>Factor Strategies</h2>
-        <span class="stats">Manage all strategies from factor research · Deploy to paper trading</span>
+        <span class="stats">Manage all strategies from factor research</span>
       </div>
       <button class="btn btn-primary btn-sm" @click="showCreate = true">+ New Strategy</button>
     </div>
@@ -330,10 +284,6 @@ onMounted(async () => {
       <div class="stat-item" v-if="!loading">
         <span class="stat-num">{{ strategies.length }}</span>
         <span class="stat-label">Total</span>
-      </div>
-      <div class="stat-item" v-if="!loading">
-        <span class="stat-num deployed">{{ strategies.filter(s => s.status === 'deployed').length }}</span>
-        <span class="stat-label">Deployed</span>
       </div>
       <div class="stat-item" v-if="!loading">
         <span class="stat-num draft">{{ strategies.filter(s => s.status === 'draft').length }}</span>
@@ -366,7 +316,7 @@ onMounted(async () => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="s in filtered" :key="s.id" class="row-link" @click="openStrategy(s)">
+          <tr v-for="s in filtered" :key="s.id">
             <td class="id-cell mono">{{ s.id }}</td>
             <td class="name-cell">
               <span class="strategy-name">{{ s.name }}</span>
@@ -388,10 +338,6 @@ onMounted(async () => {
             <td class="date-cell">{{ fmtDate(s.created_at) }}</td>
             <td class="actions-cell" @click.stop>
               <button class="btn btn-xs btn-backtest-action" @click="openBacktest(s)" title="Run backtest with cost/risk analysis">📊 Backtest</button>
-              <button class="btn btn-xs btn-deploy-action" @click="openDeploy(s)" :disabled="s.status === 'deployed'" :title="s.status === 'deployed' ? 'Already deployed' : 'Deploy to paper'">
-                {{ s.status === 'deployed' ? 'Deployed' : 'Deploy' }}
-              </button>
-              <button class="btn btn-xs" @click="openStrategy(s)">Detail</button>
               <button class="btn btn-xs btn-delete" @click="deleteStrategy(s)">Delete</button>
             </td>
           </tr>
@@ -407,40 +353,6 @@ onMounted(async () => {
         <button class="btn btn-primary btn-sm" @click="showCreate = true">+ Create Strategy</button>
         <button class="btn btn-sm" @click="router.push('/factor-combination')">From Combination</button>
         <button class="btn btn-sm" @click="router.push('/factor-pools')">From Factor Pools</button>
-      </div>
-    </div>
-
-    <!-- ═══ Deploy Modal ═══ -->
-    <div v-if="deployModal" class="overlay" @click.self="closeDeploy">
-      <div class="modal modal-deploy">
-        <h3>Deploy Strategy to Paper Trading</h3>
-        <div v-if="deployTarget" class="deploy-info">
-          <span class="deploy-strategy-name">{{ deployTarget.name }}</span>
-          <span class="deploy-meta">{{ deployTarget.factors.length }} factors · {{ methodLabel(deployTarget.method) }} · Top {{ deployTarget.top_n }}</span>
-        </div>
-
-        <div v-if="deployResult === 'success'" class="msg-success">
-          ✓ Deployed successfully! Redirecting to paper account...
-        </div>
-        <div v-else-if="deployResult === 'error'" class="msg-error">
-          <strong>Deploy failed:</strong> {{ deployErrMsg }}
-          <button class="btn btn-xs" @click="deployResult = 'idle'">Retry</button>
-        </div>
-        <template v-else>
-          <div class="form-group">
-            <label>Paper Account</label>
-            <select v-model="deployAccountId" class="af-select">
-              <option value="">— Select Account —</option>
-              <option v-for="a in deployAccounts" :key="a.id" :value="a.id">{{ a.name }} ({{ a.id }})</option>
-            </select>
-          </div>
-          <div class="modal-actions">
-            <button class="btn" @click="closeDeploy">Cancel</button>
-            <button class="btn btn-primary" :disabled="!deployAccountId || deployLoading" @click="confirmDeploy">
-              {{ deployLoading ? 'Deploying...' : '▶ Deploy' }}
-            </button>
-          </div>
-        </template>
       </div>
     </div>
 
@@ -529,7 +441,7 @@ onMounted(async () => {
     <div v-if="showCreate" class="overlay" @click.self="showCreate = false">
       <div class="modal modal-wide">
         <h3>Create Factor Strategy</h3>
-        <p class="modal-desc">Create a trading strategy from selected factors. Strategies are managed here and deployed to paper trading.</p>
+        <p class="modal-desc">Create a trading strategy from selected factors. Strategies are managed and backtested here.</p>
         <div class="form-group">
           <label>Strategy Name</label>
           <input v-model="newStrategy.name" placeholder="e.g., Three-Factor Top30" />

@@ -84,26 +84,6 @@ export const factorsApi = {
     api.get('/factor/data-diagnostics'),
 }
 
-export const miningApi = {
-  templates: () => api.get('/factor/mining/templates'),
-  listJobs: (status?: string) => api.get('/factor/mining/jobs', { params: { status } }),
-  getJob: (jobId: string) => api.get(`/factor/mining/jobs/${jobId}`),
-  createJob: (data: { name: string; stock_pool?: string; min_abs_ic?: number; min_ir?: number; min_symbols?: number }) =>
-    api.post('/factor/mining/jobs', data),
-  cancelJob: (jobId: string) => api.post(`/factor/mining/jobs/${jobId}/cancel`),
-  // Cross-sectional mining
-  mineCrossSectional: (data: { stock_pool?: string; min_abs_ic?: number; min_ir?: number; min_symbols?: number; train_ratio?: number }) =>
-    api.post('/factor/mining/cross-section', data),
-}
-
-export const factorTestingApi = {
-  list: (status?: string) => api.get('/factor/testing', { params: { status } }),
-  run: (data: { factors: string[]; stock_pool?: string; start_date?: string; end_date?: string; benchmark?: string }) =>
-    api.post('/factor/testing', data),
-  get: (jobId: string) => api.get(`/factor/testing/${jobId}`),
-  comparison: (stockPool?: string) => api.get('/factor/testing/comparison', { params: { stock_pool: stockPool } }),
-}
-
 export const factorBacktestApi = {
   run: (params: { factor_name: string; stock_pool?: string; start_date?: string; end_date?: string }) =>
     api.get('/factor/backtest', { params }),
@@ -178,7 +158,6 @@ export const factorStrategyApi = {
   get: (id: string) => api.get(`/factor-strategies/${id}`),
   update: (id: string, data: { code: string }) => api.put(`/factor-strategies/${id}`, data),
   delete: (id: string) => api.delete(`/factor-strategies/${id}`),
-  deploy: (id: string, data: { account_id: string }) => api.post(`/factor-strategies/${id}/deploy`, data),
 }
 
 // ── Create strategy from research session/portfolio result ──

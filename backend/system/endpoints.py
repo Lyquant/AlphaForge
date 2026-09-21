@@ -1,6 +1,6 @@
-"""Unified endpoint management — register, heartbeat, and discover all components.
+"""Unified endpoint management — register, heartbeat, and discover components.
 
-All endpoints (QMT, training workers, data sources) register on startup
+All endpoints (data sources, background jobs) register on startup
 and send periodic heartbeats. Health monitor uses this table for dynamic
 discovery instead of hardcoded URLs.
 
@@ -34,7 +34,7 @@ router = APIRouter(prefix="/api/system/endpoints", tags=["endpoints"])
 
 class RegisterRequest(BaseModel):
     name: str
-    endpoint_type: str  # qmt, training_worker, data_source
+    endpoint_type: str  # data_source, background_job
     url: str = ""
     system_info: dict = Field(default_factory=dict)
     capabilities: list[str] = Field(default_factory=list)

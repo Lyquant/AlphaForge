@@ -1,10 +1,9 @@
 """Register ALL factors (Alpha101 + technical + fundamental + price_volume) via HTTP API.
 
-Works with the new SQLite-based server. Idempotent — skips already-registered factors.
+Idempotent — skips already-registered factors.
 
 Usage:
-    cd /Users/lx/dev/AlphaForge
-    python3 scripts/register_all_factors.py --server http://162.14.115.79:8201
+    python3 scripts/register_all_factors.py --server http://127.0.0.1:8200
 """
 
 import argparse

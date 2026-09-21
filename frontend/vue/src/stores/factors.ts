@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { factorsApi, miningApi } from '../services/factors'
+import { factorsApi } from '../services/factors'
 
 interface Factor {
   id: string
@@ -48,9 +48,6 @@ export const useFactorStore = defineStore('factors', () => {
   const computeState = ref<ComputeState>({
     status: 'idle', progress: 0, computed: 0, total: 0, error: null, logs: [],
   })
-
-  // Mining jobs
-  const miningJobs = ref<any[]>([])
 
   // Computed
   const activeFactors = computed(() => factors.value.filter(f => f.status === 'active'))
@@ -108,24 +105,6 @@ export const useFactorStore = defineStore('factors', () => {
     } catch(e) { /* ignored */ }
   }
 
-  // Mining actions
-  async function refreshMiningJobs(status?: string) {
-    try {
-      const resp: any = await miningApi.listJobs(status)
-      miningJobs.value = resp.jobs || []
-    } catch(e) {
-      miningJobs.value = []
-    }
-  }
-
-  async function createMiningJob(data: { name: string; stock_pool?: string; min_abs_ic?: number; min_ir?: number; min_symbols?: number }) {
-    return await miningApi.createJob(data)
-  }
-
-  async function cancelMiningJob(jobId: string) {
-    return await miningApi.cancelJob(jobId)
-  }
-
   // Stock pools
   async function listStockPools() {
     const resp: any = await factorsApi.listStockPools()
@@ -150,11 +129,10 @@ export const useFactorStore = defineStore('factors', () => {
 
   return {
     factors, factorsWithIC, loading, selectedStockPool,
-    computeState, miningJobs,
+    computeState,
     activeFactors, factorCategories, isComputing,
     refresh, refreshWithIC, toggleStatus,
     startCompute, refreshComputeProgress,
-    refreshMiningJobs, createMiningJob, cancelMiningJob,
     listStockPools,
     workbenchSelectedFactors, toggleWorkbenchSelection, clearWorkbenchSelection,
   }

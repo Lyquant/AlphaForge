@@ -32,7 +32,6 @@ const singleLinks = [
   { label: '📉 Rolling IC', path: '/rolling-ic', desc: 'IC stability over time' },
   { label: '🌡️ Regime', path: '/factor-regime-analysis', desc: 'Bull/bear sensitivity' },
   { label: '🛡️ Risk', path: '/factor-risk', desc: 'Costs/WF/VaR/metrics' },
-  { label: '🧪 Testing', path: '/factor-testing', desc: 'Batch IC evaluation' },
 ]
 
 function goTo(path: string, min: number = 1) {

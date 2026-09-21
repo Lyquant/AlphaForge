@@ -4,15 +4,18 @@ from __future__ import annotations
 import json
 import logging
 
-from backend.core.db import execute, execute_values, query
+from backend.core.db import execute, query
 
 logger = logging.getLogger(__name__)
 
-DAILY_BAR_COLS = ("symbol", "date", "period", "open", "high", "low", "close",
-                  "volume", "amount", "adjusted_close", "source")
 
-
-def _save_daily_pg(symbol: str, df, period: str = "1d") -> None:
+def _save_daily_pg(
+    symbol: str,
+    df,
+    period: str = "1d",
+    source: str = "baostock",
+    validation: str = "unchecked",
+) -> None:
     """Insert daily bars into PostgreSQL daily_bars table."""
     import pandas as pd
 
@@ -43,163 +46,20 @@ def _save_daily_pg(symbol: str, df, period: str = "1d") -> None:
                 float(row["volume"]) if pd.notna(row.get("volume")) else None,
                 float(row["amount"]) if pd.notna(row.get("amount")) else None,
                 float(row["adjusted_close"]) if pd.notna(row.get("adjusted_close")) else None,
-                "qmt",
+                source,
+                validation,
             ))
         if values:
-            args_str = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"] * len(values))
+            args_str = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"] * len(values))
             flat = [v for tup in values for v in tup]
             execute(
-                f"INSERT INTO daily_bars (symbol,date,period,open,high,low,close,volume,amount,adjusted_close,source) "
+                f"INSERT INTO daily_bars (symbol,date,period,open,high,low,close,volume,amount,adjusted_close,source,validation) "
                 f"VALUES {args_str} ON CONFLICT (symbol,date,period) DO UPDATE SET "
                 f"open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,close=EXCLUDED.close,"
-                f"volume=EXCLUDED.volume,amount=EXCLUDED.amount,adjusted_close=EXCLUDED.adjusted_close,source=EXCLUDED.source",
+                f"volume=EXCLUDED.volume,amount=EXCLUDED.amount,adjusted_close=EXCLUDED.adjusted_close,"
+                f"source=EXCLUDED.source,validation=EXCLUDED.validation",
                 tuple(flat),
             )
-
-
-def _batch_save_daily_pg(rows: list[tuple]) -> None:
-    """Bulk-insert accumulated daily bars using COPY protocol."""
-    if not rows:
-        return
-    cols = ",".join(DAILY_BAR_COLS)
-    sql = (
-        f"INSERT INTO daily_bars ({cols}) VALUES %s "
-        f"ON CONFLICT (symbol,date,period) DO UPDATE SET "
-        f"open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,"
-        f"close=EXCLUDED.close,volume=EXCLUDED.volume,"
-        f"amount=EXCLUDED.amount,adjusted_close=EXCLUDED.adjusted_close,"
-        f"source=EXCLUDED.source"
-    )
-    execute_values(sql, rows, page_size=10000)
-
-
-def _save_minute_pg(symbol: str, df, period: str) -> None:
-    """Insert minute bars into PostgreSQL minute_bars table."""
-    import pandas as pd
-
-    if "datetime" not in df.columns:
-        return
-
-    required = ["datetime", "open", "high", "low", "close", "volume"]
-    for col in required:
-        if col not in df.columns:
-            df[col] = None
-
-    df["symbol"] = symbol
-    df["period"] = period
-
-    batch_size = 500
-    for i in range(0, len(df), batch_size):
-        batch = df.iloc[i:i + batch_size]
-        values = []
-        for _, row in batch.iterrows():
-            values.append((
-                symbol,
-                str(pd.to_datetime(row["datetime"])),
-                period,
-                float(row["open"]) if pd.notna(row.get("open")) else None,
-                float(row["high"]) if pd.notna(row.get("high")) else None,
-                float(row["low"]) if pd.notna(row.get("low")) else None,
-                float(row["close"]) if pd.notna(row.get("close")) else None,
-                float(row["volume"]) if pd.notna(row.get("volume")) else None,
-                float(row["amount"]) if pd.notna(row.get("amount")) else None,
-            ))
-        if values:
-            args_str = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s,%s)"] * len(values))
-            flat = [v for tup in values for v in tup]
-            execute(
-                f"INSERT INTO minute_bars (symbol,datetime,period,open,high,low,close,volume,amount) "
-                f"VALUES {args_str} ON CONFLICT (symbol,period,datetime) DO UPDATE SET "
-                f"open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,close=EXCLUDED.close,"
-                f"volume=EXCLUDED.volume,amount=EXCLUDED.amount",
-                tuple(flat),
-            )
-
-
-_MINUTE_BAR_COLS = ("symbol", "datetime", "period", "open", "high", "low", "close", "volume", "amount")
-
-
-def _batch_save_minute_pg(rows: list[tuple]) -> None:
-    """Bulk-insert accumulated minute bars using COPY protocol."""
-    if not rows:
-        return
-    cols = ",".join(_MINUTE_BAR_COLS)
-    sql = (
-        f"INSERT INTO minute_bars ({cols}) VALUES %s "
-        f"ON CONFLICT (symbol,period,datetime) DO UPDATE SET "
-        f"open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,"
-        f"close=EXCLUDED.close,volume=EXCLUDED.volume,"
-        f"amount=EXCLUDED.amount"
-    )
-    execute_values(sql, rows, page_size=10000)
-
-
-def _save_tick_pg(symbol: str, ticks: list[dict]) -> None:
-    """Insert tick data into PostgreSQL tick_bars table."""
-    import pandas as pd
-
-    batch_size = 500
-    for i in range(0, len(ticks), batch_size):
-        batch = ticks[i:i + batch_size]
-        values = []
-        for t in batch:
-            ts = t.get("time") or t.get("tick_time") or t.get("datetime")
-            if ts is None:
-                continue
-            values.append((
-                symbol,
-                str(pd.to_datetime(ts)),
-                float(t.get("last_price", 0)) or None,
-                float(t.get("last_volume", 0)) or None,
-                float(t.get("volume", 0)) or None,
-                float(t.get("amount", 0)) or None,
-                float(t.get("open", 0)) or None,
-                float(t.get("high", 0)) or None,
-                float(t.get("low", 0)) or None,
-                float(t.get("close", 0)) or None,
-                float(t.get("bid1_price", 0)) or None,
-                float(t.get("bid1_volume", 0)) or None,
-                float(t.get("ask1_price", 0)) or None,
-                float(t.get("ask1_volume", 0)) or None,
-                float(t.get("bid2_price", 0)) or None,
-                float(t.get("bid2_volume", 0)) or None,
-                float(t.get("bid3_price", 0)) or None,
-                float(t.get("bid3_volume", 0)) or None,
-                float(t.get("bid4_price", 0)) or None,
-                float(t.get("bid4_volume", 0)) or None,
-                float(t.get("bid5_price", 0)) or None,
-                float(t.get("bid5_volume", 0)) or None,
-                float(t.get("ask2_price", 0)) or None,
-                float(t.get("ask2_volume", 0)) or None,
-                float(t.get("ask3_price", 0)) or None,
-                float(t.get("ask3_volume", 0)) or None,
-                float(t.get("ask4_price", 0)) or None,
-                float(t.get("ask4_volume", 0)) or None,
-                float(t.get("ask5_price", 0)) or None,
-                float(t.get("ask5_volume", 0)) or None,
-                float(t.get("open_interest", 0)) or None,
-                "qmt",
-            ))
-        if not values:
-            continue
-        cols = (
-            "symbol,time,last_price,last_volume,volume,amount,"
-            "open,high,low,close,"
-            "bid1_price,bid1_volume,ask1_price,ask1_volume,"
-            "bid2_price,bid2_volume,bid3_price,bid3_volume,"
-            "bid4_price,bid4_volume,bid5_price,bid5_volume,"
-            "ask2_price,ask2_volume,ask3_price,ask3_volume,"
-            "ask4_price,ask4_volume,ask5_price,ask5_volume,"
-            "open_interest,source"
-        )
-        placeholders = ",".join(["(%s)"] * len(values))
-        flat = [v for tup in values for v in tup]
-        updates = ",".join([f"{c}=EXCLUDED.{c}" for c in cols.split(",") if c not in ("symbol", "time")])
-        execute(
-            f"INSERT INTO tick_bars ({cols}) VALUES {placeholders} "
-            f"ON CONFLICT (symbol,time) DO UPDATE SET {updates}",
-            tuple(flat),
-        )
 
 
 # ── Financial data persistence ─────────────────────────────────
@@ -453,13 +313,11 @@ _DEFAULT_FREQ = {
 }
 
 _DEFAULT_SOURCES = {
-    "daily_bars": {"primary": "qmt", "fallbacks": ["akshare", "baostock"]},
-    "minute_bars": {"primary": "qmt", "fallbacks": []},
+    "daily_bars": {"primary": "baostock", "fallbacks": ["akshare"]},
     "fundamental": {"primary": "akshare", "fallbacks": ["baostock"]},
 }
 
 _DEFAULT_DATA_SETTINGS = {
-    "qmt_url": "http://localhost:9000",
     "frequencies": _DEFAULT_FREQ,
     "sources": _DEFAULT_SOURCES,
 }
@@ -496,7 +354,7 @@ def get_settings() -> dict:
                 del freq[fkey][k]
         for k, v in fval.items():
             freq[fkey].setdefault(k, v)
-    return {"frequencies": freq, "qmt_url": merged.get("qmt_url", "http://localhost:9000")}
+    return {"frequencies": freq}
 
 
 def update_settings(s: dict) -> dict:
@@ -524,8 +382,6 @@ def update_settings(s: dict) -> dict:
             freq[fkey].setdefault(k, v)
 
     payload = {"frequencies": freq}
-    if "qmt_url" in merged:
-        payload["qmt_url"] = merged["qmt_url"]
 
     execute(
         "INSERT INTO system_settings (key, value, updated_at) "
@@ -533,7 +389,7 @@ def update_settings(s: dict) -> dict:
         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
         (json.dumps(payload),),
     )
-    return {"frequencies": freq, "qmt_url": payload.get("qmt_url", "http://localhost:9000")}
+    return {"frequencies": freq}
 
 
 # ── History helpers ──────────────────────────────────────────────

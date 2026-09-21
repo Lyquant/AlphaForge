@@ -36,7 +36,7 @@ check_json "Health check" "/health" "status"
 check_json "Auth health" "/api/auth/health" "auth_enabled"
 
 # Module status (behind auth, but should return structure)
-for endpoint in "/api/system/health" "/api/live/positions" "/api/live/orders" "/api/paper/accounts" "/api/data/catalog"; do
+for endpoint in "/api/system/health" "/api/factor/" "/api/data/catalog" "/api/data/pools/"; do
   resp=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL$endpoint")
   if [ "$resp" = "200" ] || [ "$resp" = "401" ]; then
     echo "✅ $endpoint (HTTP $resp)"

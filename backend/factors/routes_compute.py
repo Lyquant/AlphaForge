@@ -872,11 +872,7 @@ def cancel_compute():
 
 @router.get("/compute/progress")
 def compute_progress():
-    try:
-        from backend.factors.routes_compute_old import reclaim_stale_compute_jobs
-        reclaim_stale_compute_jobs()
-    except ImportError:
-        pass
+    reclaim_stale_compute_jobs()
 
     with _compute_lock:
         p = _compute_state.get("progress", 0)
