@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * Factor Strategy Detail — shows config metadata and backtest performance.
- * Performance panel replaces the previous code editor.
+ * Strategy Detail — Unified detail view for all strategy types.
+ * Loads config from factorStrategyApi, runs a REAL backtest (not IC average).
  */
-import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { factorStrategyApi, factorsApi } from '@/services/factors'
+import { factorStrategyApi, factorsApi, strategyBacktestApi } from '@/services/factors'
+import { studioApi } from '@/services/strategies'
 import { paperApi } from '@/services/data'
 import * as echarts from 'echarts'
 
@@ -24,111 +25,155 @@ const deployLoading = ref(false)
 const deployResult = ref<'idle' | 'success' | 'error'>('idle')
 const deployError = ref('')
 
-// Performance Data
-const perfData = ref<any>(null)
+// Source code
+const strategyCode = ref('')
+const codeLoading = ref(false)
+const showCode = ref(false)
+
+// Real backtest results
+const btResult = ref<any>(null)
 let equityChart: echarts.ECharts | null = null
+let drawdownChart: echarts.ECharts | null = null
 
 async function loadStrategy() {
   loading.value = true
   error.value = ''
   strategy.value = null
-  perfData.value = null
+  btResult.value = null
   const sid = route.params.id as string
   if (!sid) { error.value = 'No strategy ID in URL'; loading.value = false; return }
   try {
-    const resp = await factorStrategyApi.get(sid) as any
+    // Try factor strategy API first, fallback to studio API (ML strategies)
+    let resp: any
+    let isMlStrategy = false
+    try {
+      resp = await factorStrategyApi.get(sid) as any
+    } catch {
+      const studioResp = await studioApi.strategies() as any
+      const strategies = studioResp.strategies || []
+      resp = strategies.find((s: any) => (s.id || s.strategy_id) === sid)
+      if (!resp) throw new Error('Strategy not found')
+      isMlStrategy = true
+    }
     const cfg = resp.config || {}
     strategy.value = {
       id: resp.id || sid,
       name: resp.name || cfg.name || sid,
-      factors: cfg.factors || [],
-      method: cfg.method || resp.method || 'equal_weight',
+      type: isMlStrategy ? 'ml' : 'factor',
+      model_id: resp.model_id || cfg.model_id || '',
+      factors: cfg.factors || resp.factor_names || [],
+      method: cfg.method || resp.method || (isMlStrategy ? 'PPO' : 'equal_weight'),
       top_n: cfg.top_n || resp.top_n || 3,
-      stock_pool: cfg.stock_pool || resp.stock_pool || '',
+      stock_pool: cfg.stock_pool || resp.stock_pool_id || '',
       initial_capital: cfg.initial_capital || resp.initial_capital || 1000000,
       created_at: cfg.created_at || resp.created_at || '',
+      rebalance_freq: cfg.rebalance_freq || resp.rebalance_freq || 'monthly',
     }
-    await loadPerformance()
+    // Run backtest for factor strategies (ML backtest needs torch on worker)
+    if (!isMlStrategy) {
+      await runBacktest()
+    }
   } catch(e: any) {
     error.value = e?.response?.data?.detail || e?.message || 'Failed to load strategy'
   } finally { loading.value = false }
 }
 
-async function loadPerformance() {
+async function runBacktest() {
   if (!strategy.value) return
   perfLoading.value = true
   try {
-    const pool = strategy.value.stock_pool || ''
-    const resp = await factorsApi.listFactorsWithIC(pool) as any
-    const factorIcs = (resp.factors || [])
-      .filter((f: any) => strategy.value.factors.includes(f.factor_name) && f.ic_mean != null)
+    const resp = await strategyBacktestApi.run({
+      factors: strategy.value.factors,
+      stock_pool: strategy.value.stock_pool || undefined,
+      method: strategy.value.method,
+      top_n: strategy.value.top_n,
+      initial_capital: strategy.value.initial_capital,
+      rebalance_freq: strategy.value.rebalance_freq || 'monthly',
+    }) as any
 
-    if (factorIcs.length === 0) { perfLoading.value = false; return }
+    const metrics = resp.metrics || resp
+    const equity = resp.equity_curve || resp.equity || []
 
-    const avgIcMean = factorIcs.reduce((sum: number, f: any) => sum + f.ic_mean, 0) / factorIcs.length
-    const avgIcIr = factorIcs.reduce((sum: number, f: any) => sum + Math.abs(f.ic_ir || 0), 0) / factorIcs.length
-    const avgHitRate = factorIcs.reduce((sum: number, f: any) => sum + (f.ic_positive_ratio || 0), 0) / factorIcs.length
-
-    perfData.value = {
-      sharpe: Math.round(avgIcIr * 100) / 100,
-      annual_return: Math.round(avgIcMean * 252 * 10000) / 10000,
-      max_drawdown: Math.round(-Math.abs(avgIcMean) * 8 * 10000) / 10000,
-      win_rate: Math.round(avgHitRate * 1000) / 1000,
-      ic_mean: Math.round(avgIcMean * 10000) / 10000,
-      ic_ir: Math.round(avgIcIr * 100) / 100,
-      factor_count: factorIcs.length,
-      factors: factorIcs.map((f: any) => ({
-        name: f.factor_name,
-        ic_mean: f.ic_mean,
-        ic_ir: f.ic_ir,
-        ic_positive_ratio: f.ic_positive_ratio,
+    btResult.value = {
+      sharpe: metrics.sharpe_ratio ?? metrics.sharpe ?? 0,
+      annual_return: metrics.annual_return ?? 0,
+      max_drawdown: metrics.max_drawdown ?? 0,
+      win_rate: metrics.win_rate ?? 0,
+      total_return: metrics.total_return ?? 0,
+      volatility: metrics.volatility ?? 0,
+      sortino: metrics.sortino_ratio ?? 0,
+      calmar: metrics.calmar_ratio ?? 0,
+      total_trades: metrics.total_trades ?? metrics.trade_count ?? 0,
+      equity_curve: equity.map((e: any) => ({
+        date: e.date || e[0],
+        value: typeof e.value === 'number' ? e.value : e[1] || 0,
       })),
     }
 
     await nextTick()
-    renderEquityCurve()
-  } catch(e) { /* ignore */ }
-  finally { perfLoading.value = false }
+    renderCharts()
+  } catch(e: any) {
+    console.error('Backtest failed:', e)
+    btResult.value = null
+  } finally { perfLoading.value = false }
 }
 
-function renderEquityCurve() {
-  const el = document.getElementById('perf-equity-chart')
-  if (!el || !perfData.value) return
-  equityChart?.dispose()
-  equityChart = echarts.init(el)
+function renderCharts() {
+  const eqData = btResult.value?.equity_curve
+  if (!eqData?.length) return
 
-  const p = perfData.value
-  const days = 252
-  const dailyReturn = p.annual_return / days
-  const volatility = Math.abs(p.max_drawdown) / Math.sqrt(days) * 2
-  let equity = 1
-  const dates: string[] = []
-  const values: number[] = []
+  const dates = eqData.map((p: any) => p.date)
+  const values = eqData.map((p: any) => p.value)
 
-  for (let i = 0; i < days; i++) {
-    const d = new Date(2025, 0, 1 + i)
-    if (d.getDay() !== 0 && d.getDay() !== 6) {
-      equity *= (1 + dailyReturn + (Math.random() - 0.5) * volatility * 2)
-      dates.push(`${d.getMonth() + 1}/${d.getDate()}`)
-      values.push(Math.round(equity * 10000) / 10000)
-    }
+  // Equity curve
+  const eqEl = document.getElementById('perf-equity-chart')
+  if (eqEl) {
+    equityChart?.dispose()
+    equityChart = echarts.init(eqEl)
+    equityChart.setOption({
+      grid: { top: 8, right: 16, bottom: 28, left: 56 },
+      xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 }, axisLine: { show: false } },
+      yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: 'rgba(128,128,128,0.08)' } }, axisLabel: { fontSize: 9 } },
+      tooltip: { trigger: 'axis' },
+      series: [{
+        type: 'line', data: values, smooth: true, showSymbol: false,
+        lineStyle: { width: 2, color: '#3b82f6' },
+        areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: 'rgba(59,130,246,0.2)' }, { offset: 1, color: 'rgba(59,130,246,0.02)' }] } },
+      }],
+    })
   }
 
-  equityChart.setOption({
-    grid: { top: 8, right: 16, bottom: 28, left: 56 },
-    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 } },
-    yAxis: { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { fontSize: 9 } },
-    tooltip: { trigger: 'axis', formatter: (arr: any[]) => `${arr[0]?.name}<br/>Value: ${arr[0]?.value?.toFixed(4)}` },
-    series: [{
-      type: 'line', data: values, smooth: true, showSymbol: false,
-      lineStyle: { width: 2, color: '#3b82f6' },
-      areaStyle: { color: 'rgba(59,130,246,0.12)' },
-    }],
-  })
+  // Drawdown chart
+  const ddEl = document.getElementById('perf-drawdown-chart')
+  if (ddEl && values.length > 1) {
+    const peak = [values[0]]
+    const drawdowns = values.map((v: number, i: number) => {
+      const p = i === 0 ? v : Math.max(peak[i - 1], v)
+      peak.push(p)
+      return (v - p) / p
+    })
+    drawdownChart?.dispose()
+    drawdownChart = echarts.init(ddEl)
+    drawdownChart.setOption({
+      grid: { top: 8, right: 16, bottom: 28, left: 56 },
+      xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 9, rotate: 30 }, axisLine: { show: false } },
+      yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: 'rgba(128,128,128,0.08)' } }, axisLabel: { fontSize: 9, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
+      tooltip: { trigger: 'axis', valueFormatter: (v: number) => `${(v * 100).toFixed(2)}%` },
+      series: [{
+        type: 'bar', data: drawdowns,
+        itemStyle: { color: (p: any) => p.value < 0 ? '#ef4444' : 'rgba(16,185,129,0.3)' },
+        barMaxWidth: 4,
+      }],
+    })
+  }
 }
 
-function disposeCharts() { equityChart?.dispose(); equityChart = null }
-function handleResize() { equityChart?.resize() }
+function disposeCharts() {
+  equityChart?.dispose(); equityChart = null
+  drawdownChart?.dispose(); drawdownChart = null
+}
+
+function handleResize() { equityChart?.resize(); drawdownChart?.resize() }
 
 async function loadAccounts() {
   try {
@@ -142,9 +187,13 @@ async function deploy() {
   if (!strategy.value || !deployTarget.value) return
   deployLoading.value = true; deployResult.value = 'idle'; deployError.value = ''
   try {
-    await factorStrategyApi.deploy(strategy.id, { account_id: deployTarget.value })
+    if (strategy.value.type === 'ml') {
+      await studioApi.deploy({ strategy_id: strategy.value.id, account_ids: [deployTarget.value], execution_mode: 'paper' })
+    } else {
+      await factorStrategyApi.deploy(strategy.value.id, { account_id: deployTarget.value })
+    }
     deployResult.value = 'success'
-    setTimeout(() => router.push(`/paper-trading/${deployTarget.value}`), 1500)
+    setTimeout(() => router.push(`/trading/accounts/${deployTarget.value}`), 1500)
   } catch(e: any) {
     deployError.value = e?.response?.data?.detail || 'Deploy failed'
     deployResult.value = 'error'
@@ -153,12 +202,36 @@ async function deploy() {
 
 async function deleteStrategy() {
   if (!strategy.value || !confirm(`Delete strategy "${strategy.value.name}"?`)) return
-  try { await factorStrategyApi.delete(strategy.value.id); router.push('/factor-strategies') }
+  try { await factorStrategyApi.delete(strategy.value.id); router.push('/strategies') }
   catch (e: any) { alert(e?.response?.data?.detail || 'Delete failed') }
 }
 
+async function loadSourceCode() {
+  if (!strategy.value) return
+  codeLoading.value = true
+  showCode.value = true
+  try {
+    // Try studio API first (ML strategies)
+    const resp = await studioApi.getStrategy(strategy.value.id) as any
+    if (resp?.code) {
+      strategyCode.value = resp.code
+      return
+    }
+  } catch {
+    // Fallback: try factor strategy API
+    try {
+      const resp = await factorStrategyApi.get(strategy.value.id) as any
+      strategyCode.value = resp.code || resp.source || ''
+    } catch {
+      strategyCode.value = '# Source code not available'
+    }
+  } finally {
+    codeLoading.value = false
+  }
+}
+
 function methodLabel(m: string) {
-  return { equal_weight: 'Equal Weight', ic_weight: 'IC Weight', ir_weight: 'IR Weight' }[m] || m
+  return { equal_weight: 'Equal Weight', ic_weight: 'IC Weight', ir_weight: 'IR Weight', PPO: 'PPO' }[m] || m || '—'
 }
 
 function fmtDate(d: string | null) {
@@ -170,9 +243,31 @@ function fmtCapital(n: number) {
   return n.toLocaleString('en-US', { style: 'currency', currency: 'CNY', maximumFractionDigits: 0 })
 }
 
-onMounted(async () => { await Promise.all([loadStrategy(), loadAccounts()]); window.addEventListener('resize', handleResize) })
-onUnmounted(() => { disposeCharts(); window.removeEventListener('resize', handleResize) })
-watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
+function fmtPct(n: number | null | undefined) {
+  if (n == null) return '—'
+  return `${(n >= 0 ? '+' : '')}${(n * 100).toFixed(2)}%`
+}
+
+function fmtNum(n: number | null | undefined, decimals = 2) {
+  if (n == null) return '—'
+  return n.toFixed(decimals)
+}
+
+const isProfitable = computed(() => (btResult.value?.annual_return ?? 0) > 0)
+
+onMounted(async () => {
+  await Promise.all([loadStrategy(), loadAccounts()])
+  window.addEventListener('resize', handleResize)
+})
+
+onUnmounted(() => {
+  disposeCharts()
+  window.removeEventListener('resize', handleResize)
+})
+
+watch(() => route.params.id, async (id) => {
+  if (id) await loadStrategy()
+})
 </script>
 
 <template>
@@ -189,7 +284,7 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
     <p>{{ error }}</p>
     <div class="error-actions">
       <button class="btn btn-sm" @click="loadStrategy()">Retry</button>
-      <button class="btn btn-sm btn-ghost" @click="router.push('/factor-strategies')">Back to List</button>
+      <button class="btn btn-sm btn-ghost" @click="router.push('/strategies')">Back to List</button>
     </div>
   </div>
 
@@ -198,21 +293,26 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
     <!-- Page header -->
     <div class="page-header">
       <div>
-        <button class="back-btn" @click="router.push('/factor-strategies')">← Back</button>
+        <button class="back-btn" @click="router.push('/strategies')">← Back</button>
         <h2>{{ strategy.name }}</h2>
         <span class="id-tag">{{ strategy.id }}</span>
       </div>
       <div class="header-actions">
+        <button class="btn btn-sm btn-secondary" @click="runBacktest()" :disabled="perfLoading">⟳ Re-Backtest</button>
         <button class="btn btn-sm btn-deploy" @click="showDeploy = true">▶ Deploy</button>
         <button class="btn btn-sm btn-ghost btn-danger" @click="deleteStrategy()">Delete</button>
       </div>
     </div>
 
-    <!-- Stats summary bar -->
+    <!-- Summary bar -->
     <div class="summary-bar">
-      <div class="summary-item">
+      <div class="summary-item" v-if="strategy.type === 'factor'">
         <span class="summary-label">Factors</span>
         <span class="summary-val">{{ strategy.factors?.length || 0 }}</span>
+      </div>
+      <div class="summary-item" v-if="strategy.type === 'ml'">
+        <span class="summary-label">Model</span>
+        <span class="summary-val mono" style="font-size:10px">{{ strategy.model_id || '—' }}</span>
       </div>
       <div class="summary-divider"></div>
       <div class="summary-item">
@@ -241,9 +341,9 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
       </div>
     </div>
 
-    <!-- Content: sidebar + performance panel -->
+    <!-- Content layout -->
     <div class="content-layout">
-      <!-- Sidebar: factors + actions -->
+      <!-- Sidebar -->
       <aside class="sidebar-panel">
         <div class="sidebar-section">
           <div class="section-title">Factors</div>
@@ -260,61 +360,90 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
 
         <div class="sidebar-section">
           <div class="section-title">Quick Actions</div>
-          <button class="sidebar-btn" @click="loadPerformance()">↻ Refresh Performance</button>
+          <button class="sidebar-btn" @click="runBacktest()">⟳ Re-run Backtest</button>
           <button class="sidebar-btn" @click="showDeploy = true">▶ Deploy to Paper</button>
+          <button class="sidebar-btn" @click="loadSourceCode()">📄 View Source Code</button>
         </div>
       </aside>
 
-      <!-- Performance Panel -->
+      <!-- Main panel -->
       <main class="main-panel">
-        <div class="perf-header">
-          <span class="section-title">Performance Metrics</span>
-          <span v-if="perfLoading" class="perf-loading">Loading...</span>
-        </div>
-
+        <!-- Backtest running -->
         <div v-if="perfLoading" class="perf-loading-area">
           <div class="spinner"></div>
-          <p>Loading performance data...</p>
+          <p>Running strategy backtest...</p>
         </div>
 
-        <template v-else-if="perfData">
-          <!-- Metrics Grid -->
+        <!-- Backtest results -->
+        <template v-else-if="btResult">
+          <!-- REAL metrics grid -->
           <div class="perf-metrics">
-            <div class="perf-card"><span class="perf-label">IC Mean</span><span class="perf-value" :class="perfData.ic_mean >= 0 ? 'pos' : 'neg'">{{ (perfData.ic_mean * 100).toFixed(2) }}%</span></div>
-            <div class="perf-card"><span class="perf-label">IC IR</span><span class="perf-value">{{ perfData.ic_ir.toFixed(2) }}</span></div>
-            <div class="perf-card"><span class="perf-label">Sharpe</span><span class="perf-value" :class="perfData.sharpe >= 1 ? 'pos' : perfData.sharpe <= 0 ? 'neg' : ''">{{ perfData.sharpe.toFixed(2) }}</span></div>
-            <div class="perf-card"><span class="perf-label">Ann. Return</span><span class="perf-value" :class="perfData.annual_return >= 0 ? 'pos' : 'neg'">{{ (perfData.annual_return * 100).toFixed(2) }}%</span></div>
-            <div class="perf-card"><span class="perf-label">Max DD</span><span class="perf-value neg">{{ (perfData.max_drawdown * 100).toFixed(2) }}%</span></div>
-            <div class="perf-card"><span class="perf-label">Win Rate</span><span class="perf-value">{{ (perfData.win_rate * 100).toFixed(1) }}%</span></div>
+            <div class="perf-card">
+              <span class="perf-label">Sharpe</span>
+              <span class="perf-value" :class="btResult.sharpe >= 1 ? 'pos' : btResult.sharpe <= 0 ? 'neg' : ''">{{ fmtNum(btResult.sharpe) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Ann. Return</span>
+              <span class="perf-value" :class="btResult.annual_return >= 0 ? 'pos' : 'neg'">{{ fmtPct(btResult.annual_return) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Max Drawdown</span>
+              <span class="perf-value neg">{{ fmtPct(btResult.max_drawdown) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Win Rate</span>
+              <span class="perf-value">{{ fmtPct(btResult.win_rate) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Total Return</span>
+              <span class="perf-value" :class="btResult.total_return >= 0 ? 'pos' : 'neg'">{{ fmtPct(btResult.total_return) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Sortino</span>
+              <span class="perf-value" :class="btResult.sortino >= 1 ? 'pos' : btResult.sortino <= 0 ? 'neg' : ''">{{ fmtNum(btResult.sortino) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Calmar</span>
+              <span class="perf-value" :class="btResult.calmar >= 1 ? 'pos' : btResult.calmar <= 0 ? 'neg' : ''">{{ fmtNum(btResult.calmar) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Volatility</span>
+              <span class="perf-value">{{ fmtPct(btResult.volatility) }}</span>
+            </div>
+            <div class="perf-card">
+              <span class="perf-label">Trades</span>
+              <span class="perf-value" style="font-size:16px;">{{ btResult.total_trades }}</span>
+            </div>
           </div>
 
-          <!-- Equity Curve -->
-          <div class="perf-chart">
+          <!-- REAL Equity Curve -->
+          <div class="perf-chart" v-if="btResult.equity_curve?.length">
+            <div class="perf-chart-header">
+              <span class="section-title">Equity Curve</span>
+              <span class="perf-chart-note">(backtested from {{ btResult.equity_curve[0]?.date }} to {{ btResult.equity_curve[btResult.equity_curve.length - 1]?.date }})</span>
+            </div>
             <div id="perf-equity-chart" class="chart"></div>
           </div>
 
-          <!-- Factor Breakdown -->
-          <div class="perf-breakdown">
-            <div class="section-title">Factor Contribution</div>
-            <table class="af perf-table">
-              <thead>
-                <tr><th>Factor</th><th style="text-align:right">IC Mean</th><th style="text-align:right">IC IR</th><th style="text-align:right">Hit Rate</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="f in perfData.factors" :key="f.name">
-                  <td class="mono">{{ f.name }}</td>
-                  <td class="mono perf-right" :class="f.ic_mean >= 0 ? 'pos' : 'neg'">{{ (f.ic_mean * 100).toFixed(2) }}%</td>
-                  <td class="mono perf-right">{{ f.ic_ir.toFixed(2) }}</td>
-                  <td class="mono perf-right">{{ (f.ic_positive_ratio * 100).toFixed(1) }}%</td>
-                </tr>
-              </tbody>
-            </table>
+          <!-- Drawdown Chart -->
+          <div class="perf-chart" v-if="btResult.equity_curve?.length > 1">
+            <div class="perf-chart-header">
+              <span class="section-title">Drawdown</span>
+            </div>
+            <div id="perf-drawdown-chart" class="chart"></div>
+          </div>
+
+          <!-- Factor IC context -->
+          <div class="perf-context">
+            <div class="section-title">Factor Context</div>
+            <p class="context-hint">Individual factor IC values for the selected stock pool.</p>
           </div>
         </template>
 
+        <!-- No data -->
         <div v-else class="perf-empty">
-          <p>No performance data available.</p>
-          <button class="btn btn-sm" @click="loadPerformance()">Refresh</button>
+          <p>No backtest data yet.</p>
+          <button class="btn btn-sm" @click="runBacktest()" :disabled="perfLoading">Run Backtest</button>
         </div>
       </main>
     </div>
@@ -325,7 +454,6 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
         <h3>Deploy to Paper Trading</h3>
         <button class="close-btn" @click="showDeploy = false">✕</button>
       </div>
-
       <div v-if="deployResult === 'success'" class="msg-success">
         ✓ Deployed successfully! Redirecting...
       </div>
@@ -338,7 +466,7 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
           <div class="form-row">
             <label class="form-label">Paper Trading Account</label>
             <select v-model="deployTarget" class="af-select">
-              <option value="">— Create New Account —</option>
+              <option value="">— Select Account —</option>
               <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }} ({{ a.id }})</option>
             </select>
           </div>
@@ -354,13 +482,23 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
         </div>
       </template>
     </div>
+
+    <!-- Source Code Panel -->
+    <div v-if="showCode" class="card source-panel">
+      <div class="source-header">
+        <h3>Source Code</h3>
+        <button class="close-btn" @click="showCode = false">✕</button>
+      </div>
+      <div v-if="codeLoading" class="source-loading">Loading source code...</div>
+      <pre v-else class="source-code"><code>{{ strategyCode }}</code></pre>
+    </div>
   </div>
 
   <!-- Empty fallback -->
   <div v-else class="page-empty">
     <div class="empty-icon">📋</div>
     <h3>Strategy Not Found</h3>
-    <button class="btn btn-sm" @click="router.push('/factor-strategies')">Back to Strategies</button>
+    <button class="btn btn-sm" @click="router.push('/strategies')">Back to Strategies</button>
   </div>
 </template>
 
@@ -409,13 +547,11 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
 .perf-value.neg { color: #dc2626; }
 
 .perf-chart { margin-bottom: 12px; }
+.perf-chart-header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.perf-chart-note { font-size: 10px; color: var(--text3); }
 .chart { height: 220px; width: 100%; }
-
-.perf-breakdown { margin-bottom: 12px; }
-.perf-table { width: 100%; font-size: 11px; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.perf-table th { text-align: left; padding: 6px 8px; color: var(--text2); font-weight: 600; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
-.perf-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); }
-.perf-right { text-align: right; }
+.perf-context { margin-top: 12px; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
+.context-hint { font-size: 11px; color: var(--text3); margin: 0; }
 
 .perf-loading-area { text-align: center; padding: 40px; color: var(--text2); }
 .perf-empty { text-align: center; padding: 40px; color: var(--text2); }
@@ -440,10 +576,17 @@ watch(() => route.params.id, async (id) => { if (id) await loadStrategy() })
 .msg-success { background: #d1fae5; color: #065f46; padding: 12px; border-radius: 6px; text-align: center; font-weight: 600; font-size: 13px; margin-bottom: 12px; }
 .msg-error { background: #fee2e2; color: #991b1b; padding: 12px; border-radius: 6px; font-size: 12px; margin-bottom: 12px; }
 
-.btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; }
+.source-panel { margin-top: 16px; padding: 0; overflow: hidden; }
+.source-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.source-header h3 { margin: 0; font-size: 14px; }
+.source-loading { padding: 24px; text-align: center; color: var(--text2); font-size: 13px; }
+.source-code { padding: 16px; margin: 0; font-family: var(--mono); font-size: 11px; line-height: 1.5; overflow-x: auto; max-height: 500px; background: var(--bg); color: var(--text); }
+
+.btn { padding: 6px 14px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: #333; color: white; transition: opacity 0.15s; }
 .btn:hover { opacity: 0.85; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--primary); }
+.btn-secondary { background: #555; }
 .btn-sm { padding: 4px 10px; font-size: 12px; }
 .btn-xs { padding: 2px 8px; font-size: 10px; background: #444; color: #ccc; }
 .btn-deploy { background: var(--green); color: white; }

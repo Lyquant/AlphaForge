@@ -94,14 +94,14 @@ async def _fetch_and_persist():
         except Exception:
             account = {}
 
-    # Persist to DB
+    # Persist to DB — QMT 返回的数据已带 account_type，全部存到 live_* 表
     if positions:
         try:
             from backend.live_trading.repository import upsert_position
             for pos in positions:
-                account_type = pos.get("account_type", "live")
-                account_id = pos.get("account_id", pos.get("account", ""))
-                upsert_position({**pos, "account_type": account_type, "account_id": account_id})
+                aid = pos.get("account_id", pos.get("account", ""))
+                at = pos.get("account_type", "live")
+                upsert_position({**pos, "account_id": aid, "account_type": at})
         except Exception as e:
             logger.warning(f"Persist positions failed: {e}")
 
@@ -109,9 +109,9 @@ async def _fetch_and_persist():
         try:
             from backend.live_trading.repository import insert_order
             for order in orders:
-                account_type = order.get("account_type", "live")
-                account_id = order.get("account_id", order.get("account", ""))
-                insert_order({**order, "account_type": account_type, "account_id": account_id})
+                aid = order.get("account_id", order.get("account", ""))
+                at = order.get("account_type", "live")
+                insert_order({**order, "account_id": aid, "account_type": at})
         except Exception as e:
             logger.warning(f"Persist orders failed: {e}")
 
@@ -120,15 +120,15 @@ async def _fetch_and_persist():
             from backend.live_trading.repository import insert_account, insert_pnl
             for engine_key, engine_data in account.items():
                 if isinstance(engine_data, dict):
-                    account_type = engine_data.get("account_type", "paper" if "paper" in engine_key else "live")
-                    account_id = engine_data.get("account_id", engine_key)
-                    insert_account({**engine_data, "account_type": account_type, "account_id": account_id})
-                    # Also snapshot PnL for equity curve
+                    at = engine_data.get("account_type", "paper" if "paper" in engine_key else "live")
+                    aid = engine_data.get("account_id", engine_key)
+                    insert_account({**engine_data, "account_type": at, "account_id": aid})
+                    # PnL snapshot for equity curve
                     total_pnl = engine_data.get("total_pnl", engine_data.get("today_pnl", 0))
                     if total_pnl or engine_data.get("total_assets"):
                         insert_pnl({
-                            "account_type": account_type,
-                            "account_id": account_id,
+                            "account_type": at,
+                            "account_id": aid,
                             "total_assets": engine_data.get("total_assets", 0),
                             "daily_pnl": total_pnl,
                             "total_pnl": total_pnl,

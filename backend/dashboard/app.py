@@ -125,6 +125,14 @@ async def lifespan(app: FastAPI):
         start_fetcher(interval=30)
     except Exception as e:
         logger.warning(f"QMT fetcher not available: {e}")
+
+    # Start paper trading auto-scheduler
+    try:
+        from backend.live_trading.paper_engine import start_paper_scheduler
+        start_paper_scheduler()
+    except Exception as e:
+        logger.warning(f"Paper scheduler not available: {e}")
+
     # Start auto-sync background loop
     try:
         from backend.data_sources.routes import create_table_aliases, start_auto_sync
@@ -314,9 +322,10 @@ _MODULE_MAP = [
     ("/api/ml/", "ml"),
     ("/api/tasks/", "ml"),
     ("/api/training/", "ml"),
-    ("/api/live/", "live"),
-    ("/api/strategy/", "live"),
-    ("/api/paper/", "paper"),
+    ("/api/trading/", "trading"),   # unified trading (live + paper)
+    ("/api/live/", "trading"),       # legacy compat
+    ("/api/strategy/", "trading"),   # legacy compat
+    ("/api/paper/", "trading"),      # legacy compat
     ("/api/system/", "system"),
     ("/api/auth/", "system"),
     ("/api/backtest/", "ml"),
@@ -561,6 +570,13 @@ try:
     app.include_router(live_router)
 except ImportError as e:
     logger.warning(f"Live routes not available: {e}")
+
+# Unified trading API (paper + live)
+try:
+    from backend.trading import trading_router
+    app.include_router(trading_router)
+except ImportError as e:
+    logger.warning(f"Trading routes not available: {e}")
 
 # Data management APIs
 try:

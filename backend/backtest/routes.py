@@ -76,11 +76,12 @@ def create_experiment(name: str, description: str = ""):
 # ── Runs ──
 
 @router.get("/runs")
-def list_runs(model_type: str = "selection", status: str = "", limit: int = 50):
+def list_runs(model_type: str = "", status: str = "", experiment_id: str = "", limit: int = 50):
     """List training runs with filters."""
     db = get_db()
     runs = db.list_runs(
-        model_type=model_type,
+        experiment_id=experiment_id if experiment_id else None,
+        model_type=model_type if model_type else None,
         status=status if status else None,
         limit=limit,
     )

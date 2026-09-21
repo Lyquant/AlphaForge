@@ -1,9 +1,17 @@
 import axios from 'axios'
 import router from '../router'
 
-function showApiError(msg: string) {
-  if (typeof (window as any).showToast === 'function') {
-    (window as any).showToast(msg, 'error')
+// Lazy import of toast store — avoids circular dependency
+function toast(message: string, type: 'error' | 'warning' | 'info' | 'success' = 'error') {
+  try {
+    // Use dynamic import to avoid circular deps
+    import('../stores/toast').then(mod => {
+      const { useToast } = mod
+      useToast().addToast(message, type)
+    })
+  } catch {
+    // Fallback to console
+    console.error(`[${type}] ${message}`)
   }
 }
 
@@ -18,20 +26,25 @@ api.interceptors.response.use(
   (res) => res.data,
   (err) => {
     if (err.response?.status === 401) {
-      // Don't redirect if already on login page
       if (window.location.pathname !== '/login') {
         const currentPath = window.location.pathname + window.location.search
         router.push({ path: '/login', query: { redirect: currentPath } })
       }
     } else if (err.response?.status === 403) {
-      // Don't toast — permission errors are handled inline by individual pages
+      // Permission errors — silent, pages handle inline
     } else if (err.response?.status === 500) {
-      showApiError('服务器内部错误，请稍后重试')
+      toast('Server error, please try again later', 'error')
+    } else if (err.response?.status === 409) {
+      const msg = err.response?.data?.detail || 'Conflict — the operation may already be in progress'
+      toast(msg, 'warning')
+    } else if (err.response?.status === 400) {
+      const msg = err.response?.data?.detail || 'Invalid request'
+      toast(msg, 'warning')
     } else if (!err.response) {
-      showApiError('网络连接失败，请检查网络')
+      toast('Network connection failed. Check your connection.', 'error')
     } else {
-      const msg = err.response?.data?.detail || err.message
-      showApiError(msg)
+      const msg = err.response?.data?.detail || err.message || 'Unknown error'
+      toast(msg, 'error')
     }
     return Promise.reject(err)
   },

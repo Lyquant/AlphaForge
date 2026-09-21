@@ -140,6 +140,8 @@ class RLEnv:
             except Exception as e:
                 logger.warning("Validation failed: %s", e)
 
+        # Include data info in metrics for traceability
+        data_info = params.get("_data", {})
         metrics = {
             "sharpe": env_metrics.get("sharpe", 0.0),
             "total_return": env_metrics.get("total_return", 0.0),
@@ -156,6 +158,11 @@ class RLEnv:
             "test_return": test_metrics.get("test_return", 0.0),
             "test_sharpe": test_metrics.get("test_sharpe", 0.0),
             "test_max_drawdown": test_metrics.get("test_max_drawdown", 0.0),
+            # Data traceability
+            "data_universe": data_info.get("universe", []),
+            "data_n_stocks": data_info.get("n_stocks", 0),
+            "data_date_range": data_info.get("date_range", {}),
+            "data_rows": data_info.get("rows", 0),
         }
 
         artifact_path = str(MODEL_DIR / f"{self.run_id}.pt")
@@ -179,8 +186,8 @@ class RLEnv:
             return None
 
 
-def _fetch_daily_bars(sym: str, limit: int = 500) -> pd.DataFrame | None:
-    """Fetch daily bars from backend PostgreSQL API."""
+def _fetch_daily_bars(sym: str, limit: int = 2000) -> pd.DataFrame | None:
+    """Fetch daily bars from backend PostgreSQL API (up to ~8 years)."""
     server_url = os.environ.get("SERVER_URL", "")
     if not server_url:
         return None
@@ -192,7 +199,7 @@ def _fetch_daily_bars(sym: str, limit: int = 500) -> pd.DataFrame | None:
             f"{server_url}/api/data/history/daily",
             params={"symbol": sym, "limit": limit},
             headers=headers,
-            timeout=10,
+            timeout=30,
         )
         if resp.status_code == 200:
             bars = resp.json()
@@ -209,8 +216,9 @@ def _build_env_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.Dat
     """Build factor_data (MultiIndex) and price_data (dict) from backend API."""
     all_dfs = []
     price_data = {}
+    data_range = {"min": None, "max": None}
     for sym in universe:
-        bar_df = _fetch_daily_bars(sym, limit=1000)
+        bar_df = _fetch_daily_bars(sym, limit=2000)
         if bar_df is None or bar_df.empty:
             continue
         price_data[sym] = bar_df[["date", "close"]].copy()
@@ -245,11 +253,16 @@ def _build_env_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.Dat
         return None
     df = pd.concat(all_dfs, ignore_index=True)
     df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+
+    # Track data range
+    dates = pd.to_datetime(df["date"])
+    data_range = {"min": dates.min().strftime("%Y-%m-%d"), "max": dates.max().strftime("%Y-%m-%d")}
+
     df = df.set_index(["date", "instrument"])
-    return df, price_data
+    return df, price_data, data_range
 
 
-def _make_synthetic_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+def _make_synthetic_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], dict]:
     """Generate synthetic factor + price data as last resort."""
     dates = pd.bdate_range(end=pd.Timestamp.today(), periods=200).strftime("%Y-%m-%d").tolist()
     all_dfs = []
@@ -263,22 +276,30 @@ def _make_synthetic_data(universe: list[str]) -> tuple[pd.DataFrame, dict[str, p
         }))
     df = pd.concat(all_dfs, ignore_index=True)
     df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+    data_range = {"min": dates[0], "max": dates[-1], "synthetic": True}
     df = df.set_index(["date", "instrument"])
-    return df, price_data
+    return df, price_data, data_range
 
 
 def _make_selection_env(data_path, params):
     from envs.selection_env import StockSelectionEnv
 
     universe = params.get("universe", ["000001.SZ", "000002.SZ", "000063.SZ", "600000.SH", "600036.SH"])
-    universe = universe[:params.get("n_stocks", 10)]
 
     result = _build_env_data(universe)
     if result is None:
         logger.warning("No bars from backend API, falling back to synthetic data")
-        df, price_data = _make_synthetic_data(universe)
+        df, price_data, data_range = _make_synthetic_data(universe)
     else:
-        df, price_data = result
+        df, price_data, data_range = result
+
+    # Store data info in params for traceability
+    params["_data"] = {
+        "universe": universe,
+        "n_stocks": len(universe),
+        "date_range": data_range,
+        "rows": len(df),
+    }
 
     return StockSelectionEnv(
         factor_data=df,

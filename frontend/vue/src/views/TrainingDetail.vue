@@ -2,7 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { tasksApi } from '../services/tasks'
-import { modelsApi, runsApi } from '../services/ml'
+import { modelsApi } from '../services/ml'
 import { useStatusColor, useEcharts, useFormatting } from '../composables'
 import type { Task, Model, ModelsListResponse } from '../types'
 
@@ -66,6 +66,7 @@ async function fetchData() {
       bestSharpe: t.metrics?.sharpe ?? 0,
       epochs: t.params?.epochs ?? t.params?.total_timesteps ?? 100,
       hyperparameters: extractHyperparams(t.params),
+      _rlMetrics: (t as any).rl_metrics || {},
     }))
 
     models.value = rawModels.map((m: Model) => ({
@@ -118,44 +119,13 @@ const metricsChart = useEcharts()
 const runCurves = ref<{ loss: number[]; reward: number[]; steps: number[] } | null>(null)
 
 async function fetchCurves() {
-  // Try to load real curves from the experiment store
-  try {
-    const resp: any = await runsApi.curves(trainingId.value)
-    const curves = resp.curves_json || resp.curves
-    if (curves) {
-      // curves_json is typically { loss: [...], reward: [...], step: [...] }
-      runCurves.value = {
-        loss: curves.loss || curves.loss_curve || [],
-        reward: curves.reward || curves.reward_curve || [],
-        steps: curves.step || curves.steps || [],
-      }
-    }
-  } catch(e) {
-    // Fall back to using task metrics if available
-    if (training.value) {
-      const metrics = (training.value as any)._rawMetrics || {}
-      runCurves.value = {
-        loss: metrics.loss_curve || [],
-        reward: metrics.reward_curve || [],
-        steps: [],
-      }
-    }
-  }
-
-  // If still no curves, generate minimal fallback from final metrics
-  if (!runCurves.value || (!runCurves.value.loss.length && !runCurves.value.reward.length)) {
-    const epochs = training.value?.epochs || 100
-    const sharpe = training.value?.bestSharpe || 0
+  // Load reward/loss curves from the task's rl_metrics
+  if (training.value) {
+    const rl = (training.value as any)._rlMetrics || {}
     runCurves.value = {
-      loss: Array.from({ length: epochs }, (_, i) => {
-        const p = i / epochs
-        return (1 - p) * 0.5 + 0.05
-      }),
-      reward: Array.from({ length: epochs }, (_, i) => {
-        const p = i / epochs
-        return sharpe * (1 - Math.exp(-4 * p))
-      }),
-      steps: Array.from({ length: epochs }, (_, i) => i + 1),
+      loss: rl.loss_curve || [],
+      reward: rl.reward_curve || [],
+      steps: [],
     }
   }
 }

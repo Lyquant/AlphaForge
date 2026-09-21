@@ -17,10 +17,12 @@ Usage:
     POST /api/paper/accounts/{id}/backfill
 """
 
+import asyncio
 import json
 import logging
 import os
 import threading
+import time
 from datetime import datetime, date
 from typing import Optional
 
@@ -542,14 +544,16 @@ async def deploy_factor_portfolio(account_id: str, req: DeployRequest):
         (json.dumps(pool_symbols), account_id),
     )
 
-    # Run initial backfill
-    backfill_result = _backfill_account(account_id, config)
+    # Start fresh — no historical backfill, strategy runs forward from today
+    execute(
+        "UPDATE paper_accounts SET notes = %s WHERE id = %s",
+        (json.dumps(config), account_id),
+    )
 
     return {
         "status": "deployed",
         "account_id": account_id,
         "config": config,
-        "backfill": backfill_result,
     }
 
 
@@ -913,3 +917,94 @@ async def get_paper_status(account_id: str):
         "recent_orders": recent_orders,
         "pnl_history": pnl_history,
     }
+
+
+# ── Paper Trading Auto-Scheduler ────────────────────────────────────
+
+# Track last-executed-date per account to avoid redundant runs
+_last_executed_cache: dict[str, str] = {}
+_scheduler_running = False
+
+
+def _get_paper_schedule_interval() -> int:
+    """Get scheduler interval from settings (default 1800s = 30min)."""
+    try:
+        from backend.core.db import execute_one
+        row = execute_one("SELECT value FROM system_settings WHERE key = 'paper_trading.schedule_interval'")
+        if row:
+            return int(row["value"])
+    except Exception:
+        pass
+    return 1800  # default 30 minutes
+
+
+async def _paper_scheduler_loop(interval: int = 1800):
+    """Background loop: periodically execute paper accounts that are due."""
+    global _scheduler_running
+    if _scheduler_running:
+        logger.warning("Paper scheduler already running, skipping duplicate start")
+        return
+    _scheduler_running = True
+
+    logger.info(f"Paper trading auto-scheduler started (interval={interval}s)")
+    while True:
+        try:
+            accounts = query(
+                "SELECT id, status, notes FROM paper_accounts WHERE status = 'running' AND notes IS NOT NULL"
+            )
+            for acct in accounts:
+                account_id = acct["id"]
+                try:
+                    notes = json.loads(acct["notes"]) if isinstance(acct["notes"], str) else acct["notes"]
+                    if not notes or notes.get("type") != "factor_portfolio":
+                        continue
+
+                    # Get latest trading date
+                    row = execute_one("SELECT MAX(date) as d FROM daily_bars")
+                    if not row or not row["d"]:
+                        continue
+                    latest_date = row["d"].isoformat() if hasattr(row["d"], "isoformat") else str(row["d"])
+
+                    # Skip if already executed for this date
+                    cached = _last_executed_cache.get(account_id)
+                    if cached == latest_date:
+                        continue
+                    state = PaperAccountState(account_id).load()
+                    if state.get("last_trade_date") == latest_date:
+                        _last_executed_cache[account_id] = latest_date
+                        continue
+
+                    # Execute
+                    logger.info(f"Auto-executing paper account {account_id} for {latest_date}")
+                    result = _execute_today_inner(account_id)
+                    _last_executed_cache[account_id] = latest_date
+
+                    # Emit notification
+                    try:
+                        from backend.factors.routes_notifications import _notifications
+                        _notifications.append({
+                            "id": f"paper_exec_{account_id}_{int(time.time())}",
+                            "type": "paper_execute",
+                            "title": f"Paper account {account_id} executed",
+                            "detail": f"Date: {latest_date}, Orders: {result.get('orders_executed', 0)}, Value: {result.get('total_value', 0)}",
+                            "time": datetime.now().isoformat(),
+                            "read": False,
+                        })
+                    except Exception:
+                        pass
+                except Exception as e:
+                    logger.warning(f"Auto-execute error for paper account {account_id}: {e}")
+
+        except Exception as e:
+            logger.warning(f"Paper scheduler loop error: {e}")
+
+        await asyncio.sleep(interval)
+    _scheduler_running = False
+
+
+def start_paper_scheduler(interval: int = 0):
+    """Start paper trading auto-scheduler (called from app lifespan)."""
+    if interval <= 0:
+        interval = _get_paper_schedule_interval()
+    asyncio.create_task(_paper_scheduler_loop(interval))
+    logger.info(f"Paper trading scheduler started (interval={interval}s)")

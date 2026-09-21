@@ -8,7 +8,8 @@ export const experimentsApi = {
 }
 
 export const runsApi = {
-  list: (): Promise<RunsListResponse> => api.get('/ml/runs'),
+  list: (params?: { experiment_id?: string; model_type?: string; status?: string }): Promise<RunsListResponse> =>
+    api.get('/ml/runs', { params }),
   search: (data: object) => api.post('/ml/runs/search', data),
   get: (runId: string) => api.get(`/ml/runs/${runId}`),
   curves: (runId: string) => api.get(`/ml/runs/${runId}/curves`),

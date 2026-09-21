@@ -298,6 +298,49 @@ export interface StrategyDeployRequest {
   target_url: string
 }
 
+// ── Strategy (unified Strategy Layer) ──────────────────────────────────
+
+export interface UnifiedStrategy {
+  id: string
+  name: string
+  type: 'factor' | 'ml' | 'rule'
+  status: 'draft' | 'backtesting' | 'deployed' | 'stopped'
+  factors: string[]
+  method: string
+  top_n: number
+  stock_pool: string
+  initial_capital: number
+  created_at: string
+  deployed: boolean
+  deployed_accounts: string[]
+  // Performance
+  sharpe: number | null
+  annual_return: number | null
+  max_drawdown: number | null
+  win_rate: number | null
+  // ML-specific
+  model_id?: string
+  model_type?: string
+}
+
+export interface BacktestMetrics {
+  sharpe_ratio: number
+  annual_return: number
+  max_drawdown: number
+  win_rate: number
+  total_return: number
+  volatility: number
+  sortino_ratio: number
+  calmar_ratio: number
+  total_trades: number
+}
+
+export interface BacktestResult {
+  metrics: BacktestMetrics
+  equity_curve: Array<{ date: string; value: number }>
+  trades: Array<{ date: string; side: string; symbol: string; quantity: number; price: number }>
+}
+
 export interface StrategyInfo {
   strategy_id: string
   name: string

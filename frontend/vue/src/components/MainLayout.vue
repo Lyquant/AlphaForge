@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { getTopMenu } from '../router'
+import ToastNotification from './ToastNotification.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -63,9 +64,9 @@ async function handleLogout() {
 const topMenuItems = [
   { label: 'Factors', path: '/factor', module: 'factor' },
   { label: 'ML', path: '/ml', module: 'ml' },
+  { label: 'Strategies', path: '/strategies', module: 'ml' },
   { label: 'Tasks', path: '/tasks', module: 'ml' },
-  { label: 'Live', path: '/live-trading', module: 'live' },
-  { label: 'Paper', path: '/paper-trading', module: 'paper' },
+  { label: 'Trading', path: '/trading', module: 'trading' },
   { label: 'Data', path: '/data', module: 'data' },
   { label: 'System', path: '/system', module: 'system' },
 ]
@@ -100,7 +101,7 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
     ] },
     { title: 'Single Factor', items: [
-      { key: 'FactorAnalysis', label: 'Factor Analysis', path: '/factor-registry', icon: 'data' },
+      { key: 'FactorScreening', label: 'Factor Analysis', path: '/factor-screening', icon: 'data' },
       { key: 'FactorTesting', label: 'Factor Testing', path: '/factor-testing', icon: 'experiments' },
       { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'history' },
       { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'overview' },
@@ -117,7 +118,6 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'WeightOptimizationAnalysis', label: 'Weight Optimization', path: '/weight-optimization', icon: 'pipeline' },
       { key: 'FactorCombination', label: 'Factor Combination', path: '/factor-combination', icon: 'factory' },
       { key: 'FactorGroupBacktest', label: 'Group Backtest', path: '/factor-group-backtest', icon: 'backtest' },
-      { key: 'FactorStrategies', label: 'Factor Strategies', path: '/factor-strategies', icon: 'strategies' },
       { key: 'FactorPools', label: 'Factor Pools', path: '/factor-pools', icon: 'catalog' },
     ] },
     { title: 'Validation', items: [
@@ -131,13 +131,13 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'FactorComputeJobs', label: 'Compute Jobs', path: '/factor-compute-jobs', icon: 'kanban' },
     ] },
   ],
-  '/ml': [
-    { title: 'Strategy', items: [
-      { key: 'MLStrategies', label: 'ML Strategies', path: '/strategies', icon: 'strategies' },
-      { key: 'MLModels', label: 'ML Models', path: '/models', icon: 'models' },
-      { key: 'MLStrategyBuilder', label: 'ML Strategy Builder', path: '/ml-strategy', icon: 'factory' },
-      { key: 'StrategyFactory', label: '🏭 Strategy Factory', path: '/factor-factory', icon: 'factory' },
+  '/strategies': [
+    { title: 'Management', items: [
+      { key: 'StrategyHub', label: 'All Strategies', path: '/strategies', icon: 'strategies' },
+      { key: 'StrategyBuilder', label: 'Create Strategy', path: '/strategies/create', icon: 'factory' },
     ] },
+  ],
+  '/ml': [
     { title: 'Training', items: [
       { key: 'MLExperiments', label: 'ML Experiments', path: '/experiments', icon: 'experiments' },
       { key: 'MLExperimentComparison', label: 'ML Compare', path: '/experiment-compare', icon: 'compare' },
@@ -151,17 +151,10 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
       { key: 'Workers', label: 'Workers', path: '/workers', icon: 'env' },
     ] },
   ],
-  '/live-trading': [
-    { title: 'Live Trading', items: [
-      { key: 'LiveTrading', label: 'Live Trading', path: '/live-trading', icon: 'health' },
-      { key: 'MyStrategies', label: 'My Strategies', path: '/my-strategies', icon: 'strategies' },
-      { key: 'StrategyDeploy', label: 'Strategy Deploy', path: '/strategy-deploy', icon: 'pipeline' },
-    ] },
-  ],
-  '/paper-trading': [
-    { title: 'Paper Trading', items: [
-      { key: 'PaperTradingManage', label: 'Strategy Manager', path: '/paper-trading-manage', icon: 'compare' },
-      { key: 'PaperTrading', label: 'Paper Accounts', path: '/paper-trading', icon: 'models' },
+  '/trading': [
+    { title: 'Accounts', items: [
+      { key: 'TradingAccounts', label: 'All Accounts', path: '/trading/accounts', icon: 'health' },
+      { key: 'TradingStrategies', label: 'Deployed Strategies', path: '/trading/strategies', icon: 'compare' },
     ] },
   ],
   '/data': [
@@ -177,6 +170,7 @@ const sidebarGroups: Record<string, SidebarSection[]> = {
 
 const sidebarSections = computed(() => {
   const parentPath = activeTopMenu.value
+  if (!parentPath) return []  // No top menu active (e.g. Dashboard)
   const topItem = topMenuItems.find(t => t.path === parentPath)
   if (topItem?.module && authStore.initialized && !authStore.isAdmin && authStore.permissions[topItem.module] !== true) return []
   return sidebarGroups[parentPath] || sidebarGroups['/factor']
@@ -199,20 +193,22 @@ const activeKey = computed(() => {
   if (route.path.startsWith('/training/')) return 'MLExperiments'
   if (route.path.startsWith('/model/')) return 'MLModels'
   if (route.path.startsWith('/strategy/')) return 'MLStrategies'
-  if (route.path === '/paper-trading-manage') return 'PaperTradingManage'
-  if (route.path === '/paper-trading') return 'PaperTrading'
-  if (route.path.startsWith('/live-trading/')) return 'LiveTrading'  // detail highlights parent
+  if (route.path.startsWith('/trading/accounts/')) return 'TradingAccounts'  // detail highlights parent
+  if (route.path === '/trading/accounts') return 'TradingAccounts'
+  if (route.path === '/trading/strategies') return 'TradingStrategies'
   if (route.path === '/workers') return 'Workers'
   if (route.path === '/pipeline') return 'Pipeline'
   if (route.path === '/tasks') return 'TasksQueue'
   if (route.path.startsWith('/monitor') || route.path.startsWith('/schedule') || route.path.startsWith('/pipeline')) return 'TasksQueue'
   // ML pages
-  if (route.path === '/ml-strategy') return 'MLStrategyBuilder'
   if (route.path === '/experiment-compare') return 'MLExperimentComparison'
   if (route.path === '/experiments') return 'MLExperiments'
   if (route.path === '/models') return 'MLModels'
-  if (route.path === '/strategies') return 'MLStrategies'
   if (route.path === '/training-envs') return 'MLTrainingEnvs'
+  // Strategy Layer
+  if (route.path === '/strategies') return 'StrategyHub'
+  if (route.path.startsWith('/strategies/')) return 'StrategyHub'  // detail or build highlights Hub
+  if (route.path === '/strategies/create') return 'StrategyBuilder'
   // Factor pages — order matters: specific paths before catch-all
   // Factor Analysis pages
   if (route.path === '/fama-macbeth') return 'FamaMacBethAnalysis'
@@ -254,6 +250,7 @@ const activeTopPath = computed(() => activeTopMenu.value)
 
 const breadcrumb = computed(() => {
   const parentPath = activeTopMenu.value
+  if (!parentPath) return 'Dashboard'
   const top = topMenuItems.find(t => t.path === parentPath)
   const item = sidebarItems.value.find(m => m.key === activeKey.value)
   const topLabel = top ? top.label : 'Factors'
@@ -469,6 +466,7 @@ function navigate(path: string) {
         <div v-else class="gs-empty">Type to search across all pages…</div>
       </div>
     </div>
+    <ToastNotification />
   </div>
 </template>
 

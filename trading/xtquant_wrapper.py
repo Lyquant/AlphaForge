@@ -455,6 +455,24 @@ class XtDataWrapper:
                     return []
         return []
 
+    def get_instrument_detail(self, symbol: str) -> Optional[dict]:
+        """获取股票基本信息。
+
+        Args:
+            symbol: 股票代码，如 '000001.SZ'
+
+        Returns:
+            dict with InstrumentName, IndustryName, OpenDate, etc.
+        """
+        if not _xt_available or not self.connected:
+            return None
+        symbol = self._normalize_code(symbol)
+        try:
+            return _xtdata.get_instrument_detail(symbol)
+        except Exception as e:
+            logger.error(f"get_instrument_detail({symbol}): {e}")
+            return None
+
     def subscribe_realtime(
         self,
         symbols: list[str],

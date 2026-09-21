@@ -22,7 +22,7 @@ import platform
 import shutil
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -120,14 +120,26 @@ class UniverseQuery(BaseModel):
 @app.get("/api/history/daily")
 async def get_daily(
     symbol: str = Query(..., description="股票代码，如 000001.SZ"),
-    start_date: str = Query(..., description="开始日期 YYYY-MM-DD"),
-    end_date: str = Query(..., description="结束日期 YYYY-MM-DD"),
+    start_date: str = Query("", description="开始日期 YYYY-MM-DD"),
+    end_date: str = Query("", description="结束日期 YYYY-MM-DD"),
+    count: int = Query(0, description="返回条数（0=按日期范围）"),
     adjust: str = Query("none", description="复权类型: none/front/back"),
 ):
     """服务端拉取历史日线数据。"""
+    # If count is provided without dates, compute date range
+    if count > 0 and not start_date:
+        end_dt = datetime.now()
+        start_dt = end_dt - timedelta(days=count * 2)  # buffer for non-trading days
+        start_date = start_dt.strftime("%Y-%m-%d")
+    if not end_date:
+        end_date = datetime.now().strftime("%Y-%m-%d")
+
     bars = await asyncio.to_thread(xt.get_daily, symbol, start_date, end_date, adjust)
     if not bars:
         logger.warning(f"No daily bars returned for {symbol} {start_date}~{end_date}")
+    # Apply count limit
+    if count > 0:
+        bars = bars[-count:]
     return {"symbol": symbol, "freq": "daily", "bars": bars, "count": len(bars)}
 
 
@@ -137,10 +149,21 @@ async def get_minute(
     period: str = Query("5m"),
     start_date: str = Query(""),
     end_date: str = Query(""),
+    count: int = Query(0),
     adjust: str = Query("none"),
 ):
     """服务端拉取历史分钟线数据。"""
+    # If count is provided without dates, compute date range
+    if count > 0 and not start_date:
+        end_dt = datetime.now()
+        start_dt = end_dt - timedelta(days=max(count, 5))
+        start_date = start_dt.strftime("%Y-%m-%d")
+    if not end_date:
+        end_date = datetime.now().strftime("%Y-%m-%d")
+
     bars = await asyncio.to_thread(xt.get_minute, symbol, period, start_date, end_date, adjust)
+    if count > 0:
+        bars = bars[-count:]
     return {"symbol": symbol, "freq": period, "bars": bars, "count": len(bars)}
 
 
@@ -306,6 +329,259 @@ async def download_data(download_type: str = Query("all")):
         return {"ok": True, "results": result}
     except Exception as e:
         return {"ok": False, "error": str(e), "type": type(e).__name__}
+
+
+# ---------------------------------------------------------------------------
+# Market overview endpoints — macOS App 行情模块
+# ---------------------------------------------------------------------------
+
+@app.get("/api/quotes")
+async def get_quotes(symbols: str = Query("", description="逗号分隔的股票代码列表")):
+    """批量获取实时行情快照。"""
+    if not symbols:
+        return {"quotes": [], "count": 0}
+    sym_list = [xt._normalize_code(s.strip()) for s in symbols.split(",") if s.strip()]
+    raw = await asyncio.to_thread(xt.get_tick, sym_list)
+    quotes = []
+    for sym, tick in raw.items():
+        try:
+            last = float(tick.get("lastPrice", 0) or 0)
+            prev = float(tick.get("lastClose", tick.get("preClose", 0)) or 0)
+            change = last - prev if prev else 0
+            change_pct = (change / prev * 100) if prev else 0
+            quotes.append({
+                "symbol": sym,
+                "price": str(round(last, 2)),
+                "change": str(round(change, 2)),
+                "change_pct": str(round(change_pct, 2)),
+                "volume": str(int(tick.get("volume", 0) or 0)),
+                "turnover": str(float(tick.get("amount", 0) or 0)),
+                "open": str(float(tick.get("open", 0) or 0)),
+                "high": str(float(tick.get("high", 0) or 0)),
+                "low": str(float(tick.get("low", 0) or 0)),
+            })
+        except (ValueError, TypeError):
+            continue
+    return {"quotes": quotes, "count": len(quotes)}
+
+
+@app.get("/api/indices")
+async def get_indices(symbols: str = Query("000001.SH,399001.SZ,399006.SZ,000688.SH")):
+    """获取主要指数行情。"""
+    sym_list = [s.strip() for s in symbols.split(",") if s.strip()]
+    raw = await asyncio.to_thread(xt.get_tick, sym_list)
+    data = []
+    for sym in sym_list:
+        tick = raw.get(sym)
+        if not tick:
+            continue
+        try:
+            last = float(tick.get("lastPrice", 0) or 0)
+            prev = float(tick.get("lastClose", tick.get("preClose", 0)) or 0)
+            change = last - prev if prev else 0
+            change_pct = (change / prev * 100) if prev else 0
+            detail = await asyncio.to_thread(xt.get_instrument_detail, sym)
+            name = detail.get("InstrumentName", sym) if detail else sym
+            data.append({
+                "symbol": sym,
+                "name": name,
+                "price": str(round(last, 2)),
+                "change": str(round(change, 2)),
+                "change_pct": str(round(change_pct, 2)),
+                "volume": str(int(tick.get("volume", 0) or 0)),
+            })
+        except (ValueError, TypeError):
+            continue
+    return {"data": data, "count": len(data)}
+
+
+@app.get("/api/market/breadth")
+async def get_market_breadth():
+    """获取市场广度（涨跌家数统计）。"""
+    if not xt.connected:
+        raise HTTPException(status_code=503, detail="xt not connected")
+    codes = await asyncio.to_thread(_xtdata.get_stock_list_in_sector, "沪深A股")
+    if not codes:
+        return {"limit_up": 0, "up": 0, "flat": 0, "down": 0, "limit_down": 0, "total": 0}
+
+    raw = await asyncio.to_thread(xt.get_tick, codes)
+
+    limit_up = up = flat = down = limit_down = 0
+    for sym, tick in raw.items():
+        try:
+            last = float(tick.get("lastPrice", 0) or 0)
+            prev = float(tick.get("lastClose", tick.get("preClose", 0)) or 0)
+            if prev == 0:
+                flat += 1
+                continue
+            change_pct = (last - prev) / prev * 100
+            if change_pct >= 9.8:
+                limit_up += 1
+            elif change_pct > 0:
+                up += 1
+            elif change_pct == 0:
+                flat += 1
+            elif change_pct <= -9.8:
+                limit_down += 1
+            else:
+                down += 1
+        except (ValueError, TypeError):
+            continue
+
+    return {
+        "limit_up": limit_up,
+        "up": up,
+        "flat": flat,
+        "down": down,
+        "limit_down": limit_down,
+        "total": limit_up + up + flat + down + limit_down,
+    }
+
+
+@app.get("/api/market/active")
+async def get_active_stocks(limit: int = Query(10)):
+    """获取成交额最活跃的股票。"""
+    if not xt.connected:
+        raise HTTPException(status_code=503, detail="xt not connected")
+    codes = await asyncio.to_thread(_xtdata.get_stock_list_in_sector, "沪深A股")
+    if not codes:
+        return {"data": [], "count": 0}
+
+    raw = await asyncio.to_thread(xt.get_tick, codes)
+    stocks = []
+    for sym, tick in raw.items():
+        try:
+            last = float(tick.get("lastPrice", 0) or 0)
+            prev = float(tick.get("lastClose", tick.get("preClose", 0)) or 0)
+            change_pct = ((last - prev) / prev * 100) if prev else 0
+            change = last - prev if prev else 0
+            turnover = float(tick.get("amount", 0) or 0)
+            volume = int(tick.get("volume", 0) or 0)
+            detail = await asyncio.to_thread(xt.get_instrument_detail, sym)
+            name = detail.get("InstrumentName", sym) if detail else sym
+            stocks.append({
+                "symbol": sym,
+                "name": name,
+                "price": str(round(last, 2)),
+                "change_pct": str(round(change_pct, 2)),
+                "change": str(round(change, 2)),
+                "turnover": str(turnover),
+                "volume": str(volume),
+                "turnover_rate": "0",
+            })
+        except (ValueError, TypeError):
+            continue
+
+    stocks.sort(key=lambda x: float(x["turnover"]), reverse=True)
+    return {"data": stocks[:limit], "count": len(stocks[:limit])}
+
+
+@app.get("/api/market/gainers")
+async def get_gainers(limit: int = Query(50)):
+    """获取涨幅榜。"""
+    return await _get_sorted_stocks("gainers", limit)
+
+
+@app.get("/api/market/losers")
+async def get_losers(limit: int = Query(50)):
+    """获取跌幅榜。"""
+    return await _get_sorted_stocks("losers", limit)
+
+
+@app.get("/api/market/volume")
+async def get_volume_leaders(limit: int = Query(50)):
+    """获取成交量排行。"""
+    return await _get_sorted_stocks("volume", limit)
+
+
+@app.get("/api/market/turnover")
+async def get_turnover_leaders(limit: int = Query(50)):
+    """获取成交额排行。"""
+    return await _get_sorted_stocks("turnover", limit)
+
+
+async def _get_sorted_stocks(sort_by: str, limit: int) -> dict:
+    """通用股票排行接口。"""
+    if not xt.connected:
+        raise HTTPException(status_code=503, detail="xt not connected")
+    codes = await asyncio.to_thread(_xtdata.get_stock_list_in_sector, "沪深A股")
+    if not codes:
+        return {"data": [], "count": 0}
+
+    raw = await asyncio.to_thread(xt.get_tick, codes)
+    stocks = []
+    for sym, tick in raw.items():
+        try:
+            last = float(tick.get("lastPrice", 0) or 0)
+            prev = float(tick.get("lastClose", tick.get("preClose", 0)) or 0)
+            change_pct = ((last - prev) / prev * 100) if prev else 0
+            change = last - prev if prev else 0
+            turnover = float(tick.get("amount", 0) or 0)
+            volume = int(tick.get("volume", 0) or 0)
+            detail = await asyncio.to_thread(xt.get_instrument_detail, sym)
+            name = detail.get("InstrumentName", sym) if detail else sym
+            tr = tick.get("turnoverRate", 0)
+            tr_str = str(float(tr) if tr else 0)
+
+            stocks.append({
+                "symbol": sym,
+                "name": name,
+                "price": str(round(last, 2)),
+                "change_pct": str(round(change_pct, 2)),
+                "change": str(round(change, 2)),
+                "volume": str(volume),
+                "turnover": str(turnover),
+                "turnover_rate": tr_str,
+            })
+        except (ValueError, TypeError):
+            continue
+
+    if sort_by == "gainers":
+        stocks.sort(key=lambda x: float(x["change_pct"]), reverse=True)
+    elif sort_by == "losers":
+        stocks.sort(key=lambda x: float(x["change_pct"]))
+    elif sort_by == "volume":
+        stocks.sort(key=lambda x: int(x["volume"]), reverse=True)
+    elif sort_by == "turnover":
+        stocks.sort(key=lambda x: float(x["turnover"]), reverse=True)
+
+    return {"data": stocks[:limit], "count": len(stocks[:limit])}
+
+
+@app.get("/api/orderbook")
+async def get_orderbook(symbol: str = Query(..., description="股票代码")):
+    """获取五档盘口数据。"""
+    if not symbol:
+        raise HTTPException(status_code=400, detail="symbol is required")
+    sym = xt._normalize_code(symbol)
+    raw = await asyncio.to_thread(xt.get_tick, [sym])
+    tick = raw.get(sym)
+    if not tick:
+        return {"symbol": sym, "asks": [], "bids": []}
+
+    # xtquant tick format: askPrice/bidPrice are lists of 5, askVol/bidVol are lists of 5
+    asks = []
+    bids = []
+
+    ask_prices = tick.get("askPrice", [])
+    ask_vols = tick.get("askVol", [])
+    if isinstance(ask_prices, list) and len(ask_prices) >= 1:
+        for i in range(min(5, len(ask_prices))):
+            ap = float(ask_prices[i] or 0)
+            av = float(ask_vols[i] if isinstance(ask_vols, list) and i < len(ask_vols) else 0)
+            if ap > 0:
+                asks.append({"price": ap, "volume": int(av)})
+
+    bid_prices = tick.get("bidPrice", [])
+    bid_vols = tick.get("bidVol", [])
+    if isinstance(bid_prices, list) and len(bid_prices) >= 1:
+        for i in range(min(5, len(bid_prices))):
+            bp = float(bid_prices[i] or 0)
+            bv = float(bid_vols[i] if isinstance(bid_vols, list) and i < len(bid_vols) else 0)
+            if bp > 0:
+                bids.append({"price": bp, "volume": int(bv)})
+
+    return {"symbol": sym, "asks": asks, "bids": bids}
 
 
 # ---------------------------------------------------------------------------

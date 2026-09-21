@@ -138,25 +138,40 @@ def _register_model(task_id: str, task_row: dict, metrics: dict, artifact_path: 
 
 
 def _record_experiment_run(task_id: str, task_row: dict, metrics: dict):
-    """Record the training run in the experiment store."""
+    """Update existing experiment run with final metrics, or create new one.
+
+    The run may already exist from create_task(). If params contain run_id,
+    update that run; otherwise start a new one.
+    """
     try:
         from backend.backtest.experiment.store import ExperimentDB
         exp = ExperimentDB()
 
         params = json.loads(task_row.get("params_json", "{}")) if isinstance(task_row.get("params_json"), str) else (task_row.get("params_json") or {})
-        env_name = task_row.get("env", "rl")
-        model_type = env_name if env_name else "selection"
-        run_name = f"run_{task_id[:8]}"
+        run_id = params.get("run_id", "")
 
-        run_id = exp.start_run(
-            model_type=model_type,
-            run_name=run_name,
-            params=params,
-            tags=[f"task:{task_id}"],
-        )
-        exp.log_metrics(run_id, metrics)
-        exp.end_run(run_id, "completed")
-        logger.info("Recorded experiment run %s for task %s", run_id, task_id)
+        if run_id and exp.get_run(run_id):
+            # Update existing run with final metrics
+            exp.log_metrics(run_id, metrics)
+            exp.end_run(run_id, "completed")
+            logger.info("Updated experiment run %s for task %s", run_id, task_id)
+        else:
+            # Create new run (fallback if create_task didn't create one)
+            env_name = task_row.get("env", "rl")
+            model_type = env_name if env_name else "selection"
+            run_name = params.get("run_name", f"run_{task_id[:8]}")
+            exp_id = params.get("experiment_id")
+
+            run_id = exp.start_run(
+                model_type=model_type,
+                run_name=run_name,
+                params=params,
+                tags=[f"task:{task_id}"],
+                experiment_id=exp_id,
+            )
+            exp.log_metrics(run_id, metrics)
+            exp.end_run(run_id, "completed")
+            logger.info("Created fallback experiment run %s for task %s", run_id, task_id)
     except Exception as e:
         logger.error("Failed to record experiment run for task %s: %s", task_id, e)
 

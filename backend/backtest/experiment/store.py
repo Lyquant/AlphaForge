@@ -101,10 +101,18 @@ class ExperimentDB:
         params: dict,
         tags: list[str] = None,
         parent_run_id: str = None,
+        experiment_id: str = None,
     ) -> str:
         """Start a new training run."""
-        exp_id = self.get_experiment_id(model_type)
-        exp = self.get_experiment(experiment_id=exp_id)
+        if experiment_id:
+            exp_id = experiment_id
+            exp = self.get_experiment(experiment_id=exp_id)
+            if not exp:
+                exp_id = self.get_experiment_id(model_type)
+                exp = self.get_experiment(experiment_id=exp_id)
+        else:
+            exp_id = self.get_experiment_id(model_type)
+            exp = self.get_experiment(experiment_id=exp_id)
         run_id = str(uuid.uuid4())[:12]
 
         execute(

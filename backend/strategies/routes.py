@@ -143,8 +143,80 @@ def register_strategy(req: dict):
 
 @router.post("/registry/compare")
 def compare_strategies(req: dict):
-    """Compare multiple strategy versions."""
-    return {"comparison": {}}
+    """Compare multiple strategy versions by their backtest metrics."""
+    from backend.core.db import query
+    import json
+
+    strategy_ids = req.get("strategy_ids", [])
+    if not strategy_ids:
+        return {"comparison": [], "note": "No strategy IDs provided"}
+
+    # Get strategy info
+    strategies = []
+    for sid in strategy_ids:
+        row = query("SELECT id, name, strategy_type, config, backtest_metrics, status FROM strategies WHERE id = %s", (sid,))
+        if row:
+            s = row[0]
+            metrics = json.loads(s["backtest_metrics"]) if isinstance(s["backtest_metrics"], str) else (s["backtest_metrics"] or {})
+            strategies.append({
+                "id": s["id"],
+                "name": s["name"],
+                "strategy_type": s["strategy_type"],
+                "status": s["status"],
+                "metrics": metrics,
+            })
+
+    # Compare key metrics
+    compare_metrics = ["annual_return", "sharpe", "max_drawdown", "win_rate", "total_trades"]
+    comparison = {
+        "strategies": strategies,
+        "metrics": {
+            m: [s["metrics"].get(m, None) for s in strategies] for m in compare_metrics
+        },
+        "best": {},
+    }
+    for m in compare_metrics:
+        values = [s["metrics"].get(m) for s in strategies if s["metrics"].get(m) is not None]
+        if values:
+            if m in ("max_drawdown",):
+                comparison["best"][m] = strategies[min(range(len(strategies)), key=lambda i: strategies[i]["metrics"].get(m, float("inf")))]["name"] if values else None
+            else:
+                comparison["best"][m] = strategies[max(range(len(strategies)), key=lambda i: strategies[i]["metrics"].get(m, float("-inf")))]["name"] if values else None
+
+    return {"comparison": comparison}
+
+
+@router.get("/health/extended")
+def health_extended():
+    """Extended health check — DB, workers, queue status."""
+    from backend.core.db import query, is_available
+    import json
+
+    result = {"ok": True, "checks": {}}
+
+    # Database
+    db_ok = is_available()
+    result["checks"]["database"] = {"ok": db_ok}
+    if db_ok:
+        try:
+            tasks = query("SELECT status, COUNT(*) as c FROM tasks GROUP BY status")
+            result["checks"]["tasks"] = {t["status"]: int(t["c"]) for t in tasks}
+        except Exception as e:
+            result["checks"]["tasks"] = {"error": str(e)}
+
+    # Workers
+    nodes = query("SELECT name, status, envs, last_heartbeat FROM training_nodes ORDER BY name")
+    result["checks"]["workers"] = [
+        {
+            "name": n["name"],
+            "status": n["status"],
+            "envs": json.loads(n["envs"]) if isinstance(n["envs"], str) else n["envs"],
+            "last_heartbeat": str(n["last_heartbeat"]) if n.get("last_heartbeat") else None,
+        }
+        for n in (nodes or [])
+    ]
+
+    return result
 
 
 # ── Component Library ───────────────────────────────────────────────

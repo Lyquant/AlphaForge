@@ -6,13 +6,17 @@ import MainLayout from './components/MainLayout.vue'
 import Toast from './components/Toast.vue'
 
 const route = useRoute()
-const viewKey = computed(() => route.path)
+const isLogin = computed(() => route.path === '/login')
 </script>
 
 <template>
   <Toast />
-  <MainLayout v-if="route.path !== '/login'">
-    <RouterView :key="viewKey" />
+  <MainLayout v-if="!isLogin">
+    <RouterView v-slot="{ Component }">
+      <KeepAlive :max="15">
+        <component :is="Component" :key="route.fullPath" />
+      </KeepAlive>
+    </RouterView>
   </MainLayout>
-  <RouterView v-else :key="viewKey" />
+  <RouterView v-else />
 </template>

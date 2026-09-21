@@ -124,6 +124,54 @@ def create_task(body: TaskCreate) -> TaskResponse:
     }
     insert_task_row(task)
 
+    # For training tasks, create/update experiment and run tracking
+    if body.type == "training":
+        try:
+            from backend.backtest.experiment.store import ExperimentDB
+
+            exp_name = body.params.get("experiment_name", body.name)
+            exp_desc = body.params.get("experiment_description", f"Experiment for {body.name}")
+            db = ExperimentDB()
+
+            # Find or create experiment by name
+            existing = db.list_experiments()
+            exp_id = None
+            for e in existing:
+                if e.get("name") == exp_name:
+                    exp_id = e["id"]
+                    break
+            if not exp_id:
+                exp_id = db.create_experiment(exp_name, exp_desc)
+
+            # Store experiment_id in task params for reference
+            body.params["experiment_id"] = exp_id
+            body.params["task_id"] = task_id
+
+            # Create a run linked to this task
+            run_name = body.params.get("run_name", f"v{len([r for r in db.list_runs(experiment_id=exp_id) if r.get('status') != 'failed']) + 1}")
+            parent_run = body.params.get("parent_run_id")
+            run_id = db.start_run(
+                model_type=body.params.get("model_type", env_name),
+                run_name=run_name,
+                params={"task_id": task_id, **body.params},
+                tags=["training", env_name],
+                parent_run_id=parent_run,
+                experiment_id=exp_id,
+            )
+            body.params["run_id"] = run_id
+
+            # Update the task row with experiment_id and run_id
+            try:
+                from backend.tasks.repository import update_task_row
+                task["params"] = body.params
+                update_task_row(task)
+            except Exception as e:
+                logger.warning(f"Failed to update task row with experiment tracking: {e}")
+
+            logger.info(f"Created experiment run {run_id} for task {task_id} in experiment {exp_name}")
+        except Exception as e:
+            logger.warning(f"Failed to create experiment tracking for task {task_id}: {e}")
+
     nodes = query("SELECT id FROM training_nodes WHERE status IN ('online', 'busy') ORDER BY last_heartbeat DESC LIMIT 1")
     if not nodes:
         logger.warning("No training worker online — task %s will wait in queue", task_id)

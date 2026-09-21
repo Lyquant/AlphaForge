@@ -90,6 +90,16 @@ def list_deployable_models():
     }
 
 
+@router.get("/strategies")
+def list_studio_strategies():
+    """List all strategies from the StrategyRegistry."""
+    registry = _get_registry()
+    records = registry.list()
+    return {
+        "strategies": [_to_dict(r) for r in records],
+    }
+
+
 @router.get("/factors")
 def list_deployable_factors():
     """List available factors from PostgreSQL factor_values table."""
@@ -489,10 +499,43 @@ def _fallback_momentum_scores(price_data: dict, dates: list, symbols: list) -> p
 
 @router.post("/create")
 def create_strategy(req: CreateRequest):
-    """Create a strategy definition from model/factor selection."""
+    """Create a strategy definition from model/factor selection.
+
+    Generates a complete .py source file as the canonical strategy
+    definition. The database record is a secondary index.
+    """
     from backend.strategies.registry import StrategyRecord
+    from backend.strategies.codegen import (
+        generate_ml_strategy_code,
+        generate_factor_strategy_code,
+        save_strategy_code,
+    )
 
     strategy_id = f"S-{uuid.uuid4().hex[:6]}"
+
+    # Generate source code based on strategy type
+    generated_code = ""
+    if req.strategy_type == "ml":
+        generated_code = generate_ml_strategy_code(
+            name=req.name,
+            strategy_id=strategy_id,
+            model_id=req.model_id or "",
+            top_n=req.config.get("top_n", 3) if isinstance(req.config, dict) else 3,
+        )
+    elif req.strategy_type == "factor":
+        generated_code = generate_factor_strategy_code(
+            name=req.name,
+            strategy_id=strategy_id,
+            factors=req.factor_names,
+            method=req.config.get("method", "equal_weight") if isinstance(req.config, dict) else "equal_weight",
+            top_n=req.config.get("top_n", 30) if isinstance(req.config, dict) else 30,
+        )
+
+    # Write .py file to disk (canonical source of truth)
+    if generated_code:
+        save_strategy_code(strategy_id, generated_code)
+
+    # Also save to DB for indexing/listing
     record = StrategyRecord(
         id=strategy_id,
         name=req.name,
@@ -508,7 +551,32 @@ def create_strategy(req: CreateRequest):
     )
     registry = _get_registry()
     registry.create(record)
-    return {"strategy_id": strategy_id, "record": _to_dict(record)}
+
+    return {
+        "strategy_id": strategy_id,
+        "record": _to_dict(record),
+        "code": generated_code,
+    }
+
+
+@router.get("/strategies/{strategy_id}")
+def get_studio_strategy(strategy_id: str):
+    """Get strategy definition and source code."""
+    from backend.strategies.codegen import load_strategy_code
+    from backend.strategies.registry import get_registry as get_strategy_registry
+
+    # Try DB registry first for metadata
+    registry = get_strategy_registry()
+    record = registry.get(strategy_id)
+
+    # Load source code from filesystem
+    code = load_strategy_code(strategy_id)
+
+    return {
+        "id": strategy_id,
+        "record": _to_dict(record) if record else None,
+        "code": code or "",
+    }
 
 
 @router.post("/deploy")
