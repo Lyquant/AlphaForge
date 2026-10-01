@@ -54,8 +54,10 @@ mypy_path = "."
 exclude = ["__pycache__/"]
 
 [tool.pytest.ini_options]
-testpaths = ["backend"]
+testpaths = ["backend", "scripts"]
 python_files = "test_*.py"
+# Make `import backend.X` resolvable from tests under scripts/tests/.
+pythonpath = ["."]
 filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
 
 [build-system]

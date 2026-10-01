@@ -146,14 +146,16 @@ app.add_middleware(RequestIDMiddleware)
 # missing/invalid tokens get 401 on /api/* paths.
 
 from backend.auth_tokens import TokenAuthMiddleware  # noqa: E402
-from backend.auth_tokens import is_enabled as _auth_enabled
 
-if _auth_enabled():
-    app.add_middleware(TokenAuthMiddleware)
-    logger.info("API token auth enabled (REQUIRE_API_TOKEN=%s)",
-                os.getenv("REQUIRE_API_TOKEN", "false"))
-else:
-    logger.info("API token auth disabled (set REQUIRE_API_TOKEN=true to enable)")
+# Always mounted; the per-request is_required() check is the actual gate.
+# This lets tests (and operators) flip REQUIRE_API_TOKEN at runtime without
+# restarting the process.
+app.add_middleware(TokenAuthMiddleware)
+logger.info(
+    "API token auth wired (REQUIRE_API_TOKEN=%s, ALPHAFORGE_API_TOKEN=%s)",
+    os.getenv("REQUIRE_API_TOKEN", "false"),
+    "set" if os.getenv("ALPHAFORGE_API_TOKEN") else "unset",
+)
 
 # ── Rate Limiting Middleware ──
 
@@ -258,7 +260,70 @@ async def root():
 
 @app.get("/health")
 def health():
+    """Liveness probe alias — kept for backward compat. Use /health/live for new code."""
+    return live()
+
+
+@app.get("/health/live")
+def live():
+    """Liveness probe: the process is up and the event loop is responsive.
+
+    Returns 200 unconditionally. Suitable for Kubernetes liveness probe —
+    failing this restarts the pod. Does NOT check dependencies.
+    """
     return {"status": "ok", "version": "2.0.0"}
+
+
+@app.get("/health/ready")
+def ready():
+    """Readiness probe: dependencies are reachable and the registry can serve.
+
+    Returns 200 only when:
+    - SQLite is reachable and the schema is initialized
+    - Qlib data store is reachable (when COMPUTE_ENABLED=true)
+
+    Suitable for Kubernetes readiness probe — failing this takes the pod
+    out of the load balancer until the underlying issue clears.
+    """
+    from backend.core.db import is_available, query
+    from backend.factors import market_data
+
+    checks: dict = {}
+
+    if not is_available():
+        checks["database"] = {"status": "down", "detail": "SQLite not initialized"}
+    else:
+        try:
+            row = query("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'")
+            checks["database"] = {
+                "status": "ok",
+                "tables": int(row[0]["n"]) if row else 0,
+            }
+        except Exception as e:
+            checks["database"] = {"status": "down", "error": str(e)}
+
+    if market_data.is_compute_enabled():
+        try:
+            uri = market_data.provider_uri()
+            checks["qlib_store"] = {"status": "ok", "provider_uri": uri}
+        except market_data.QlibStoreUnavailable as e:
+            checks["qlib_store"] = {"status": "down", "error": str(e)}
+    else:
+        checks["qlib_store"] = {"status": "skipped", "reason": "COMPUTE_ENABLED=false"}
+
+    # "ok" and "skipped" both count as healthy — only "down" triggers 503.
+    # A "skipped" check is intentional (the operator turned the feature off),
+    # whereas a "down" check is unexpected and needs attention.
+    all_ok = all(c.get("status") in ("ok", "skipped") for c in checks.values())
+    payload = {
+        "status": "ok" if all_ok else "degraded",
+        "version": "2.0.0",
+        "compute_enabled": market_data.is_compute_enabled(),
+        "checks": checks,
+    }
+    if all_ok:
+        return payload
+    return JSONResponse(status_code=503, content=payload)
 
 
 # ═══════════════════════════════════════════════════════════

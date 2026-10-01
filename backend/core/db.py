@@ -767,6 +767,12 @@ CREATE INDEX IF NOT EXISTS idx_factor_registry_name ON factor_registry (factor_n
 CREATE INDEX IF NOT EXISTS idx_ic_metrics_abs_ic ON factor_ic_metrics ((ABS(ic_mean)));
 CREATE INDEX IF NOT EXISTS idx_economic_cache_pool ON factor_economic_cache (stock_pool);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_type ON factor_registry (factor_type);
+-- Cross-project batch ingest lookups (Phase 2): the idempotency check in
+-- /api/factor/batch queries by batch_id on every call, so an index is
+-- required once the registry has more than a few thousand factors.
+CREATE INDEX IF NOT EXISTS idx_factor_registry_batch ON factor_registry (batch_id) WHERE batch_id <> '';
+CREATE INDEX IF NOT EXISTS idx_factor_registry_mined_by ON factor_registry (mined_by) WHERE mined_by <> '';
+CREATE INDEX IF NOT EXISTS idx_ic_metrics_ingest_batch ON factor_ic_metrics (ingest_batch_id) WHERE ingest_batch_id <> '';
 
 -- ═══════════════════════════════════════════════════════════
 -- Persistent compute state (was in-memory _compute_state)

@@ -216,20 +216,26 @@ def current_project(request: Request) -> str:
 def require_scope(scope: str):
     """FastAPI dependency: 401 if no token, 403 if token lacks the scope.
 
+    When REQUIRE_API_TOKEN is false, the scope check is permissive: anonymous
+    callers pass through. Setting REQUIRE_API_TOKEN=true flips the same
+    endpoints to fail closed: missing token -> 401, insufficient scope -> 403.
+
     Use as: `def endpoint(..., _user = Depends(require_scope(SCOPE_REGISTER))):`
     """
 
     async def _dep(request: Request) -> TokenIdentity:
+        if not is_required():
+            # Auth off — every scope passes. Useful for local dev where the
+            # operator is the only caller and SHOULD be able to register
+            # factors without minting a token first.
+            return request_identity(request)
+
         ident = request_identity(request)
         if ident.source == "anonymous":
-            if is_required():
-                raise HTTPException(
-                    status_code=401,
-                    detail="Missing or invalid API token. Set Authorization: Bearer <token>.",
-                )
-            # Auth off, but the endpoint still wants a scope check. Anonymous
-            # gets nothing; fail closed.
-            raise HTTPException(status_code=403, detail=f"Scope '{scope}' required")
+            raise HTTPException(
+                status_code=401,
+                detail="Missing or invalid API token. Set Authorization: Bearer <token>.",
+            )
         if not ident.has_scope(scope):
             raise HTTPException(
                 status_code=403,
@@ -253,6 +259,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
     doesn't reject anonymous traffic. When REQUIRE_API_TOKEN=true, missing
     or invalid tokens get 401 on /api/* paths; non-API paths (the SPA
     fallback) are unaffected.
+
+    Auth failures (401) and scope failures (403) emit a structured audit
+    log entry so operators can search for abuse patterns.
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -264,9 +273,23 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         request.state.auth_identity = ident
 
         if ident.source == "anonymous" and is_required():
+            logger.warning(
+                "auth.deny path=%s method=%s reason=missing_token remote=%s",
+                request.url.path, request.method,
+                request.client.host if request.client else "unknown",
+            )
             return _unauthorized_response()
 
-        return await call_next(request)
+        response = await call_next(request)
+
+        # Surface 403 from scope-protected endpoints for audit.
+        if response.status_code == 403 and ident.project_name:
+            logger.warning(
+                "auth.deny path=%s method=%s reason=insufficient_scope project=%s",
+                request.url.path, request.method, ident.project_name,
+            )
+
+        return response
 
 
 def _unauthorized_response():

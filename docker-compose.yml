@@ -30,13 +30,17 @@ services:
     environment:
       COMPUTE_ENABLED: "false"
       REQUIRE_API_TOKEN: "true"
-      ALPHAFORGE_API_TOKEN: "${ALPHAFORGE_API_TOKEN:-devsecret-replace-me}"
+      # REQUIRED: bootstrap your first token with
+      #   docker exec alphaforge-cloud python -m backend.auth_tokens.mint <project>
+      # then set ALPHAFORGE_API_TOKEN=<the-clearkey> here for the dev token,
+      # or rely solely on per-project DB tokens and leave this unset.
+      ALPHAFORGE_API_TOKEN: "${ALPHAFORGE_API_TOKEN:-}"
       CORS_ORIGIN: "${CORS_ORIGIN:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
     volumes:
       - ./data:/app/data
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8200/health"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8200/health/live"]
       interval: 30s
       timeout: 5s
       retries: 3
