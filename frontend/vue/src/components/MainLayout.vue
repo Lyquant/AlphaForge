@@ -1,187 +1,52 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAuthStore } from '../stores/auth'
-import { getTopMenu } from '../router'
 import ToastNotification from './ToastNotification.vue'
 
 const route = useRoute()
 const router = useRouter()
-const authStore = useAuthStore()
 const collapsed = ref(false)
-const searchQuery = ref('')
-const searchFocused = ref(false)
-const showRecent = ref(true)
+
+const items = [
+  { key: 'Factors', label: 'Factors', path: '/factors', icon: 'factors' },
+  { key: 'Health', label: '因子健康', path: '/health', icon: 'pulse' },
+  { key: 'Settings', label: 'Settings', path: '/settings', icon: 'config' },
+]
+
+const activeKey = computed(() => (route.name as string) || 'Factors')
 
 // ── Global Search (Cmd+K) ──
 const showGlobalSearch = ref(false)
 const globalSearchQuery = ref('')
-const globalSearchResults = computed(() => {
+
+const results = computed(() => {
   const q = globalSearchQuery.value.toLowerCase().trim()
-  if (!q) return []
-  const results: Array<{ type: string; label: string; path: string; icon: string }> = []
-  // Search sidebar pages
-  for (const group of Object.values(sidebarGroups)) {
-    for (const section of group) {
-      for (const item of section.items) {
-        if (item.label.toLowerCase().includes(q)) {
-          results.push({ type: 'Page', ...item })
-        }
-      }
-    }
-  }
-  return results.slice(0, 15)
+  if (!q) return items
+  return items.filter(i => i.label.toLowerCase().includes(q) || i.path.includes(q))
 })
 
-function openGlobalSearch() { showGlobalSearch.value = true; globalSearchQuery.value = '' }
-function closeGlobalSearch() { showGlobalSearch.value = false }
-function selectResult(path: string) { router.push(path); closeGlobalSearch() }
+function openGlobalSearch() {
+  showGlobalSearch.value = true
+  globalSearchQuery.value = ''
+}
+function closeGlobalSearch() {
+  showGlobalSearch.value = false
+}
+function selectResult(path: string) {
+  router.push(path)
+  closeGlobalSearch()
+}
 
 function handleKeyDown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
     e.preventDefault()
     openGlobalSearch()
   }
-  if (e.key === 'Escape' && showGlobalSearch.value) {
-    closeGlobalSearch()
-  }
+  if (e.key === 'Escape' && showGlobalSearch.value) closeGlobalSearch()
 }
 
-onMounted(() => { window.addEventListener('keydown', handleKeyDown) })
-onUnmounted(() => { window.removeEventListener('keydown', handleKeyDown) })
-
-// Derive top menu from route meta, with path-prefix fallback
-const activeTopMenu = computed(() => {
-  const meta = route.meta.topMenu as string | undefined
-  return meta || getTopMenu(route.path)
-})
-
-async function handleLogout() {
-  await authStore.logout()
-  router.push('/login')
-}
-
-const topMenuItems = [
-  { label: 'Factors', path: '/factor', module: 'factor' },
-  { label: 'Data', path: '/data', module: 'data' },
-  { label: 'System', path: '/system', module: 'system' },
-]
-
-const visibleTopMenu = computed(() => {
-  if (!authStore.initialized) return topMenuItems
-  const result = topMenuItems.filter(item => {
-    if (!item.module) return true
-    return authStore.isAdmin || authStore.permissions[item.module] === true
-  })
-  return result
-})
-
-interface SidebarSection {
-  title: string
-  items: Array<{ key: string; label: string; path: string; icon: string }>
-}
-
-const sidebarGroups: Record<string, SidebarSection[]> = {
-  '/system': [
-    { title: '', items: [
-      { key: 'SystemHealth', label: 'System Health', path: '/system-health', icon: 'health' },
-      { key: 'SystemSettings', label: 'Settings', path: '/system-settings', icon: 'config' },
-      { key: 'UserManagement', label: 'Users & Permissions', path: '/user-management', icon: 'shield' },
-    ] },
-  ],
-  '/factor': [
-    { title: 'Research', items: [
-      { key: 'FactorScreening', label: 'Factor Screening', path: '/factor-screening', icon: 'factors' },
-      { key: 'FactorRegistry', label: 'Factor Registry', path: '/factor-registry', icon: 'catalog' },
-      { key: 'FactorEditor', label: 'Factor Editor', path: '/factor-editor', icon: 'factory' },
-    ] },
-    { title: 'Single Factor', items: [
-      { key: 'FactorScreening', label: 'Factor Analysis', path: '/factor-screening', icon: 'data' },
-      { key: 'RollingICAnalysis', label: 'Rolling IC', path: '/rolling-ic', icon: 'history' },
-      { key: 'RegimeAnalysis', label: 'Market Regime', path: '/factor-regime-analysis', icon: 'overview' },
-    ] },
-    { title: 'Validation', items: [
-      { key: 'FactorRiskAnalysis', label: 'Risk Analysis', path: '/factor-risk', icon: 'shield' },
-      { key: 'WalkForwardValidation', label: 'Walk-Forward', path: '/factor-walk-forward', icon: 'backtest' },
-      { key: 'StressTesting', label: 'Stress Testing', path: '/factor-stress-test', icon: 'shield' },
-      { key: 'FactorStats', label: 'Statistical Testing', path: '/factor-stats', icon: 'quality' },
-    ] },
-    { title: 'Production', items: [
-      { key: 'FactorMonitoring', label: 'Monitoring', path: '/factor-monitoring', icon: 'health' },
-      { key: 'FactorComputeJobs', label: 'Compute Jobs', path: '/factor-compute-jobs', icon: 'kanban' },
-    ] },
-  ],
-  '/data': [
-    { title: 'data', items: [
-      { key: 'DataOverview', label: 'Data Overview', path: '/data-overview', icon: 'download' },
-      { key: 'FundamentalData', label: 'Fundamental Data', path: '/fundamental-data', icon: 'quality' },
-      { key: 'FinancialOverview', label: 'Financial Data', path: '/financial', icon: 'data' },
-      { key: 'DataHistory', label: 'Sync History', path: '/data-history', icon: 'history' },
-      { key: 'StockPools', label: 'Stock Pools', path: '/data-pools', icon: 'strategies' },
-    ] },
-  ],
-}
-
-const sidebarSections = computed(() => {
-  const parentPath = activeTopMenu.value
-  if (!parentPath) return []  // No top menu active (e.g. Dashboard)
-  const topItem = topMenuItems.find(t => t.path === parentPath)
-  if (topItem?.module && authStore.initialized && !authStore.isAdmin && authStore.permissions[topItem.module] !== true) return []
-  return sidebarGroups[parentPath] || sidebarGroups['/factor']
-})
-
-const sidebarItems = computed(() => {
-  return sidebarSections.value.flatMap(s => s.items)
-})
-
-const filteredSidebarItems = computed(() => {
-  if (!searchQuery.value.trim()) return sidebarItems.value
-  const q = searchQuery.value.toLowerCase()
-  return sidebarItems.value.filter(i =>
-    i.label.toLowerCase().includes(q) || i.path.toLowerCase().includes(q)
-  )
-})
-
-const activeKey = computed(() => {
-  // Factor pages — order matters: specific paths before catch-all
-  // Factor Analysis pages
-  if (route.path === '/factor-risk') return 'FactorRiskAnalysis'
-  if (route.path === '/factor-monitoring') return 'FactorMonitoring'
-  if (route.path === '/factor-walk-forward') return 'WalkForwardValidation'
-  if (route.path === '/factor-stress-test') return 'StressTesting'
-  if (route.path === '/factor-stats') return 'FactorStats'
-  if (route.path === '/rolling-ic') return 'RollingICAnalysis'
-  if (route.path === '/factor-regime-analysis') return 'RegimeAnalysis'
-  if (route.path === '/factor-compute-jobs') return 'FactorComputeJobs'
-  if (route.path === '/factor-screening') return 'FactorScreening'
-  if (route.path === '/factor-registry') return 'FactorRegistry'
-  if (route.path.startsWith('/factor/')) {
-    return 'FactorRegistry'  // /factor/:factor and /factor/:factor/backtest → highlight parent Registry
-  }
-  if (route.path.startsWith('/data-pools/')) return 'StockPools'
-  if (route.path === '/fundamental-data') return 'FundamentalData'
-  if (route.path === '/data-overview') return 'DataOverview'
-  if (route.path === '/data-history') return 'DataHistory'
-  if (route.path === '/financial') return 'FinancialOverview'
-  return route.name as string || 'FactorRegistry'
-})
-const activeTopPath = computed(() => activeTopMenu.value)
-
-const breadcrumb = computed(() => {
-  const parentPath = activeTopMenu.value
-  if (!parentPath) return 'Dashboard'
-  const top = topMenuItems.find(t => t.path === parentPath)
-  const item = sidebarItems.value.find(m => m.key === activeKey.value)
-  const topLabel = top ? top.label : 'Factors'
-  const subLabel = item ? item.label : topLabel
-  if (!sidebarItems.value.length) return topLabel
-  if (sidebarItems.value.length === 1) return topLabel
-  return subLabel === topLabel ? topLabel : `${topLabel} / ${subLabel}`
-})
-
-function navigate(path: string) {
-  router.push(path)
-}
+onMounted(() => window.addEventListener('keydown', handleKeyDown))
+onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
 </script>
 
 <template>
@@ -197,127 +62,42 @@ function navigate(path: string) {
       </div>
 
       <nav class="sidebar-nav">
-        <template v-for="(section, si) in sidebarSections" :key="'section-' + si">
-          <div v-if="section.title" class="nav-section-title" :class="{ hidden: filteredSidebarItems.length === 0 && searchQuery.trim() && !section.items.some(item => filteredSidebarItems.includes(item)) }">{{ section.title }}</div>
-          <div
-            v-for="item in section.items"
-            :key="item.key"
-            class="nav-item"
-            :class="{
-              active: item.key === activeKey,
-              hidden: searchQuery.trim() && !filteredSidebarItems.includes(item),
-            }"
-            @click="navigate(item.path)"
-          >
-            <span class="nav-icon">
-              <svg v-if="item.icon === 'overview'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="1" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="8" y="1" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="1" y="8" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="8" y="8" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'data'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <ellipse cx="7" cy="4" rx="5" ry="2" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M2 4v6c0 1.1 2.2 2 5 2s5-.9 5-2V4" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M2 7c0 1.1 2.2 2 5 2s5-.9 5-2" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'pipeline'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="1" width="4" height="4" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="9" y="1" width="4" height="4" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="5" y="9" width="4" height="4" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M3 5v2l2 2M11 5v2l-2 2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'strategies'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.2"/>
-              <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'experiments'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M9 2L5 10H9L7 14" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M2 2h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'factors'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <div
+          v-for="item in items"
+          :key="item.key"
+          class="nav-item"
+          :class="{ active: item.key === activeKey }"
+          @click="router.push(item.path)"
+        >
+          <span class="nav-icon">
+            <svg v-if="item.icon === 'factors'" width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M7 1v5l3 4H4l3-4V1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
               <path d="M3 11h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'mining'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 2L2 5v6l5 1 5-1V5L7 2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'backtest'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M1 10l4-4 3 2 5-6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M10 2h3v3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'models'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <circle cx="2" cy="7" r="1.5" stroke="currentColor" stroke-width="1.2"/>
-              <circle cx="7" cy="7" r="1.5" stroke="currentColor" stroke-width="1.2"/>
-              <circle cx="12" cy="7" r="1.5" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M3.5 7h2M8.5 7h2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'compare'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="2" width="5" height="10" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="8" y="2" width="5" height="10" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M6 7h2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'workspace'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="1" width="12" height="12" rx="2" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M1 5h12M5 5v8" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'factory'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M1 12V4l3-2 3 2 3-2 3 2v8H1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <rect x="3" y="7" width="2" height="2" stroke="currentColor" stroke-width="1"/>
-              <rect x="6" y="7" width="2" height="2" stroke="currentColor" stroke-width="1"/>
-              <rect x="9" y="7" width="2" height="2" stroke="currentColor" stroke-width="1"/>
-            </svg>
-            <svg v-else-if="item.icon === 'env'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="2" width="12" height="10" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M4 2V1M10 2V1M4 13v1M10 13v1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-              <rect x="4" y="5" width="6" height="4" rx="0.5" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'health'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 12S2 8.5 2 5.5C2 3 4 1 7 3c3-2 5 0 5 2.5C12 8.5 7 12 7 12z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M5 5.5h4M7 3.5v4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'catalog'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="2" width="12" height="3" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="1" y="7" width="12" height="3" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="1" y="12" width="12" height="1" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'download'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 10v3M4 9l3 3 3-3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M2 12v1h10v-1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-              <path d="M7 1v8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'history'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M7 4v3.5l2 1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
             <svg v-else-if="item.icon === 'kanban'" width="14" height="14" viewBox="0 0 14 14" fill="none">
               <rect x="1" y="1" width="3.5" height="12" rx="1" stroke="currentColor" stroke-width="1.2"/>
               <rect x="5.25" y="3" width="3.5" height="10" rx="1" stroke="currentColor" stroke-width="1.2"/>
               <rect x="9.5" y="5" width="3.5" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/>
             </svg>
-            <svg v-else-if="item.icon === 'shield'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 1l6 2v4c0 3-2.5 5.5-6 6.5C3.5 12.5 1 10 1 7V3l6-2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M5 7l1.5 1.5L9 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <svg v-else-if="item.icon === 'backtest'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M1 10l4-4 3 2 5-6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M10 2h3v3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <svg v-else-if="item.icon === 'quality'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 1l1.5 3 3.5.5-2.5 2.5.5 3.5L7 9l-3 1.5.5-3.5L2 4.5 5.5 4 7 1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+            <svg v-else-if="item.icon === 'health'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M7 12S2 8.5 2 5.5C2 3 4 1 7 3c3-2 5 0 5 2.5C12 8.5 7 12 7 12z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+              <path d="M5 5.5h4M7 3.5v4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
             </svg>
-            <svg v-else-if="item.icon === 'storage'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="3" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M1 6h12" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M4 1v2M10 1v2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <svg v-else-if="item.icon === 'pulse'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M1 7h3l1.5-4 2.5 8 1.5-4H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <svg v-else-if="item.icon === 'config'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <svg v-else width="14" height="14" viewBox="0 0 14 14" fill="none">
               <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
               <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
             </svg>
           </span>
           <span class="nav-label">{{ item.label }}</span>
-          </div>
-        </template>
+        </div>
       </nav>
-
 
       <div class="sidebar-footer">AlphaForge</div>
     </aside>
@@ -325,44 +105,23 @@ function navigate(path: string) {
     <div class="main-area">
       <header class="topbar">
         <nav class="top-menu">
-          <span
-            v-for="item in visibleTopMenu"
-            :key="item.path"
-            class="top-menu-item"
-            :class="{ active: activeTopPath === item.path }"
-            @click="navigate(item.path)"
-          >
-            {{ item.label }}
-          </span>
+          <span class="top-menu-item active">{{ items.find(i => i.key === activeKey)?.label || 'Factors' }}</span>
         </nav>
 
-        <div class="topbar-search" :class="{ focused: searchFocused }" @click="openGlobalSearch">
+        <div class="topbar-search" @click="openGlobalSearch">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" class="search-icon">
             <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
             <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
           </svg>
-          <input
-            type="text"
-            placeholder="Search… ⌘K"
-            class="topbar-search-input"
-            readonly
-            tabindex="-1"
-          />
-        </div>
-
-        <div class="topbar-user">
-          <span class="user-name">{{ authStore.user?.username }}</span>
-          <button class="logout-btn" @click="handleLogout" title="Sign out">Sign out</button>
+          <input type="text" placeholder="Search… ⌘K" class="topbar-search-input" readonly tabindex="-1" />
         </div>
       </header>
 
       <main class="content">
-        <div class="page-breadcrumb">{{ breadcrumb }}</div>
         <slot />
       </main>
     </div>
 
-    <!-- Global Search Modal (Cmd+K) -->
     <div v-if="showGlobalSearch" class="global-search-overlay" @click.self="closeGlobalSearch">
       <div class="global-search">
         <div class="search-input-wrap">
@@ -370,19 +129,17 @@ function navigate(path: string) {
             <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
             <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
           </svg>
-          <input v-model="globalSearchQuery" class="gs-input" placeholder="Search pages, factors, notes…" autofocus />
+          <input v-model="globalSearchQuery" class="gs-input" placeholder="Search pages…" autofocus />
           <span class="gs-hint">ESC to close</span>
         </div>
-        <div v-if="globalSearchResults.length > 0" class="gs-results">
-          <div v-for="r in globalSearchResults" :key="r.path"
-               class="gs-result" @click="selectResult(r.path)">
-            <span class="gs-type">{{ r.type }}</span>
-            <span class="gs-label">{{ r.icon }} {{ r.label }}</span>
+        <div v-if="results.length > 0" class="gs-results">
+          <div v-for="r in results" :key="r.path" class="gs-result" @click="selectResult(r.path)">
+            <span class="gs-type">Page</span>
+            <span class="gs-label">{{ r.label }}</span>
             <span class="gs-path">{{ r.path }}</span>
           </div>
         </div>
-        <div v-else-if="globalSearchQuery.trim()" class="gs-empty">No results found.</div>
-        <div v-else class="gs-empty">Type to search across all pages…</div>
+        <div v-else class="gs-empty">No results found.</div>
       </div>
     </div>
     <ToastNotification />
@@ -390,7 +147,6 @@ function navigate(path: string) {
 </template>
 
 <style scoped>
-/* Search input enhancements */
 .topbar-search {
   display: flex;
   align-items: center;
@@ -398,18 +154,12 @@ function navigate(path: string) {
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  transition: border-color 0.15s;
-}
-.topbar-search.focused {
-  border-color: var(--primary);
+  cursor: pointer;
 }
 .topbar-search .search-icon {
   color: var(--text2);
   flex-shrink: 0;
   opacity: 0.6;
-}
-.topbar-search.focused .search-icon {
-  opacity: 1;
 }
 .topbar-search-input {
   width: 100%;
@@ -419,21 +169,13 @@ function navigate(path: string) {
   color: var(--text);
   font-size: 12px;
   outline: none;
+  cursor: pointer;
 }
 .topbar-search-input::placeholder {
   color: var(--text2);
   opacity: 0.6;
 }
 
-/* Nav item filtering */
-.nav-item.hidden {
-  display: none;
-}
-.nav-section-title.hidden {
-  display: none;
-}
-
-/* Global Search (Cmd+K) */
 .global-search-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.6);
   display: flex; align-items: flex-start; justify-content: center;
@@ -455,7 +197,6 @@ function navigate(path: string) {
 }
 .gs-input::placeholder { color: var(--text2); opacity: 0.6; }
 .gs-hint { font-size: 10px; color: var(--text2); opacity: 0.5; }
-
 .gs-results { padding: 6px 0; }
 .gs-result {
   display: flex; align-items: center; gap: 8px; padding: 8px 16px;

@@ -1,5 +1,3 @@
 export { default as api } from './client'
 export * from './factors'
-export * from './data'
 export * from './system'
-export * from './auth'

@@ -1,11 +1,11 @@
 # AlphaForge Frontend Design System
 
 > Source of truth for all AlphaForge UI development.
-> Reference: running dashboard at `http://localhost:8100`
+> Reference: the Vue app under `frontend/vue/` (`npm run dev` → http://localhost:3001)
 
 ## Design Philosophy
 
-Data-center style dashboard for quantitative fund operations. Clean, information-dense, zero-dependency frontend with inline HTML/CSS/JS.
+Data-center style dashboard for a cross-project factor registry. Clean and information-dense, built as a Vue 3 single-page app; the backend is a thin API over Qlib (local mode) or a metadata store (cloud mode).
 
 ## Color System
 
@@ -29,7 +29,7 @@ Data-center style dashboard for quantitative fund operations. Clean, information
 ## Layout
 
 - **Sidebar**: 220px fixed left nav, collapsible to 56px, dark background
-- **Topbar**: 48px height, breadcrumb + search + status badge + user session
+- **Topbar**: 48px height, breadcrumb + search + status badge + project context
 - **Content**: Scrollable main area, 20px padding
 - **Grid**: CSS Grid with `grid-4` (4 columns) and `grid-2` (2 columns), auto-fit responsive
 - **Cards**: White background, 10px radius, subtle shadow, 18px padding
@@ -66,10 +66,9 @@ Data-center style dashboard for quantitative fund operations. Clean, information
 - Hover background on rows
 
 ### Charts
-- Chart.js 4.4.7 via CDN
-- Line charts for time series (equity curves)
-- Bar charts for rankings (factor IC)
-- Radar charts for risk exposure
+- ECharts, bundled (no CDN)
+- Line charts for time series (IC curves, equity curves)
+- Bar charts for rankings (factor IC, IC decay)
 - Container height: 280px, responsive
 
 ### Metric States
@@ -80,52 +79,50 @@ Data-center style dashboard for quantitative fund operations. Clean, information
 
 | Page | Route | Description |
 |------|-------|-------------|
-| 概览 | `#overview` | Factor IC summary, recent analysis jobs |
-| DataForge | `#data-center` | Data source status, quality metrics |
-| ForgeCore | `#factor-workshop` | Factor IC rankings, analysis |
-| 回测中心 | `#backtest-center` | Backtest results, trade records |
-| RiskForge | `#risk-control` | VaR, drawdown, risk exposure |
+| Factors | `/factors` | 因子列表与筛选、因子详情（表达式、IC/ICIR、IC 曲线、衰减、多空）、新建/编辑表达式、触发本地 compute |
+| 因子健康 | `/health` | 各因子 IC 漂移状态、告警与确认（仅 COMPUTE_ENABLED=true 时有数据） |
+| Settings | `/settings` | 因子与系统设置、Qlib 数据集状态、组件健康 |
+
+When the deployment is in cloud mode (`COMPUTE_ENABLED=false`), the navigation should hide local-compute actions (run compute, decay analysis, on-demand monitoring) since those endpoints return 404.
 
 ## API Endpoints
 
-### Authentication
+Auth is via `Authorization: Bearer <token>`. The full list is `GET /openapi.json`. High-level groups:
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/api/auth/login` | Public | Login (username + password → token cookie) |
-| POST | `/api/auth/logout` | Any | Logout (clears token) |
-| GET | `/api/auth/me` | Required | Current user info |
-| GET | `/api/auth/health` | Public | Auth module status |
-| GET | `/api/auth/users` | Admin | List users |
-| POST | `/api/auth/users` | Admin | Create user |
-| DELETE | `/api/auth/users/{id}` | Admin | Delete user |
-| POST | `/api/auth/users/{id}/password` | Admin/Own | Update password |
+| Prefix | Purpose | Required scope |
+|--------|---------|----------------|
+| `POST /api/factor/` | 单条注册 | register |
+| `POST /api/factor/batch` | 批量注册（幂等） | register |
+| `GET /api/factor/` | 列表 + 筛选 + 搜索 | read |
+| `GET /api/factor/{name}` | 详情 + IC 摘要 | read |
+| `PUT /api/factor/{name}/ic` | IC 摘要推送（幂等） | ingest |
+| `PATCH/DELETE /api/factor/{name}/...` | 状态 / tier / 软删 | register |
+| `/api/factor/compute/...` | 本地 Qlib 重算（仅本地模式） | — |
+| `/api/factor/monitoring/...` | IC 漂移监控（仅本地模式） | — |
+| `/api/system/health` | 健康 | read |
+| `/api/system/settings` | 平台设置 | read / register |
 
-### Data & Operations
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/api/*` | Public | All read endpoints (no auth required) |
-| POST/PUT/DELETE/PATCH | `/api/strategies/*` | Admin | Strategy control |
-| POST/PUT/DELETE/PATCH | `/api/data/*` | Admin + Dev mode | Data modification |
+Notable shapes: factor registration takes **query parameters** (`factor_name`, `expression`, `category`, `description`, `processors`) rather than a JSON body; the universe parameter is a **Qlib market** (`all` / `stocks` / `csi300`), not a stock pool.
 
 ## Technical Constraints
 
-- Zero build tools — all HTML/CSS/JS inline in Python string
-- Single CDN dependency: Chart.js
-- FastAPI backend serving HTML + JSON API
-- SPA with client-side page switching (no router)
-- Auto-refresh every 30s on operation pages
+- Vue 3 + TypeScript + Vite SPA with vue-router; a single `MainLayout` provides the sidebar/topbar
+- ECharts is bundled, not loaded from a CDN
+- FastAPI serves the built SPA as static files and the JSON API under `/api/*`
+- Auth is a Bearer token (per-project); `REQUIRE_API_TOKEN=false` keeps the SPA working in dev without a token, set `true` for cloud
+- Auto-refresh on operation pages (compute progress, monitoring) — only meaningful in local mode
 - Mobile responsive with overlay sidebar
 
 ## Authentication
 
-- Token-based auth via httponly cookie (`af_token`)
-- Password hashing: bcrypt (12 rounds)
-- Token signing: itsdangerous (24h default, 7d with "remember me")
-- Roles: `admin` (full access) and `viewer` (read-only)
-- All write endpoints (POST/PUT/DELETE/PATCH) require admin role
-- Read endpoints (GET) are public
-- Auto-creates admin user on first run if `ALPHAFORGE_ADMIN_USER` + `ALPHAFORGE_ADMIN_PASSWORD` env vars are set
-- User data stored in `data/metadata/users.json`
-- Setup script: `python setup_admin.py`
+- **Per-project Bearer tokens**. Tokens are stored as SHA-256 hashes (`api_tokens` table); the cleartext is returned once at creation time.
+- Two resolution paths:
+  - `ALPHAFORGE_API_TOKEN` env var — single token, all scopes, for dev / CI
+  - DB-backed tokens with explicit `scopes` (`read`, `register`, `ingest`)
+- Scopes:
+  - `read` — list / detail / change-log / health
+  - `register` — single register, batch register, soft delete
+  - `ingest` — IC summary push
+- `REQUIRE_API_TOKEN=false` (default): the SPA opens without a token; write endpoints with scope checks still fail closed (403) if a scope is needed but the caller is anonymous
+- `REQUIRE_API_TOKEN=true`: missing or invalid `Authorization: Bearer` returns 401 on `/api/*` paths
+- Token `last_used_at` is updated at most once every 60s per token to avoid write amplification on hot paths

@@ -1,11 +1,10 @@
 """AlphaForge Dashboard — 因子管理平台
 
-Serves frontend + factor/data/system API routes.
+Serves frontend + factor/system API routes.
 """
 
 import asyncio
 import logging
-import hmac
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,46 +35,24 @@ PROJECT_ROOT = env_path
 HOST = os.getenv("DASHBOARD_HOST", "0.0.0.0")
 PORT = int(os.getenv("DASHBOARD_PORT", "8200"))
 
-# ── Auth helpers ──
-
-_has_any_user_cache: bool | None = None
-_has_any_user_cache_ts: float = 0.0
-_HAS_ANY_USER_TTL = 5.0  # seconds
-
-
-def _has_any_user() -> bool:
-    """Check if any users exist, with short-lived cache to reduce DB load (M2)."""
-    import time
-    global _has_any_user_cache, _has_any_user_cache_ts
-    now = time.time()
-    if _has_any_user_cache is not None and (now - _has_any_user_cache_ts) < _HAS_ANY_USER_TTL:
-        return _has_any_user_cache
-    try:
-        from backend.auth import count_users
-        result = count_users() > 0
-    except Exception:
-        result = True  # fail closed: assume users exist to avoid auto-create
-    _has_any_user_cache = result
-    _has_any_user_cache_ts = now
-    return result
-
-
-def _invalidate_user_cache():
-    """Clear the user existence cache after admin creation."""
-    global _has_any_user_cache, _has_any_user_cache_ts
-    _has_any_user_cache = None
-    _has_any_user_cache_ts = 0.0
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize PostgreSQL if configured
     from backend.core.db import close, init_schema
-    pg_ok = init_schema()
-    if pg_ok:
-        logger.info("PostgreSQL initialized and ready")
+    from backend.factors.market_data import (
+        QlibStoreUnavailable,
+        is_compute_enabled,
+        provider_uri,
+    )
+
+    compute_enabled = is_compute_enabled()
+    logger.info("Compute: %s", "enabled" if compute_enabled else "disabled (COMPUTE_ENABLED=false)")
+
+    db_ok = init_schema()
+    if db_ok:
+        logger.info("SQLite initialized and ready")
     else:
-        logger.warning("PostgreSQL not available")
+        logger.warning("SQLite not available")
 
     # Run database migrations (moved from import-time to lifespan — M1)
     try:
@@ -85,40 +62,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Factor migration skipped: {e}")
 
-    # Run system_settings migration
-    try:
-        from pathlib import Path
-        from backend.core.db import execute
-        sql_file = Path(__file__).resolve().parent.parent / "auth" / "migrations" / "002_system_settings.sql"
-        if sql_file.exists():
-            execute(sql_file.read_text())
-            logger.info("System settings table initialized")
-    except Exception as e:
-        logger.warning(f"System settings migration skipped: {e}")
-
-    # Run factor workflow migration
-    try:
-        from pathlib import Path
-        from backend.core.db import execute
-        sql_file = Path(__file__).resolve().parent.parent / "auth" / "migrations" / "004_factor_workflow.sql"
-        if sql_file.exists():
-            execute(sql_file.read_text())
-            logger.info("Factor workflow initialized")
-    except Exception as e:
-        logger.warning(f"Factor workflow migration skipped: {e}")
-
     from backend.system.health import start_health_monitor
     start_health_monitor()
 
-    # Start auto-sync background loop
-    try:
-        from backend.data_sources.routes import create_table_aliases, start_auto_sync
-        start_auto_sync()
-        create_table_aliases()  # Create views for table name compatibility
-    except Exception as e:
-        logger.warning(f"Auto-sync/table-alias start failed: {e}")
-
-    # Start stale compute-job reclaimer (background loop — checks every 60s)
+    # The reclaimer owns in-process compute job bookkeeping. Skip it on cloud
+    # where there is no compute, no thread pool, and nothing to reclaim.
     _reclaimer_stop = asyncio.Event()
 
     async def _reclaim_stale_tasks_bg():
@@ -132,12 +80,22 @@ async def lifespan(app: FastAPI):
                 logger.warning(f"Stale compute reclaimer error: {e}")
             await asyncio.sleep(60)
 
-    _reclaimer_task = asyncio.create_task(_reclaim_stale_tasks_bg())
+    _reclaimer_task: asyncio.Task | None = None
+    if compute_enabled:
+        _reclaimer_task = asyncio.create_task(_reclaim_stale_tasks_bg())
+        try:
+            uri = provider_uri()
+            logger.info("Qlib data store: %s", uri)
+        except QlibStoreUnavailable as e:
+            logger.warning("Qlib data store unavailable: %s", e)
+    else:
+        logger.info("Stale compute reclaimer disabled")
 
     logger.info("AlphaForge Dashboard started")
     yield
     _reclaimer_stop.set()
-    _reclaimer_task.cancel()
+    if _reclaimer_task is not None:
+        _reclaimer_task.cancel()
     logger.info("AlphaForge Dashboard shutdown")
     close()
 
@@ -174,13 +132,28 @@ app.add_middleware(
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        from backend.core.logging import generate_request_id, set_request_id
+        from backend.core.logging import generate_request_id
         rid = generate_request_id()
         response = await call_next(request)
         response.headers["X-Request-ID"] = rid
         return response
 
 app.add_middleware(RequestIDMiddleware)
+
+# ── Token Auth Middleware ──
+# Per-project API tokens. REQUIRE_API_TOKEN=false (default): middleware is
+# permissive and resolves tokens only for scope checks. REQUIRE_API_TOKEN=true:
+# missing/invalid tokens get 401 on /api/* paths.
+
+from backend.auth_tokens import TokenAuthMiddleware  # noqa: E402
+from backend.auth_tokens import is_enabled as _auth_enabled
+
+if _auth_enabled():
+    app.add_middleware(TokenAuthMiddleware)
+    logger.info("API token auth enabled (REQUIRE_API_TOKEN=%s)",
+                os.getenv("REQUIRE_API_TOKEN", "false"))
+else:
+    logger.info("API token auth disabled (set REQUIRE_API_TOKEN=true to enable)")
 
 # ── Rate Limiting Middleware ──
 
@@ -255,149 +228,6 @@ app.add_middleware(RateLimitMiddleware)
 logger.info("Rate limiting enabled (write: 60/min, read: 300/min)")
 
 
-# ── Auth Middleware ──
-# Design: GET/HEAD = public (read). POST/PUT/DELETE/PATCH = module-level access permission.
-# Admin role = all permissions. Module permissions embedded in token.
-# Public exceptions: /api/auth/login, /api/auth/health, /api/system/endpoints/register
-
-_WRITE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
-
-_PUBLIC_WRITE_PATHS = {
-    "/api/auth/login",
-    "/api/auth/health",
-    "/api/system/endpoints/register",
-}
-
-_PUBLIC_READ_PATHS = {
-    "/api/auth/me",              # any authenticated user can check their own identity
-    "/api/auth/permissions/me",  # users can always check their own permissions
-    "/api/system/health",        # system health status (read-only, all users)
-    "/api/data/history/daily",   # read-only historical bars
-}
-
-_PUBLIC_WRITE_PREFIXES = (
-    "/api/system/endpoints/",       # endpoint heartbeat, unregister
-)
-
-# URL prefix → module name mapping for permission checks
-_MODULE_MAP = [
-    ("/api/factor/", "factor"),
-    ("/api/data-pools/", "data"),
-    ("/api/data/", "data"),
-    ("/api/system/", "system"),
-    ("/api/auth/", "system"),
-]
-
-
-def _resolve_module(path: str) -> str | None:
-    """Resolve a URL path to a module name. Handles with/without trailing slash."""
-    # Normalize: strip trailing slash for matching, but also check original
-    normalized = path.rstrip("/")
-    for prefix, module in _MODULE_MAP:
-        prefix_stripped = prefix.rstrip("/")
-        if normalized.startswith(prefix_stripped) or path.startswith(prefix):
-            return module
-    return None
-
-
-def _check_user_auth(token: str, path: str, method: str) -> JSONResponse | None:
-    """Check user authentication and module access.
-    Returns JSONResponse with error if auth fails, None if authorized.
-    Admin bypasses all checks. Non-admin must have access to the module.
-    """
-    try:
-        from backend.auth import verify_token, get_user, ROLE_ADMIN, get_token_permissions, AVAILABLE_MODULES
-    except ImportError:
-        logger.error("Auth module unavailable; denying request")
-        return JSONResponse(status_code=503, content={"detail": "Authentication service unavailable"})
-
-    if not token:
-        return JSONResponse(status_code=401, content={"detail": "Authentication required"})
-
-    username = verify_token(token)
-    if not username:
-        return JSONResponse(status_code=401, content={"detail": "Token expired or invalid"})
-
-    user = get_user(username)
-    if not user:
-        return JSONResponse(status_code=401, content={"detail": "User not found"})
-
-    # Admin has all permissions
-    if user.role == ROLE_ADMIN:
-        return None
-
-    # Check module-level permission from token
-    module = _resolve_module(path)
-    if module is None:
-        # Unknown module: require admin
-        return JSONResponse(status_code=403, content={"detail": "Admin access required"})
-
-    perms = get_token_permissions(token)
-    if perms is None:
-        return JSONResponse(status_code=403, content={"detail": "Token outdated. Please log in again."})
-
-    if not perms.get(module, False):
-        return JSONResponse(
-            status_code=403,
-            content={"detail": f"Access denied for module '{module}'"},
-        )
-
-    return None
-
-
-class AuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        path = request.url.path
-        method = request.method
-
-        # Always allow GET/HEAD for public paths
-        if method not in _WRITE_METHODS:
-            if path in _PUBLIC_READ_PATHS or path in _PUBLIC_WRITE_PATHS:
-                return await call_next(request)
-            # Check read permission for module endpoints
-            module = _resolve_module(path)
-            if module:
-                token = request.cookies.get("af_token")
-                error = _check_user_auth(token, path, method)
-                if error:
-                    return error
-            return await call_next(request)
-
-        if path in _PUBLIC_WRITE_PATHS or path.startswith(_PUBLIC_WRITE_PREFIXES):
-            return await call_next(request)
-
-        # Auto-create admin on first run if no users exist.
-        # Requires ALPHAFORGE_ADMIN_USER and ALPHAFORGE_ADMIN_PASSWORD env vars.
-        if not _has_any_user():
-            from backend.auth import ROLE_ADMIN, create_user
-            admin_user = os.environ.get("ALPHAFORGE_ADMIN_USER")
-            admin_pass = os.environ.get("ALPHAFORGE_ADMIN_PASSWORD")
-            if not admin_user or not admin_pass:
-                logger.error(
-                    "No users exist and ALPHAFORGE_ADMIN_USER / ALPHAFORGE_ADMIN_PASSWORD "
-                    "not set. Set these env vars and restart to create the initial admin."
-                )
-                return JSONResponse(status_code=503, content={"detail": "Admin account not configured"})
-            try:
-                create_user(admin_user, admin_pass, ROLE_ADMIN)
-                logger.info(f"Auto-created admin user: {admin_user}")
-            except ValueError:
-                pass  # Another concurrent request already created the admin
-            from backend.auth import invalidate_role_cache
-            invalidate_role_cache()
-            return await call_next(request)
-
-        token = request.cookies.get("af_token")
-        error = _check_user_auth(token, path, request.method)
-        if error:
-            return error
-
-        return await call_next(request)
-
-
-app.add_middleware(AuthMiddleware)
-
-
 # ── Global Exception Handlers ──────────────────────────────────────────────
 
 @app.exception_handler(Exception)
@@ -440,20 +270,6 @@ from backend.core.db import init_schema as _init_db
 
 _init_db()
 
-# Data management APIs
-try:
-    from backend.data_sources.routes import router as data_router
-    app.include_router(data_router)
-except ImportError as e:
-    logger.warning(f"Data routes not available: {e}")
-
-# Stock pool management
-try:
-    from backend.data_sources.stock_pool_routes import router as pool_router
-    app.include_router(pool_router)
-except ImportError as e:
-    logger.warning(f"Stock pool routes not available: {e}")
-
 # Factor mining/testing API
 try:
     from backend.factors.routes import router as factor_router
@@ -481,27 +297,6 @@ try:
     app.include_router(settings_router)
 except ImportError as e:
     logger.warning(f"System settings routes not available: {e}")
-
-# System schedules (background task status)
-try:
-    from backend.system.schedules import router as schedules_router
-    app.include_router(schedules_router)
-except ImportError as e:
-    logger.warning(f"System schedules routes not available: {e}")
-
-# Unified endpoint management
-try:
-    from backend.system.endpoints import router as endpoints_router
-    app.include_router(endpoints_router)
-except ImportError as e:
-    logger.warning(f"Endpoints routes not available: {e}")
-
-# Authentication APIs
-try:
-    from backend.auth.routes import router as auth_router
-    app.include_router(auth_router)
-except ImportError as e:
-    logger.warning(f"Auth routes not available: {e}")
 
 
 # ═══════════════════════════════════════════════════════════

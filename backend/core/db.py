@@ -1,124 +1,561 @@
-"""PostgreSQL + TimescaleDB — thread-safe database layer with connection pooling.
+"""SQLite — thread-safe database layer, one connection per thread.
 
 All business data (users, data sources, stock pools, etc.)
-and time-series data (daily/minute bars, factor values) are stored here.
+and time-series data (daily bars, factor values) are stored here.
 
 Usage:
     from backend.core.db import db
-    db.ensure_available()          # raises if PG not configured
-    db.init_schema()               # CREATE TABLE + hypertables
-    db.query("SELECT ...")         # thread-safe, borrows from pool
+    db.ensure_available()          # raises if the file cannot be opened
+    db.init_schema()               # CREATE TABLE + indexes + column migrations
+    db.query("SELECT ...")         # thread-safe, uses this thread's connection
 
-When DATABASE_URL is not set, db.available returns False and callers
-should fall back to legacy storage (SQLite/memory).
+The database file defaults to ``data/alphaforge.db`` under the repo root and is
+overridable with the ``ALPHAFORGE_DB`` environment variable. SQLite serialises
+writers, so a connection pool buys nothing: every thread opens one connection
+on first use and keeps it. Write helpers additionally take a module-level lock
+so the ThreadPoolExecutor compute path cannot interleave writes.
+
+The SQL kept in the callers is PostgreSQL dialect; a small translation shim in
+the cursor applies it to SQLite (see _translate).
 """
 
 import asyncio
+import json
 import logging
 import os
+import re
+import sqlite3
 import threading
-from contextlib import contextmanager
-from typing import Optional
-
-import psycopg2
-from psycopg2 import extras, pool
+from collections import namedtuple
+from contextlib import contextmanager, suppress
+from datetime import date, datetime
+from datetime import time as _time
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# ── Connection Pool ─────────────────────────────────────────────────────────
+# ── Database file ───────────────────────────────────────────────────────────
 
-_pool: Optional[pool.ThreadedConnectionPool] = None
-_pool_lock = threading.Lock()
-_DATABASE_URL: str | None = None
+_DB_ENV = "ALPHAFORGE_DB"
+_DB_DEFAULT = Path("data") / "alphaforge.db"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
-def _resolve_url() -> str | None:
-    """Resolve DATABASE_URL from env or default docker-compose service name."""
-    url = os.environ.get("DATABASE_URL")
-    if url:
-        return url
-    if os.environ.get("DEV_MODE"):
-        # Local dev without Docker — try localhost fallback
-        return "postgresql://alphaforge:alphaforge@localhost:5432/alphaforge"
-    return "postgresql://alphaforge:alphaforge@postgres:5432/alphaforge"
+# ── Connection state ────────────────────────────────────────────────────────
 
-def _ensure_pool() -> Optional[pool.ThreadedConnectionPool]:
-    """Lazy-init the connection pool. Thread-safe."""
-    global _pool, _DATABASE_URL
-    if _pool is not None:
-        return _pool
+_local = threading.local()
 
-    with _pool_lock:
-        if _pool is not None:
-            return _pool
+# Held around every write helper. SQLite has a single writer; without this the
+# compute ThreadPoolExecutor can wedge a connection on SQLITE_BUSY.
+write_lock = threading.Lock()
 
-        url = _resolve_url()
-        if not url:
-            return None
 
-        _DATABASE_URL = url
-        try:
-            _pool = pool.ThreadedConnectionPool(
-                minconn=5, maxconn=50, dsn=url
-            )
-            # Test the pool
-            conn = _pool.getconn()
-            conn.close()
-            _pool.putconn(conn)
-            logger.info("PostgreSQL pool created (min=5, max=50)")
-        except Exception as e:
-            logger.warning(f"PostgreSQL pool creation failed: {e}")
-            _pool = None
-    return _pool
+def _db_path() -> Path:
+    """Resolve the SQLite file: $ALPHAFORGE_DB, else <repo>/data/alphaforge.db."""
+    raw = os.environ.get(_DB_ENV)
+    path = Path(raw) if raw else _DB_DEFAULT
+    if not path.is_absolute():
+        path = _REPO_ROOT / path
+    return path
 
-@contextmanager
-def _connection():
-    """Borrow a connection from the pool for the duration of the context."""
-    p = _ensure_pool()
-    if p is None:
-        yield None
-        return
-    conn = p.getconn()
+
+def _connect() -> sqlite3.Connection | None:
+    """Open and configure a new connection for the calling thread."""
+    path = _db_path()
     try:
-        yield conn
-    except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
-        raise
-    finally:
-        p.putconn(conn)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), timeout=5.0)
+    except Exception as e:
+        logger.warning(f"SQLite open failed for {path}: {e}")
+        return None
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA busy_timeout=5000")
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.close()
+    return conn
+
+
+def _get_conn() -> sqlite3.Connection | None:
+    """This thread's connection, opening and configuring it on first use."""
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        conn = _connect()
+        _local.conn = conn
+    return conn
+
+
+# ── SQL translation shim ────────────────────────────────────────────────────
+
+_CONCURRENTLY_RE = re.compile(r"\bCONCURRENTLY\b\s*", re.IGNORECASE)
+_NOW_RE = re.compile(r"\bNOW\s*\(\s*\)", re.IGNORECASE)
+_CAST_RE = re.compile(r"::\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\[\s*\])?(?:\s*\([^)]*\))?")
+_DDL_RE = re.compile(r"^\s*(?:CREATE|ALTER|DROP)\b", re.IGNORECASE)
+_DROP_TABLE_CASCADE_RE = re.compile(
+    r"(DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?[A-Za-z_][A-Za-z0-9_]*)\s+CASCADE\b", re.IGNORECASE
+)
+_DEFAULT_EXPR_RE = re.compile(r"\s+DEFAULT\s+(\(.*\))\s*$", re.IGNORECASE | re.DOTALL)
+_ADD_COLUMN_RE = re.compile(
+    r"^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*(.*?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_DROP_COLUMN_RE = re.compile(
+    r"^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+DROP\s+COLUMN\s+IF\s+EXISTS\s+"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_DDL_TYPE_REWRITES = (
+    (re.compile(r"\bTIMESTAMPTZ\b", re.IGNORECASE), "TEXT"),
+    (re.compile(r"\bTIMESTAMP\s+WITH\s+TIME\s+ZONE\b", re.IGNORECASE), "TEXT"),
+    (re.compile(r"\bDOUBLE\s+PRECISION\b", re.IGNORECASE), "REAL"),
+    (re.compile(r"\bJSONB\b", re.IGNORECASE), "TEXT"),
+    (re.compile(r"\bBOOLEAN\b", re.IGNORECASE), "INTEGER"),
+    (re.compile(r"\bBIGSERIAL\b", re.IGNORECASE), "INTEGER"),
+    (re.compile(r"\bSERIAL\b", re.IGNORECASE), "INTEGER"),
+)
+
+
+def _translate(sql: str, params: Any = None, fragment: bool = False) -> str:
+    """Rewrite PostgreSQL syntax into SQLite syntax.
+
+    Rules and why each one is safe here:
+
+    * ``%s`` -> ``?``  — every ``%s`` in the surviving SQL is a parameter
+      placeholder; the code base contains no literal ``%`` (no LIKE, no ``%%``,
+      no modulo), so a plain replace cannot corrupt a literal. Skipped when no
+      parameters are supplied: then the statement cannot contain a placeholder,
+      so a stray ``%s`` could only be data (psycopg2.extras.execute_values
+      inlines values through mogrify()).
+    * ``NOW()`` -> ``(datetime('now'))`` — same instant, same text rendering.
+      Parenthesised so it is also legal as a column DEFAULT.
+    * ``CONCURRENTLY`` -> dropped — SQLite has no concurrent index build.
+    * ``::type`` -> dropped — SQLite is dynamically typed and every cast in the
+      code base merely restates the declared column type.
+    * DDL type names -> SQLite affinities: TIMESTAMPTZ/TEXT, JSONB/TEXT,
+      DOUBLE PRECISION/REAL, BOOLEAN/INTEGER, SERIAL/BIGSERIAL/INTEGER
+      (INTEGER PRIMARY KEY is SQLite's rowid alias, so it still auto-assigns).
+      Only applied to DDL or to a column-definition fragment, so type words
+      appearing in data are never touched.
+    * ``DROP TABLE ... CASCADE`` -> ``DROP TABLE ...`` — SQLite never cascades
+      on DROP; the rewrite is anchored on DROP TABLE so ``ON DELETE CASCADE``
+      survives.
+    """
+    upper = sql.upper()
+    if "CONCURRENTLY" in upper:
+        sql = _CONCURRENTLY_RE.sub("", sql)
+    if "NOW" in upper:
+        sql = _NOW_RE.sub("(datetime('now'))", sql)
+    if "::" in sql:
+        sql = _CAST_RE.sub("", sql)
+    if fragment or _DDL_RE.match(sql):
+        sql = _DROP_TABLE_CASCADE_RE.sub(r"\1", sql)
+        for pattern, replacement in _DDL_TYPE_REWRITES:
+            sql = pattern.sub(replacement, sql)
+    if params:
+        sql = sql.replace("%s", "?")
+    return sql
+
+
+def _adapt_value(value: Any) -> Any:
+    """Coerce a parameter into something sqlite3 can bind.
+
+    Mirrors what psycopg2 did implicitly: dict/list -> JSON (psycopg2 adapted
+    them to json/jsonb), bool -> 0/1, date/datetime -> ISO text.
+    """
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat(sep=" ")
+    if isinstance(value, (date, _time)):
+        return value.isoformat()
+    return value
+
+
+def _adapt_params(params: Any) -> Any:
+    if params is None:
+        return None
+    if isinstance(params, dict):
+        return {k: _adapt_value(v) for k, v in params.items()}
+    return tuple(_adapt_value(v) for v in params)
+
+
+def _sql_literal(value: Any) -> str:
+    """Render a value as an SQL literal (used by _Cursor.mogrify)."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return "X'" + bytes(value).hex() + "'"
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value)
+    elif isinstance(value, datetime):
+        value = value.isoformat(sep=" ")
+    elif isinstance(value, (date, _time)):
+        value = value.isoformat()
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _strip_leading_comments(sql: str) -> str:
+    """Drop whole-line ``--`` and ``/* */`` comments from the head of a statement.
+
+    The migration files open with a comment, and the statement patterns used by
+    the shim are anchored on the statement verb.
+    """
+    text = sql.lstrip()
+    while text:
+        if text.startswith("--"):
+            newline = text.find("\n")
+            if newline == -1:
+                return ""
+            text = text[newline + 1 :].lstrip()
+        elif text.startswith("/*"):
+            end = text.find("*/")
+            if end == -1:
+                return ""
+            text = text[end + 2 :].lstrip()
+        else:
+            return text
+    return text
+
+
+def _statements(sql: str) -> list[str]:
+    """Split a script into statements.
+
+    psycopg2 accepted multi-statement strings (three call sites pass a whole
+    .sql migration file to execute()); sqlite3 does not. sqlite3.complete_statement
+    is used rather than a regex split so semicolons inside literals survive.
+    """
+    body = sql.strip().rstrip(";")
+    if ";" not in body:
+        return [_strip_leading_comments(body)]
+    parts: list[str] = []
+    buffer = ""
+    for line in body.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            parts.append(buffer.strip().rstrip(";").strip())
+            buffer = ""
+    tail = buffer.strip().rstrip(";").strip()
+    if tail:
+        parts.append(tail)
+    # Drop chunks that are comments only (executing those raises).
+    cleaned = []
+    for part in parts:
+        stripped = _strip_leading_comments(part)
+        if stripped:
+            cleaned.append(stripped)
+    return cleaned
+
+
+# ── JSON columns ────────────────────────────────────────────────────────────
+
+# Columns declared JSONB in PostgreSQL, so psycopg2 handed callers parsed
+# dict/list objects. They are plain TEXT in SQLite, so the read helpers decode
+# them by column name; without this the callers would silently receive str.
+# Derived from every JSONB declaration in the schema: db.py itself plus
+# factors/routes.py and factors/routes_management.py.
+_JSON_COLUMNS = frozenset(
+    {
+        "alerts",
+        "decay",
+        "details",
+        "eval_fields",
+        "filters",
+        "group_summary",
+        "ic_histogram",
+        "ic_stats",
+        "logs_json",
+        "ls_cumulative",
+        "nav",
+        "new_value",
+        "old_value",
+        "params",
+        "period_stats",
+        "processors",
+        "result",
+        "signal_stability",
+        "source_detail",
+        "stats",
+        "value",
+    }
+)
+
+
+def _row_dict(columns: list[str], row) -> dict:
+    """Build a row dict, decoding JSON columns back into Python objects."""
+    out = {}
+    for name, value in zip(columns, row, strict=False):
+        if value is not None and name in _JSON_COLUMNS and isinstance(value, str):
+            with suppress(TypeError, ValueError):
+                value = json.loads(value)
+        out[name] = value
+    return out
+
+
+# ── psycopg2-shaped facades ─────────────────────────────────────────────────
+
+_Column = namedtuple(
+    "_Column", "name type_code display_size internal_size precision scale null_ok"
+)
+
+
+class _Cursor:
+    """Thin psycopg2-cursor facade over a sqlite3 cursor.
+
+    Applies the SQL translation shim and parameter adaptation so callers can
+    keep writing PostgreSQL dialect, and exposes ``description[i].name`` plus
+    ``mogrify()`` so psycopg2.extras.execute_values works against it.
+    """
+
+    def __init__(self, cur: sqlite3.Cursor, conn: "_Connection"):
+        self._cur = cur
+        self._conn = conn
+
+    @property
+    def connection(self) -> "_Connection":
+        return self._conn
+
+    @property
+    def description(self):
+        desc = self._cur.description
+        if desc is None:
+            return None
+        return [_Column(*d) for d in desc]
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+    @property
+    def lastrowid(self) -> int:
+        return self._cur.lastrowid
+
+    def execute(self, sql, params=None):
+        if isinstance(sql, (bytes, bytearray)):
+            sql = sql.decode("utf-8", "replace")
+        parts = _statements(sql)
+        if len(parts) == 1:
+            return self._execute_one(parts[0], params)
+        if params:
+            raise sqlite3.ProgrammingError(
+                "parameters are not supported for multi-statement SQL"
+            )
+        for part in parts:
+            self._execute_one(part, None)
+        return None
+
+    def executemany(self, sql, seq_of_params):
+        stmt = _translate(sql, seq_of_params)
+        rows = [_adapt_params(p) for p in (seq_of_params or ())]
+        return self._cur.executemany(stmt, rows)
+
+    def mogrify(self, template, args) -> bytes:
+        """Render placeholders inline; psycopg2.extras.execute_values needs it."""
+        text = template.decode("utf-8") if isinstance(template, (bytes, bytearray)) else template
+        out: list[str] = []
+        i = 0
+        index = 0
+        while i < len(text):
+            if text[i] == "%" and i + 1 < len(text):
+                nxt = text[i + 1]
+                if nxt == "s":
+                    out.append(_sql_literal(args[index]))
+                    index += 1
+                    i += 2
+                    continue
+                if nxt == "%":
+                    out.append("%")
+                    i += 2
+                    continue
+            out.append(text[i])
+            i += 1
+        return "".join(out).encode("utf-8")
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchmany(self, size=None):
+        if size is None:
+            return self._cur.fetchmany()
+        return self._cur.fetchmany(size)
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def close(self) -> None:
+        self._cur.close()
+
+    def __iter__(self):
+        return iter(self._cur)
+
+    def __enter__(self) -> "_Cursor":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def _execute_one(self, sql: str, params):
+        if not params:
+            # SQLite has no ADD/DROP COLUMN IF [NOT] EXISTS — do it from Python.
+            match = _ADD_COLUMN_RE.match(sql)
+            if match:
+                add_column_if_missing(
+                    match.group(1), match.group(2), match.group(3), self._cur.connection
+                )
+                return None
+            match = _DROP_COLUMN_RE.match(sql)
+            if match:
+                drop_column_if_exists(match.group(1), match.group(2), self._cur.connection)
+                return None
+        stmt = _translate(sql, params)
+        if params is None:
+            return self._cur.execute(stmt)
+        return self._cur.execute(stmt, _adapt_params(params))
+
+
+class _Connection:
+    """Thin psycopg2-connection facade over a sqlite3 connection."""
+
+    # psycopg2.extras.execute_values encodes through encodings[cur.connection.encoding]
+    encoding = "UTF8"
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def cursor(self) -> _Cursor:
+        return _Cursor(self._conn.cursor(), self)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def executescript(self, script: str) -> None:
+        self._conn.executescript(script)
+
+
+# ── Column migration helpers ────────────────────────────────────────────────
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def add_column_if_missing(
+    table: str, column: str, ddl: str, conn: sqlite3.Connection | None = None
+) -> bool:
+    """SQLite's ``ADD COLUMN IF NOT EXISTS`` is a no-op; gate it on PRAGMA table_info."""
+    target = conn if conn is not None else _get_conn()
+    if target is None:
+        return False
+    if not _table_exists(target, table):
+        logger.debug(f"add_column_if_missing: no table {table}, skipping {column}")
+        return False
+    if column in _table_columns(target, table):
+        return False
+    statement = f"ALTER TABLE {table} ADD COLUMN {column} {_translate(ddl, fragment=True)}"
+    try:
+        target.execute(statement)
+    except sqlite3.OperationalError as e:
+        match = _DEFAULT_EXPR_RE.search(statement)
+        if not match:
+            raise
+        # SQLite only accepts a non-constant DEFAULT on ADD COLUMN while the
+        # table is empty; add the column plain and backfill existing rows.
+        logger.debug(f"add_column_if_missing: inlining DEFAULT for {table}.{column}: {e}")
+        target.execute(_DEFAULT_EXPR_RE.sub("", statement))
+        target.execute(
+            f"UPDATE {table} SET {column} = {match.group(1)} WHERE {column} IS NULL"
+        )
+    return True
+
+
+def drop_column_if_exists(
+    table: str, column: str, conn: sqlite3.Connection | None = None
+) -> bool:
+    """SQLite's ``DROP COLUMN IF EXISTS`` is a no-op; gate it on PRAGMA table_info."""
+    target = conn if conn is not None else _get_conn()
+    if target is None or not _table_exists(target, table):
+        return False
+    if column not in _table_columns(target, table):
+        return False
+    try:
+        target.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        return True
+    except sqlite3.OperationalError as e:
+        logger.warning(f"drop_column_if_exists: cannot drop {table}.{column}: {e}")
+        return False
+
 
 # ── Public API ──────────────────────────────────────────────────────────────
 
+@contextmanager
+def _connection():
+    """Yield this thread's connection for the duration of the context.
+
+    Yields a psycopg2-like object (cursor/commit/rollback); rolls back if the
+    body raises. Never commits on the caller's behalf — callers do that.
+    """
+    raw = _get_conn()
+    if raw is None:
+        yield None
+        return
+    try:
+        yield _Connection(raw)
+    except Exception:
+        with suppress(Exception):
+            raw.rollback()
+        raise
+
+
 def is_available() -> bool:
-    """True if PostgreSQL is configured and reachable."""
-    p = _ensure_pool()
-    return p is not None
+    """True if the SQLite file can be opened."""
+    return _get_conn() is not None
+
 
 def ensure_available():
-    """Raise RuntimeError if PostgreSQL is not available."""
+    """Raise RuntimeError if the SQLite file cannot be opened."""
     if not is_available():
-        raise RuntimeError(
-            "PostgreSQL not available. Set DATABASE_URL env var "
-            "or start Docker Compose (docker compose up -d postgres)."
-        )
+        raise RuntimeError(f"SQLite database not available at {_db_path()}")
 
-def get_conn():
-    """Get a fresh connection from the pool. Caller MUST call putconn() when done.
+
+def get_conn() -> _Connection | None:
+    """Return this thread's connection. Caller must NOT close it.
 
     Prefer using query()/execute() or the _connection() context manager instead.
     """
-    p = _ensure_pool()
-    if p is None:
+    raw = _get_conn()
+    if raw is None:
         return None
-    return p.getconn()
+    return _Connection(raw)
+
 
 def putconn(conn):
-    """Return a connection to the pool."""
-    p = _ensure_pool()
-    if p is not None and conn is not None:
-        p.putconn(conn)
+    """No-op: connections are per-thread and long-lived, there is no pool."""
+    return None
+
 
 # ── Custom exception ────────────────────────────────────────────────────────
 
@@ -145,7 +582,7 @@ async def aexecute_one(sql: str, params: tuple = ()):
 
 @contextmanager
 def transaction():
-    """Borrow a single connection for multiple statements in one transaction.
+    """Use a single connection for multiple statements in one transaction.
 
     Usage:
         with transaction() as conn:
@@ -155,7 +592,7 @@ def transaction():
     """
     with _connection() as conn:
         if conn is None:
-            raise DBError("PostgreSQL not available")
+            raise DBError("SQLite database not available")
         try:
             yield conn
             conn.commit()
@@ -164,98 +601,28 @@ def transaction():
             raise
 
 def close():
-    """Close all connections in the pool."""
-    global _pool
-    with _pool_lock:
-        if _pool is not None:
-            _pool.closeall()
-            _pool = None
-            logger.info("PostgreSQL pool closed")
+    """Close this thread's connection. Other threads are unaffected."""
+    conn = getattr(_local, "conn", None)
+    _local.conn = None
+    if conn is not None:
+        try:
+            conn.close()
+            logger.info("SQLite connection closed")
+        except Exception as e:
+            logger.warning(f"SQLite close failed: {e}")
 
 # ── Schema Initialization ──────────────────────────────────────────────────
 
 _SCHEMA_SQL = """
 -- ═══════════════════════════════════════════════════════════
--- Time-series hypertables
+-- Factor storage
 -- ═══════════════════════════════════════════════════════════
 
-CREATE TABLE IF NOT EXISTS daily_bars (
-    symbol          TEXT NOT NULL,
-    date            DATE NOT NULL,
-    period          TEXT NOT NULL DEFAULT '1d',
-    open            DOUBLE PRECISION,
-    high            DOUBLE PRECISION,
-    low             DOUBLE PRECISION,
-    close           DOUBLE PRECISION,
-    volume          DOUBLE PRECISION,
-    amount          DOUBLE PRECISION,
-    adjusted_close  DOUBLE PRECISION,
-    source          TEXT DEFAULT 'baostock',
-    validation      TEXT DEFAULT 'unchecked',
-    validation_detail JSONB,
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (symbol, date, period)
-);
-
-CREATE TABLE IF NOT EXISTS minute_bars (
-    symbol      TEXT NOT NULL,
-    period      TEXT NOT NULL,
-    datetime    TIMESTAMPTZ NOT NULL,
-    open        DOUBLE PRECISION,
-    high        DOUBLE PRECISION,
-    low         DOUBLE PRECISION,
-    close       DOUBLE PRECISION,
-    volume      DOUBLE PRECISION,
-    amount      DOUBLE PRECISION,
-    created_at  TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (symbol, period, datetime)
-);
-
-CREATE TABLE IF NOT EXISTS tick_bars (
-    symbol          TEXT NOT NULL,
-    time            TIMESTAMPTZ NOT NULL,
-    last_price      DOUBLE PRECISION,
-    last_volume     DOUBLE PRECISION,
-    volume          DOUBLE PRECISION,
-    amount          DOUBLE PRECISION,
-    open            DOUBLE PRECISION,
-    high            DOUBLE PRECISION,
-    low             DOUBLE PRECISION,
-    close           DOUBLE PRECISION,
-    bid1_price      DOUBLE PRECISION,
-    bid1_volume     DOUBLE PRECISION,
-    ask1_price      DOUBLE PRECISION,
-    ask1_volume     DOUBLE PRECISION,
-    bid2_price      DOUBLE PRECISION,
-    bid2_volume     DOUBLE PRECISION,
-    bid3_price      DOUBLE PRECISION,
-    bid3_volume     DOUBLE PRECISION,
-    bid4_price      DOUBLE PRECISION,
-    bid4_volume     DOUBLE PRECISION,
-    bid5_price      DOUBLE PRECISION,
-    bid5_volume     DOUBLE PRECISION,
-    ask2_price      DOUBLE PRECISION,
-    ask2_volume     DOUBLE PRECISION,
-    ask3_price      DOUBLE PRECISION,
-    ask3_volume     DOUBLE PRECISION,
-    ask4_price      DOUBLE PRECISION,
-    ask4_volume     DOUBLE PRECISION,
-    ask5_price      DOUBLE PRECISION,
-    ask5_volume     DOUBLE PRECISION,
-    open_interest   DOUBLE PRECISION,
-    source          TEXT DEFAULT 'baostock',
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (symbol, time)
-);
-
-CREATE TABLE IF NOT EXISTS factor_values (
-    instrument  TEXT NOT NULL,
-    date        DATE NOT NULL,
-    factor_name TEXT NOT NULL,
-    factor_value DOUBLE PRECISION,
-    PRIMARY KEY (instrument, date, factor_name)
-);
-
+-- eval_* records the environment the expression was validated against. An
+-- expression is not self-contained: $close is the adjusted close, and it only
+-- means anything relative to a field set, an engine version and a calendar. When
+-- several projects register factors into one library, a store swap or rebuild is
+-- otherwise undetectable.
 CREATE TABLE IF NOT EXISTS factor_registry (
     factor_id       TEXT PRIMARY KEY,
     factor_name     TEXT UNIQUE NOT NULL,
@@ -263,78 +630,34 @@ CREATE TABLE IF NOT EXISTS factor_registry (
     description     TEXT DEFAULT '',
     status          TEXT DEFAULT 'active',
     source          TEXT DEFAULT 'manual',
-    created_at      TIMESTAMPTZ DEFAULT NOW()
+    factor_type     TEXT DEFAULT 'time_series',
+    expression      TEXT DEFAULT '',
+    processors      TEXT DEFAULT '[]',
+    eval_provider   TEXT DEFAULT '',
+    eval_qlib_version TEXT DEFAULT '',
+    eval_fields     TEXT DEFAULT '[]',
+    created_at      TEXT DEFAULT (datetime('now'))
 );
 
-CREATE TABLE IF NOT EXISTS factor_metrics (
-    factor_name       TEXT PRIMARY KEY,
-    ic_mean           DOUBLE PRECISION DEFAULT 0,
-    ic_std            DOUBLE PRECISION DEFAULT 0,
-    ic_ir             DOUBLE PRECISION DEFAULT 0,
-    ic_positive_ratio DOUBLE PRECISION DEFAULT 0,
-    t_stat            DOUBLE PRECISION DEFAULT 0,
-    coverage          INTEGER DEFAULT 0,
-    symbol_count      INTEGER DEFAULT 0,
-    date_count        INTEGER DEFAULT 0,
-    computed_at       TIMESTAMPTZ DEFAULT NOW()
-);
-
--- Per-pool IC summary metrics (updated on each compute run)
--- Written by: routes_compute.py:141, miner.py:602
--- Read by: routes_core.py:179/231, routes_analysis.py:290,
---          routes_fundamental.py:372, routes_live_gap.py:37
+-- Per-market IC summary metrics (updated on each compute run)
+-- symbol_count/date_count/total_values describe the factor values that were
+-- evaluated for this (factor, market): distinct instruments, distinct dates and
+-- total non-null values. symbol_count is also the weight used when pooling IC
+-- across markets, so it must be a symbol count, not a date count.
+-- Written by: routes_compute.py
+-- Read by: routes_core.py, routes_advanced.py
 
 CREATE TABLE IF NOT EXISTS factor_ic_metrics (
     factor_name       TEXT NOT NULL,
     stock_pool        TEXT NOT NULL DEFAULT '',
-    ic_mean           DOUBLE PRECISION DEFAULT 0,
-    ic_std            DOUBLE PRECISION DEFAULT 0,
-    ic_ir             DOUBLE PRECISION DEFAULT 0,
-    ic_positive_ratio DOUBLE PRECISION DEFAULT 0,
+    ic_mean           REAL DEFAULT 0,
+    ic_std            REAL DEFAULT 0,
+    ic_ir             REAL DEFAULT 0,
+    ic_positive_ratio REAL DEFAULT 0,
     symbol_count      INTEGER DEFAULT 0,
     date_count        INTEGER DEFAULT 0,
-    computed_at       TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (factor_name, stock_pool)
-);
-
--- factor_pools table removed — was a dead feature (factor grouping that was never used in computation)
-
-CREATE TABLE IF NOT EXISTS factor_libraries (
-    id          TEXT PRIMARY KEY,
-    name        TEXT UNIQUE NOT NULL,
-    description TEXT DEFAULT '',
-    stock_pool  TEXT DEFAULT '',
-    factor_pool TEXT DEFAULT '',
-    created_at  TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS factor_library_ic (
-    id              TEXT,
-    library_id      TEXT NOT NULL,
-    factor_name     TEXT NOT NULL,
-    ic_mean         DOUBLE PRECISION DEFAULT 0,
-    ic_std          DOUBLE PRECISION DEFAULT 0,
-    ic_ir           DOUBLE PRECISION DEFAULT 0,
-    ic_positive_ratio DOUBLE PRECISION DEFAULT 0,
-    symbol_count    INTEGER DEFAULT 0,
-    date_count      INTEGER DEFAULT 0,
-    computed_at     TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (library_id, factor_name)
-);
-
--- ═══════════════════════════════════════════════════════════
--- Factor analysis cache (IC metrics only — computed during library compute)
-
-CREATE TABLE IF NOT EXISTS factor_analysis_cache (
-    factor_name       TEXT NOT NULL,
-    stock_pool        TEXT NOT NULL DEFAULT '',
-    ic_stats          JSONB NOT NULL DEFAULT '{}',
-    ic_histogram      JSONB NOT NULL DEFAULT '[]',
-    decay             JSONB NOT NULL DEFAULT '[]',
-    period_stats      JSONB NOT NULL DEFAULT '[]',
-    symbol_count      INTEGER DEFAULT 0,
-    date_count        INTEGER DEFAULT 0,
-    computed_at       TIMESTAMPTZ DEFAULT NOW(),
+    total_values      INTEGER DEFAULT 0,
+    computed_at       TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (factor_name, stock_pool)
 );
 
@@ -342,7 +665,7 @@ CREATE TABLE IF NOT EXISTS factor_ic_timeseries (
     factor_name TEXT NOT NULL,
     stock_pool  TEXT NOT NULL DEFAULT '',
     date        DATE NOT NULL,
-    ic_value    DOUBLE PRECISION,
+    ic_value    REAL,
     PRIMARY KEY (factor_name, stock_pool, date)
 );
 CREATE INDEX IF NOT EXISTS idx_ic_ts_factor ON factor_ic_timeseries (factor_name, stock_pool, date);
@@ -356,21 +679,21 @@ CREATE TABLE IF NOT EXISTS compute_jobs (
     stock_pool      TEXT DEFAULT '',
     factor_pool     TEXT DEFAULT '',
     status          TEXT NOT NULL DEFAULT 'running',
-    progress        DOUBLE PRECISION DEFAULT 0,
+    progress        REAL DEFAULT 0,
     total_factors   INT DEFAULT 0,
     computed_factors INT DEFAULT 0,
     params_json     TEXT DEFAULT '{}',
     error           TEXT DEFAULT '',
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    started_at      TIMESTAMPTZ DEFAULT NOW(),
-    completed_at    TIMESTAMPTZ,
+    created_at      TEXT DEFAULT (datetime('now')),
+    started_at      TEXT DEFAULT (datetime('now')),
+    completed_at    TEXT,
     duration_seconds REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_compute_jobs_status ON compute_jobs (status);
 CREATE INDEX IF NOT EXISTS idx_compute_jobs_created ON compute_jobs (created_at DESC);
 
 CREATE TABLE IF NOT EXISTS compute_job_logs (
-    id              BIGSERIAL PRIMARY KEY,
+    id              INTEGER PRIMARY KEY,
     job_id          TEXT NOT NULL REFERENCES compute_jobs(id) ON DELETE CASCADE,
     log_ts          TEXT NOT NULL,
     log_msg         TEXT NOT NULL
@@ -382,17 +705,17 @@ CREATE INDEX IF NOT EXISTS idx_compute_job_logs_job_id ON compute_job_logs(job_i
 CREATE TABLE IF NOT EXISTS factor_economic_cache (
     factor_name       TEXT NOT NULL,
     stock_pool        TEXT NOT NULL DEFAULT '',
-    group_summary     JSONB NOT NULL DEFAULT '[]',
-    ls_cumulative     JSONB NOT NULL DEFAULT '[]',
-    nav               JSONB NOT NULL DEFAULT '[]',
-    signal_stability  JSONB NOT NULL DEFAULT '{}',
+    group_summary     TEXT NOT NULL DEFAULT '[]',
+    ls_cumulative     TEXT NOT NULL DEFAULT '[]',
+    nav               TEXT NOT NULL DEFAULT '[]',
+    signal_stability  TEXT NOT NULL DEFAULT '{}',
     n_groups          INTEGER DEFAULT 5,
     total_dates       INTEGER DEFAULT 0,
-    ls_annualized     DOUBLE PRECISION DEFAULT 0,
-    ls_sharpe         DOUBLE PRECISION DEFAULT 0,
-    max_drawdown      DOUBLE PRECISION DEFAULT 0,
-    hit_rate          DOUBLE PRECISION DEFAULT 0,
-    computed_at       TIMESTAMPTZ DEFAULT NOW(),
+    ls_annualized     REAL DEFAULT 0,
+    ls_sharpe         REAL DEFAULT 0,
+    max_drawdown      REAL DEFAULT 0,
+    hit_rate          REAL DEFAULT 0,
+    computed_at       TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (factor_name, stock_pool)
 );
 
@@ -402,161 +725,9 @@ CREATE TABLE IF NOT EXISTS factor_peer_correlation (
     factor_name    TEXT NOT NULL,
     stock_pool     TEXT NOT NULL DEFAULT '',
     peer_factor    TEXT NOT NULL,
-    correlation    DOUBLE PRECISION,
-    computed_at    TIMESTAMPTZ DEFAULT NOW(),
+    correlation    REAL,
+    computed_at    TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (factor_name, stock_pool, peer_factor)
-);
-
-CREATE TABLE IF NOT EXISTS factor_backtest_cache (
-    factor_name TEXT NOT NULL,
-    stock_pool  TEXT NOT NULL DEFAULT '',
-    ls_cumulative    JSONB,
-    group_summary    JSONB,
-    nav              JSONB,
-    stats            JSONB,
-    n_groups         INTEGER,
-    total_dates      INTEGER,
-    ls_annualized    DOUBLE PRECISION,
-    ls_sharpe        DOUBLE PRECISION,
-    max_drawdown     DOUBLE PRECISION,
-    hit_rate         DOUBLE PRECISION,
-    score            DOUBLE PRECISION,
-    computed_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (factor_name, stock_pool)
-);
-
--- ═══════════════════════════════════════════════════════════
--- Auth / Users
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS users (
-    username        TEXT PRIMARY KEY,
-    password_hash   TEXT NOT NULL,
-    role            TEXT NOT NULL DEFAULT 'viewer',
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    last_login      TEXT DEFAULT ''
-);
-
--- ═══════════════════════════════════════════════════════════
--- Data sync jobs
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS sync_jobs (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    source_id       TEXT,
-    target_table    TEXT,
-    frequency       TEXT DEFAULT 'daily',
-    status          TEXT DEFAULT 'idle',
-    progress        DOUBLE PRECISION DEFAULT 0,
-    params          TEXT DEFAULT '{}',
-    last_run        TIMESTAMPTZ,
-    next_run        TIMESTAMPTZ,
-    error           TEXT DEFAULT '',
-    created_at      TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS sync_run_history (
-    id              BIGSERIAL PRIMARY KEY,
-    task_id         TEXT,
-    task_name       TEXT,
-    target          TEXT,
-    status          TEXT,
-    progress        DOUBLE PRECISION DEFAULT 0,
-    started_at      TIMESTAMPTZ,
-    finished_at     TIMESTAMPTZ,
-    symbols_stored  INT DEFAULT 0,
-    symbols_skipped INT DEFAULT 0,
-    symbols_failed  INT DEFAULT 0,
-    duration_sec    INT DEFAULT 0,
-    log             TEXT DEFAULT '',
-    error           TEXT DEFAULT ''
-);
-ALTER TABLE sync_run_history ADD COLUMN IF NOT EXISTS symbols_total INT DEFAULT 0;
-CREATE INDEX IF NOT EXISTS idx_sync_history_target ON sync_run_history(target);
-CREATE INDEX IF NOT EXISTS idx_sync_history_status ON sync_run_history(status);
-
--- ═══════════════════════════════════════════════════════════
--- Data settings (single row, key = 'global')
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS data_settings (
-    key             TEXT PRIMARY KEY,
-    frequencies     TEXT DEFAULT '{"daily":{"retention_days":730},"minute":{"retention_days":90},"tick":{"retention_days":30}}',
-    updated_at      TIMESTAMPTZ DEFAULT NOW()
-);
-
--- ═══════════════════════════════════════════════════════════
--- Data sources configuration
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS data_sources (
-    name            TEXT PRIMARY KEY,
-    source_type     TEXT NOT NULL,
-    url             TEXT DEFAULT '',
-    credentials     TEXT DEFAULT '{}',
-    enabled         BOOLEAN DEFAULT TRUE,
-    params          TEXT DEFAULT '{}',
-    last_sync       TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ DEFAULT NOW()
-);
-
--- ═══════════════════════════════════════════════════════════
--- Metadata (generic key-value store)
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS metadata (
-    key             TEXT PRIMARY KEY,
-    value           TEXT NOT NULL,
-    updated_at      TIMESTAMPTZ DEFAULT NOW()
-);
-
--- ═══════════════════════════════════════════════════════════
--- Stock pools
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS stock_pools (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL UNIQUE,
-    description     TEXT DEFAULT '',
-    pool_type       TEXT DEFAULT 'manual',
-    symbols         TEXT DEFAULT '[]',
-    symbol_count    INT DEFAULT 0,
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_stock_pools_type ON stock_pools(pool_type);
-
--- ═══════════════════════════════════════════════════════════
--- Endpoints (unified component registry)
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS endpoints (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL UNIQUE,
-    endpoint_type   TEXT NOT NULL,
-    url             TEXT DEFAULT '',
-    status          TEXT DEFAULT 'offline',
-    system_info     TEXT DEFAULT '{}',
-    capabilities    TEXT DEFAULT '[]',
-    metadata        TEXT DEFAULT '{}',
-    last_heartbeat  TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_endpoints_type ON endpoints(endpoint_type);
-CREATE INDEX IF NOT EXISTS idx_endpoints_status ON endpoints(status);
-
--- ═══════════════════════════════════════════════════════════
--- Fundamental data
--- ═══════════════════════════════════════════════════════════
-
-CREATE TABLE IF NOT EXISTS fundamental_stock_info (
-    code            TEXT PRIMARY KEY,
-    name            TEXT,
-    market          TEXT,
-    industry        TEXT,
-    list_date       DATE,
-    updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- ═══════════════════════════════════════════════════════════
@@ -570,185 +741,31 @@ CREATE TABLE IF NOT EXISTS stock_status (
     industry        TEXT,
     list_date       DATE,
     delist_date     DATE,
-    is_trading      BOOLEAN DEFAULT TRUE,
-    is_st           BOOLEAN DEFAULT FALSE,
-    is_suspended    BOOLEAN DEFAULT FALSE,
-    updated_at      TIMESTAMPTZ DEFAULT NOW()
+    is_trading      INTEGER DEFAULT 1,
+    is_st          INTEGER DEFAULT 0,
+    is_suspended    INTEGER DEFAULT 0,
+    updated_at      TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_stock_status_trading ON stock_status(is_trading);
 CREATE INDEX IF NOT EXISTS idx_stock_status_st ON stock_status(is_st);
 
-CREATE TABLE IF NOT EXISTS fundamental_financial_reports (
-    code            TEXT NOT NULL,
-    report_date     DATE NOT NULL,
-    report_type     TEXT DEFAULT 'annual',
-    data            TEXT NOT NULL,
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (code, report_date, report_type)
-);
-CREATE INDEX IF NOT EXISTS idx_fundamental_financial_code ON fundamental_financial_reports(code);
-
-CREATE TABLE IF NOT EXISTS fundamental_valuation (
-    code            TEXT NOT NULL,
-    date            DATE NOT NULL,
-    pe_ratio        DOUBLE PRECISION,
-    pb_ratio        DOUBLE PRECISION,
-    ps_ratio        DOUBLE PRECISION,
-    dividend_yield  DOUBLE PRECISION,
-    market_cap      DOUBLE PRECISION,
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (code, date)
-);
-CREATE INDEX IF NOT EXISTS idx_fundamental_valuation_code ON fundamental_valuation(code);
-
-CREATE TABLE IF NOT EXISTS fundamental_data_updates (
-    data_type       TEXT NOT NULL,
-    symbol          TEXT NOT NULL,
-    last_update     TIMESTAMPTZ DEFAULT NOW(),
-    row_count       INT DEFAULT 0,
-    status          TEXT DEFAULT 'completed',
-    PRIMARY KEY (data_type, symbol)
-);
-
 -- ═══════════════════════════════════════════════════════════
--- Structured financial data tables (for ML factor computation)
+-- System settings (one row per section)
 -- ═══════════════════════════════════════════════════════════
 
-CREATE TABLE IF NOT EXISTS fundamental_balance_sheet (
-    code            TEXT NOT NULL,
-    report_date     DATE NOT NULL,
-    report_type     TEXT DEFAULT 'annual',
-    total_assets            DOUBLE PRECISION,
-    current_assets          DOUBLE PRECISION,
-    cash_and_equivalents    DOUBLE PRECISION,
-    accounts_receivable     DOUBLE PRECISION,
-    inventory               DOUBLE PRECISION,
-    fixed_assets            DOUBLE PRECISION,
-    intangible_assets       DOUBLE PRECISION,
-    total_liabilities       DOUBLE PRECISION,
-    current_liabilities     DOUBLE PRECISION,
-    non_current_liabilities DOUBLE PRECISION,
-    accounts_payable        DOUBLE PRECISION,
-    short_term_debt         DOUBLE PRECISION,
-    long_term_debt          DOUBLE PRECISION,
-    shareholders_equity     DOUBLE PRECISION,
-    retained_earnings       DOUBLE PRECISION,
-    capital_reserve         DOUBLE PRECISION,
-    minority_interest       DOUBLE PRECISION,
-    data                    JSONB,
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (code, report_date, report_type)
+CREATE TABLE IF NOT EXISTS system_settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL DEFAULT '{}',
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX IF NOT EXISTS idx_balance_sheet_code ON fundamental_balance_sheet(code);
-ALTER TABLE fundamental_balance_sheet ADD COLUMN IF NOT EXISTS data JSONB;
-
-CREATE TABLE IF NOT EXISTS fundamental_income_statement (
-    code            TEXT NOT NULL,
-    report_date     DATE NOT NULL,
-    report_type     TEXT DEFAULT 'annual',
-    revenue                 DOUBLE PRECISION,
-    cost_of_sales           DOUBLE PRECISION,
-    selling_expense         DOUBLE PRECISION,
-    admin_expense           DOUBLE PRECISION,
-    finance_expense         DOUBLE PRECISION,
-    operating_profit        DOUBLE PRECISION,
-    total_profit            DOUBLE PRECISION,
-    net_profit              DOUBLE PRECISION,
-    net_profit_parent       DOUBLE PRECISION,
-    ebit                    DOUBLE PRECISION,
-    ebitda                  DOUBLE PRECISION,
-    eps_basic               DOUBLE PRECISION,
-    eps_diluted             DOUBLE PRECISION,
-    data                    JSONB,
-    created_at      TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (code, report_date, report_type)
-);
-CREATE INDEX IF NOT EXISTS idx_income_statement_code ON fundamental_income_statement(code);
-ALTER TABLE fundamental_income_statement ADD COLUMN IF NOT EXISTS data JSONB;
-
-CREATE TABLE IF NOT EXISTS fundamental_cash_flow (
-    code            TEXT NOT NULL,
-    report_date     DATE NOT NULL,
-    report_type     TEXT DEFAULT 'annual',
-    operating_cash_flow         DOUBLE PRECISION,
-    investing_cash_flow         DOUBLE PRECISION,
-    financing_cash_flow         DOUBLE PRECISION,
-    free_cash_flow              DOUBLE PRECISION,
-    operating_cash_flow_per_share DOUBLE PRECISION,
-    data                        JSONB,
-    created_at          TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (code, report_date, report_type)
-);
-CREATE INDEX IF NOT EXISTS idx_cash_flow_code ON fundamental_cash_flow(code);
-ALTER TABLE fundamental_cash_flow ADD COLUMN IF NOT EXISTS data JSONB;
-
-CREATE TABLE IF NOT EXISTS fundamental_financial_indicators (
-    code                TEXT NOT NULL,
-    report_date         DATE NOT NULL,
-    report_type         TEXT DEFAULT 'annual',
-    roe                 DOUBLE PRECISION,
-    roa                 DOUBLE PRECISION,
-    gross_margin        DOUBLE PRECISION,
-    net_margin          DOUBLE PRECISION,
-    debt_to_asset_ratio DOUBLE PRECISION,
-    current_ratio       DOUBLE PRECISION,
-    quick_ratio         DOUBLE PRECISION,
-    revenue_growth      DOUBLE PRECISION,
-    net_profit_growth   DOUBLE PRECISION,
-    asset_turnover      DOUBLE PRECISION,
-    inventory_turnover  DOUBLE PRECISION,
-    book_value_per_share DOUBLE PRECISION,
-    data                JSONB,
-    created_at          TIMESTAMPTZ DEFAULT NOW(),
-    PRIMARY KEY (code, report_date, report_type)
-);
-CREATE INDEX IF NOT EXISTS idx_financial_indicators_code ON fundamental_financial_indicators(code);
-ALTER TABLE fundamental_financial_indicators ADD COLUMN IF NOT EXISTS data JSONB;
-
--- ═══════════════════════════════════════════════════════════
--- Data source migrations (idempotent, safe to re-run)
--- ═══════════════════════════════════════════════════════════
-ALTER TABLE daily_bars ADD COLUMN IF NOT EXISTS validation TEXT DEFAULT 'unchecked';
-ALTER TABLE daily_bars ADD COLUMN IF NOT EXISTS validation_detail JSONB;
-
--- ═══════════════════════════════════════════════════════════
--- Factor schema migrations (idempotent, safe to re-run)
--- ═══════════════════════════════════════════════════════════
-ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS group_summary;
-ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS ls_cumulative;
-ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS nav;
-ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS signal_stability;
-ALTER TABLE factor_analysis_cache DROP COLUMN IF EXISTS n_groups;
-
-ALTER TABLE factor_metrics DROP COLUMN IF EXISTS status;
-ALTER TABLE factor_metrics DROP COLUMN IF EXISTS source;
-ALTER TABLE factor_metrics DROP COLUMN IF EXISTS category;
-ALTER TABLE factor_metrics DROP COLUMN IF EXISTS description;
-ALTER TABLE factor_metrics DROP COLUMN IF EXISTS factor_id;
-
-DO $$BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'factor_values_pkey') THEN
-    ALTER TABLE factor_values ADD PRIMARY KEY (instrument, date, factor_name);
-  END IF;
-END$$;
 
 -- ═══════════════════════════════════════════════════════════
 -- Performance indexes for factor module queries
 -- ═══════════════════════════════════════════════════════════
-CREATE INDEX IF NOT EXISTS idx_factor_values_name_date ON factor_values (factor_name, date);
-CREATE INDEX IF NOT EXISTS idx_factor_values_name_inst ON factor_values (factor_name, instrument);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_status ON factor_registry (status);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_name ON factor_registry (factor_name);
 CREATE INDEX IF NOT EXISTS idx_ic_metrics_abs_ic ON factor_ic_metrics ((ABS(ic_mean)));
-CREATE INDEX IF NOT EXISTS idx_analysis_cache_pool ON factor_analysis_cache (stock_pool);
 CREATE INDEX IF NOT EXISTS idx_economic_cache_pool ON factor_economic_cache (stock_pool);
-CREATE INDEX IF NOT EXISTS idx_backtest_cache_pool_score ON factor_backtest_cache (stock_pool, score DESC);
-
--- ═══════════════════════════════════════════════════════════
--- Factor type classification (time_series / cross_sectional / hybrid)
--- ═══════════════════════════════════════════════════════════
-ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series';
-ALTER TABLE factor_metrics ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series';
 CREATE INDEX IF NOT EXISTS idx_factor_registry_type ON factor_registry (factor_type);
 
 -- ═══════════════════════════════════════════════════════════
@@ -761,98 +778,160 @@ CREATE TABLE IF NOT EXISTS compute_state (
     total           INTEGER DEFAULT 0,
     computed        INTEGER DEFAULT 0,
     error           TEXT DEFAULT '',
-    logs_json       JSONB DEFAULT '[]',
+    logs_json       TEXT DEFAULT '[]',
     task_id         TEXT DEFAULT '',
-    last_computed_at TIMESTAMPTZ,
-    updated_at      TIMESTAMPTZ DEFAULT NOW()
+    last_computed_at TEXT,
+    updated_at      TEXT DEFAULT (datetime('now'))
 );
 -- Seed initial row if not exists
 INSERT INTO compute_state (id) SELECT 'global' WHERE NOT EXISTS (SELECT 1 FROM compute_state WHERE id = 'global');
+
+-- ═══════════════════════════════════════════════════════════
+-- API tokens (per-project caller identity for cross-project ingest)
+-- ═══════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS api_tokens (
+    token_hash      TEXT PRIMARY KEY,
+    project_name    TEXT NOT NULL,
+    scopes          TEXT NOT NULL DEFAULT '["read","register","ingest"]',
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_project ON api_tokens (project_name);
 """
 
-_HYPERTABLE_SQL = """
-SELECT create_hypertable('daily_bars', 'date', if_not_exists => TRUE);
-SELECT create_hypertable('minute_bars', 'datetime', if_not_exists => TRUE);
-SELECT create_hypertable('tick_bars', 'time', if_not_exists => TRUE);
-SELECT create_hypertable('factor_values', 'date', if_not_exists => TRUE);
-"""
+# Column migrations that PostgreSQL expressed as ADD COLUMN IF NOT EXISTS.
+# They are replayed through the shim, which routes them to add_column_if_missing.
+_SCHEMA_COLUMN_ADDITIONS = (
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS factor_type TEXT DEFAULT 'time_series'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS expression TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS processors TEXT DEFAULT '[]'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS eval_provider TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS eval_qlib_version TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS eval_fields TEXT DEFAULT '[]'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS author TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS expected_direction TEXT DEFAULT 'higher_is_long'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS forward_period INTEGER DEFAULT 1",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS submission_status TEXT DEFAULT 'pending'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS reviewer TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS review_notes TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS theoretical_basis TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS reference TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS tags TEXT DEFAULT '[]'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS rebalance_frequency TEXT DEFAULT 'daily'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS computation_cost_hint TEXT DEFAULT 'low'",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS license TEXT DEFAULT 'internal'",
+    "ALTER TABLE factor_ic_metrics ADD COLUMN IF NOT EXISTS total_values INTEGER DEFAULT 0",
+    # Cross-project batch ingest (Phase 2): provenance for factors arriving from
+    # AlphaGPT / AlphaGen / external compute runs. batch_id makes the call
+    # idempotent; mined_* attributes which miner produced the expression.
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS batch_id TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS mined_by TEXT DEFAULT ''",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS mined_at TIMESTAMPTZ",
+    "ALTER TABLE factor_registry ADD COLUMN IF NOT EXISTS miner_config_hash TEXT DEFAULT ''",
+    "ALTER TABLE factor_ic_metrics ADD COLUMN IF NOT EXISTS ingest_batch_id TEXT DEFAULT ''",
+)
 
-def init_schema():
-    """Create all tables and TimescaleDB hypertables. Idempotent."""
-    with _connection() as conn:
-        if conn is None:
-            return False
+# Tables retired from the schema.
+# - factor_values mirrored every factor's expression output into SQLite; nothing ever
+#   read it back (Qlib recomputes from the expression on demand).
+# - factor_analysis_cache and factor_backtest_cache were the storage for factor
+#   analysis and portfolio backtests. Nothing ever wrote either one, and the portfolio
+#   backtest itself is gone — this project manages the factor library, it does not
+#   build portfolios.
+_SCHEMA_TABLE_DROPS = ("factor_values", "factor_analysis_cache", "factor_backtest_cache")
+
+
+def drop_table_if_exists(table: str, conn: sqlite3.Connection | None = None) -> bool:
+    """Gate a DROP TABLE on the table actually existing (SQLite has no IF EXISTS
+    for the retired-table migrations, and they must stay idempotent)."""
+    target = conn if conn is not None else _get_conn()
+    if target is None or not _table_exists(target, table):
+        return False
+    target.execute(f"DROP TABLE {table}")
+    logger.info(f"Dropped retired table {table}")
+    return True
+
+
+def rename_column_if_exists(
+    table: str, old: str, new: str, conn: sqlite3.Connection | None = None
+) -> bool:
+    """Gate a RENAME COLUMN on the old name being present and the new one absent —
+    RENAME COLUMN has no IF EXISTS form and is not idempotent."""
+    target = conn if conn is not None else _get_conn()
+    if target is None or not _table_exists(target, table):
+        return False
+    columns = _table_columns(target, table)
+    if old not in columns or new in columns:
+        return False
+    target.execute(f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}")
+    logger.info(f"Renamed {table}.{old} -> {new}")
+    return True
+
+
+# How far a factor has got towards live trading. Set by hand — it states a judgement
+# ("I might put this in production"), not something derivable from the data. Defaults
+# to `inventory` so that machine-mined factors arriving in bulk sink to the bottom
+# instead of swelling the two tiers that people actually work with.
+TIERS = ("inventory", "candidate", "live")
+
+
+def _migrate_workflow_stage_to_tier(conn: sqlite3.Connection) -> None:
+    """Retire the five-stage research workflow in favour of the three tiers.
+
+    Those stages described a process — evaluation, backtest — that this project
+    deliberately does not run, and nothing ever read the column. Every old stage value
+    collapses to `inventory` rather than being mapped onto a tier: the old labels were
+    never a statement about production, so promoting `production` to `live` would
+    invent a judgement nobody made.
+    """
+    rename_column_if_exists("factor_registry", "workflow_stage", "tier", conn)
+    if "tier" not in _table_columns(conn, "factor_registry"):
+        return
+    conn.execute(
+        f"UPDATE factor_registry SET tier = 'inventory' "
+        f"WHERE tier IS NULL OR tier NOT IN ({','.join('?' * len(TIERS))})",
+        TIERS,
+    )
+
+
+def init_schema() -> bool:
+    """Create all tables, indexes and column migrations. Idempotent."""
+    raw = _get_conn()
+    if raw is None:
+        return False
+    with write_lock:
         try:
-            cur = conn.cursor()
-            cur.execute(_SCHEMA_SQL)
-            # Migrate old columns -> single frequencies JSON column
-            try:
-                cur.execute("""
-                    SELECT column_name FROM information_schema.columns
-                    WHERE table_name = 'data_settings' AND column_name != 'key' AND column_name != 'updated_at' AND column_name != 'frequencies'
-                """)
-                old_cols = [r[0] for r in cur.fetchall() or []]
-                if old_cols:
-                    # Read old values
-                    cur.execute("SELECT * FROM data_settings WHERE key = 'global'")
-                    old = cur.fetchone()
-                    auto_sync = old_dict = {}
-                    retention_days = {}
-                    start_date = "2020-01-01"
-                    if old:
-                        if "auto_sync" in dict(zip(cur.description, [None]*len(cur.description))):
-                            pass  # handled below
-                        row = dict(zip([d.name for d in cur.description], old))
-                        as_raw = row.get("auto_sync", "")
-                        if isinstance(as_raw, str):
-                            try:
-                                as_raw = json.loads(as_raw)
-                            except Exception:
-                                as_raw = {"daily": True, "minute": True, "tick": False}
-                        elif isinstance(as_raw, bool):
-                            as_raw = {"daily": as_raw, "minute": as_raw, "tick": as_raw}
-                        auto_sync = as_raw
-                        retention_days = row.get("retention_days", {})
-                        if isinstance(retention_days, str):
-                            retention_days = json.loads(retention_days)
-                        start_date = row.get("start_date", "2020-01-01")
-
-                    freq = {
-                        "daily": {"auto_sync": auto_sync.get("daily", True), "retention_days": retention_days.get("daily", 730), "start_date": start_date},
-                        "minute": {"auto_sync": auto_sync.get("minute", True), "retention_days": retention_days.get("minute", 90), "start_date": start_date},
-                        "tick": {"auto_sync": auto_sync.get("tick", False), "retention_days": retention_days.get("tick", 30), "start_date": start_date},
-                    }
-                    # Drop old columns
-                    for col in old_cols:
-                        cur.execute(f"ALTER TABLE data_settings DROP COLUMN IF EXISTS {col}")
-                    # Add frequencies column
-                    cur.execute("""
-                        ALTER TABLE data_settings ADD COLUMN IF NOT EXISTS frequencies TEXT
-                        DEFAULT '{"daily":{"retention_days":730},"minute":{"retention_days":90},"tick":{"retention_days":30}}'
-                    """)
-                    cur.execute("UPDATE data_settings SET frequencies = %s WHERE key = 'global'", (json.dumps(freq),))
-                    logger.info("Migrated data_settings to frequencies JSON column")
-            except Exception as e:
-                logger.debug(f"data_settings migration skipped: {e}")
-            try:
-                cur.execute("SELECT extname FROM pg_extension WHERE extname = 'timescaledb'")
-                if cur.fetchone():
-                    cur.execute(_HYPERTABLE_SQL)
-                    logger.info("TimescaleDB hypertables created")
-                else:
-                    logger.info("TimescaleDB extension not found, skipping hypertables")
-            except Exception as e:
-                logger.warning(f"TimescaleDB setup skipped: {e}")
-            conn.commit()
+            raw.executescript(_SCHEMA_SQL)
+            cur = _Connection(raw).cursor()
+            for statement in _SCHEMA_COLUMN_ADDITIONS:
+                cur.execute(statement)
             cur.close()
-            logger.info("PostgreSQL schema initialized")
+            _migrate_workflow_stage_to_tier(raw)
+            for table in _SCHEMA_TABLE_DROPS:
+                drop_table_if_exists(table, raw)
+            # Backfill seed factors with default author + approved status so the
+            # submission workflow has something to display for legacy rows.
+            cur = _Connection(raw).cursor()
+            cur.execute(
+                "UPDATE factor_registry SET author = 'alpha158-seed' "
+                "WHERE author = '' AND factor_name LIKE 'a158\\_%' ESCAPE '\\'"
+            )
+            cur.execute(
+                "UPDATE factor_registry SET submission_status = 'approved' "
+                "WHERE submission_status = 'pending' AND factor_name LIKE 'a158\\_%' ESCAPE '\\'"
+            )
+            cur.close()
+            raw.commit()
+            logger.info(f"SQLite schema initialized at {_db_path()}")
             return True
         except Exception as e:
             logger.error(f"Schema initialization failed: {e}")
-            conn.rollback()
+            with suppress(Exception):
+                raw.rollback()
             return False
 
-# ── Query helpers (thread-safe, each call borrows a separate connection) ────
+# ── Query helpers (thread-safe; each thread reuses its own connection) ──────
 
 def query(sql: str, params: tuple = (), row_factory=None) -> list[dict]:
     """Execute a SELECT query, return list of dicts. Thread-safe."""
@@ -866,33 +945,28 @@ def query(sql: str, params: tuple = (), row_factory=None) -> list[dict]:
                 cur.close()
                 return []
             columns = [desc[0] for desc in cur.description]
-            rows = []
-            for row in cur.fetchall():
-                d = dict(zip(columns, row, strict=True))
-                rows.append(row_factory(d) if row_factory else d)
+            rows = [_row_dict(columns, row) for row in cur.fetchall()]
             cur.close()
-            return rows
+            return [row_factory(r) for r in rows] if row_factory else rows
         except Exception as e:
             logger.error(f"query() error: {e} | SQL: {sql}")
             raise DBError(f"Query failed: {e}") from e
 
 def execute(sql: str, params: tuple = ()):
     """Execute an INSERT/UPDATE/DELETE. Thread-safe. Auto-commits."""
-    with _connection() as conn:
-        if conn is None:
-            return
-        try:
-            cur = conn.cursor()
-            cur.execute(sql, params)
-            conn.commit()
-            cur.close()
-        except Exception as e:
-            logger.error(f"execute() error: {e} | SQL: {sql}")
+    with write_lock, _connection() as conn:
+            if conn is None:
+                return
             try:
-                conn.rollback()
-            except Exception:
-                pass
-            raise
+                cur = conn.cursor()
+                cur.execute(sql, params)
+                conn.commit()
+                cur.close()
+            except Exception as e:
+                logger.error(f"execute() error: {e} | SQL: {sql}")
+                with suppress(Exception):
+                    conn.rollback()
+                raise
 
 def execute_one(sql: str, params: tuple = ()):
     """Execute a SELECT and return the first row as dict, or None. Thread-safe."""
@@ -910,60 +984,91 @@ def execute_one(sql: str, params: tuple = ()):
             cur.close()
             if row is None:
                 return None
-            return dict(zip(columns, row, strict=True))
+            return _row_dict(columns, row)
         except Exception as e:
             logger.error(f"execute_one() error: {e} | SQL: {sql}")
             raise DBError(f"execute_one failed: {e}") from e
 
 def execute_returning(sql: str, params: tuple = ()):
     """Execute INSERT/UPDATE/DELETE with RETURNING, return list of dicts. Thread-safe."""
-    with _connection() as conn:
-        if conn is None:
-            return []
-        try:
-            cur = conn.cursor()
-            cur.execute(sql, params)
-            if cur.description is None:
-                cur.close()
+    with write_lock, _connection() as conn:
+            if conn is None:
                 return []
-            columns = [desc[0] for desc in cur.description]
-            rows = []
-            for row in cur.fetchall():
-                rows.append(dict(zip(columns, row, strict=True)))
-            conn.commit()
-            cur.close()
-            return rows
-        except Exception:
-            conn.rollback()
-            return []
+            try:
+                cur = conn.cursor()
+                cur.execute(sql, params)
+                if cur.description is None:
+                    cur.close()
+                    return []
+                columns = [desc[0] for desc in cur.description]
+                rows = [_row_dict(columns, row) for row in cur.fetchall()]
+                conn.commit()
+                cur.close()
+                return rows
+            except Exception:
+                conn.rollback()
+                return []
 
 # Backward-compat alias (deprecated, will be removed)
 executeReturning = execute_returning
 
-def execute_values(sql: str, rows: list[tuple], page_size: int = 10000):
-    """Fast bulk INSERT using psycopg2.extras.execute_values.
+_VALUES_LIST_RE = re.compile(r"\bVALUES\s+%s\b", re.IGNORECASE)
 
-    Uses COPY-like protocol under the hood — 10-50x faster than
-    building giant VALUE clauses in Python.
+
+def _expand_values(sql: str, n_cols: int) -> str:
+    """Expand psycopg2's ``VALUES %s`` into an explicit ``VALUES (?, ?, ...)``."""
+    placeholders = ", ".join(["?"] * n_cols)
+    expanded, count = _VALUES_LIST_RE.subn(f"VALUES ({placeholders})", sql, count=1)
+    if count == 0:
+        raise DBError("execute_values(): SQL has no 'VALUES %s' placeholder")
+    return expanded
+
+
+def execute_values(cur, sql: str = None, rows: list[tuple] = None, template=None, page_size: int = 10000):
+    """Bulk INSERT, batched into multi-row VALUES statements.
+
+    Accepts psycopg2's ``execute_values(cursor, sql, rows, page_size=...)`` form, so
+    callers that manage their own cursor and transaction keep working, and the plain
+    ``(sql, rows)`` form for callers that have no cursor. With a cursor the caller owns
+    the commit; without one this opens a connection and commits itself.
+
+    SQLite binds at most SQLITE_MAX_VARIABLE_NUMBER parameters per statement, so the
+    batch size is derived from page_size and the column count.
 
     Args:
+        cur: A cursor from ``_connection()``, or the SQL string in the plain form.
         sql: Full INSERT statement, e.g.
             "INSERT INTO t (a,b,c) VALUES (%s,%s,%s) ON CONFLICT ..."
+            (psycopg2's single ``VALUES %s`` form is also accepted)
         rows: List of tuples to insert.
-        page_size: Batch size per round-trip.
+        page_size: Max rows per statement.
     """
-    with _connection() as conn:
-        if conn is None:
-            return
-        try:
-            cur = conn.cursor()
-            extras.execute_values(cur, sql, rows, page_size=page_size)
-            conn.commit()
-            cur.close()
-        except Exception as e:
-            logger.error(f"execute_values() error: {e}")
+    if isinstance(cur, str):
+        cur, sql, rows = None, cur, sql
+    if not rows:
+        return
+    n_cols = len(rows[0])
+    statement = _expand_values(sql, n_cols) if _VALUES_LIST_RE.search(sql) else sql
+    max_vars = 32766 if sqlite3.sqlite_version_info >= (3, 32) else 999
+    batch_size = max(1, min(page_size, max_vars // max(n_cols, 1)))
+
+    if cur is not None:
+        with write_lock:
+            for start in range(0, len(rows), batch_size):
+                cur.executemany(statement, rows[start : start + batch_size])
+        return
+
+    with write_lock, _connection() as conn:
+            if conn is None:
+                return
             try:
-                conn.rollback()
-            except Exception:
-                pass
-            raise
+                own = conn.cursor()
+                for start in range(0, len(rows), batch_size):
+                    own.executemany(statement, rows[start : start + batch_size])
+                conn.commit()
+                own.close()
+            except Exception as e:
+                logger.error(f"execute_values() error: {e}")
+                with suppress(Exception):
+                    conn.rollback()
+                raise

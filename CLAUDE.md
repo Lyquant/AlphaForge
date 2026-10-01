@@ -4,270 +4,197 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-AlphaForge is a factor research and management platform for A-share (Chinese stock market) equities. It covers the full factor lifecycle: computation, IC evaluation, screening, analysis, portfolio construction, and factor backtesting.
+AlphaForge is a **cross-project factor registry and management UI**, fronting Qlib, for A-share equities. It serves as the **shared registration point** for factors mined by Qlib, AlphaGPT, AlphaGen and other in-house projects.
 
-## Two-Tier Architecture
+The codebase ships as **two deployment modes** of the same image:
+
+- **Local**: full Qlib compute (registration, IC, monitoring, on-demand analysis)
+- **Cloud**: metadata + management UI only — Qlib is not installed; factors and IC summaries are pushed in via the REST batch ingest API
+
+```
+┌─────────────────────────────────────────────────────────┐
+│   Miners: Qlib · AlphaGPT · AlphaGen · …                │
+│   All emit Qlib expression strings                       │
+└─────────────────────────┬───────────────────────────────┘
+                          │ POST /api/factor/batch
+                          │ PUT  /api/factor/{name}/ic
+                          ▼
+┌─────────────────────────────────────────────────────────┐
+│   AlphaForge  (cloud: metadata + UI)                    │
+│   Vue 3 + TS + ECharts  (frontend)                       │
+│   FastAPI + SQLite (backend)                            │
+│   Bearer-token auth, per-project                        │
+└─────────────────────────────────────────────────────────┘
+```
+
+## Core design principles
+
+1. **A factor is a Qlib expression string**, nothing else. Mining-side complexity (AlphaGPT/AlphaGen trees, etc.) is translated into a valid Qlib expression at the source; the registry only sees the string.
+2. **An expression is not self-contained.** It is only meaningful against a field set, engine version and calendar. Registration validates the expression's `$fields` against the store the registry is connected to (cloud has no store, so validation is skipped there; the local compute layer re-validates).
+3. **Qlib is the only evaluation engine.** "Independent" means deployment-independent, not compute-independent — there is no sandboxing, no per-factor dependency management, no blob storage. Dedup and health are both bounded recomputations of the same expression.
+4. **Factor values are never stored.** They are a pure function of (expression + Qlib store), recomputed on demand.
+5. **Metadata is portable.** `data/alphaforge.db` is gitignored and disposable; the whole registry can be rebuilt by re-running ingest.
+6. **Universe = Qlib market group** (`all` / `stocks` / `csi300`). Daily frequency only. A-share: T+1, lot 100, ±10% limit.
+
+## Architecture
 
 ```
 ┌────────────────────────────────────┐
-│        前端 Dashboard (浏览器)       │
-│     Vue 3 + TypeScript + ECharts   │
+│   Frontend (Vue 3 + TS + ECharts)   │  3 pages: Factors, Health, Settings
+│   localhost:3001 (dev)              │
 └────────────────┬───────────────────┘
-                 │ REST API
-                 ▼
-┌────────────────────────────────────┐
-│       AlphaForge 服务端 (Linux)      │
-│  backend/  (标准 Python 包结构)      │
-│  职责：API 网关、因子计算、数据存储    │
+                 │ REST /api/* (Bearer-token)
+┌────────────────▼───────────────────┐
+│   backend/ (FastAPI, :8200)         │  storage + API + (optional) Qlib
+│   SQLite: data/alphaforge.db        │
 └────────────────┬───────────────────┘
-                 │ 历史数据拉取
-                 ▼
-┌────────────────────────────────────┐
-│           数据源                     │
-│  BaoStock (取数) + TuShare (校验)    │
-│  AkShare (财务 + 第三备选)           │
+                 │ (local only) in-process Python API
+┌────────────────▼───────────────────┐
+│   Qlib (provider_uri: data/qlib_cn)│  expressions, IC, backtest
+│   2430 trading days, 5469 symbols   │
 └────────────────────────────────────┘
 ```
 
-### 关键设计原则
-
-1. **纯研究平台** — 服务端专注因子计算、评估、组合、回测，不连接券商、不做交易执行
-2. **数据从外部数据源拉取** — BaoStock 取行情、TuShare 抽样校验、AkShare 供财务数据；结果存入 PostgreSQL
-3. **日频为主** — 因子研究与回测基于日频数据；分钟/tick 入库未实现
-4. **原生部署** — 前后端均通过原生进程运行，不使用 Docker
-
 ## Commands
 
-### Development (local, conda)
+### Local (with Qlib compute)
 
 ```bash
-# One-time setup: create conda environment
-make setup-venvs
-# Creates: af-backend
-
-# Terminal 1 — Backend (port 8200)
-make dev-backend
-# or: conda activate af-backend && PYTHONPATH=. DEV_MODE=true uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
-
-# Frontend (in a separate terminal)
-cd frontend/vue && npm run dev
-# Frontend runs on http://localhost:3001, Backend on http://0.0.0.0:8200
+export QLIB_PROVIDER_URI=/path/to/qlib_cn   # required for Qlib to find the store
+make install                                 # uv pip install -e ".[dev]" into the Qlib venv
+make dev-backend                             # uvicorn on :8200 (reload); COMPUTE_ENABLED defaults to true
+make seed                                    # register the Alpha158 demo set (idempotent)
+cd frontend/vue && npm install && npm run dev   # frontend on :3001
 ```
 
-### Other Commands
+### Cloud (metadata only)
 
 ```bash
-# Install dependencies (in project root)
-make install
+make build-image                             # docker build -t alphaforge:latest .
+docker run -p 8200:8200 \
+    -e COMPUTE_ENABLED=false \
+    -e REQUIRE_API_TOKEN=true \
+    -e ALPHAFORGE_API_TOKEN=<your-token> \
+    -v $(pwd)/data:/app/data \
+    alphaforge:latest
+```
 
-# Code quality
-make lint             # ruff check backend/
-make format           # ruff format backend/ + fix
-make typecheck        # mypy backend/
-make check            # lint + typecheck
+### Quality gates
 
-# Tests
-make test
-make test-cov
-
-# Cleanup
+```bash
+make lint        # ruff check backend/
+make format      # ruff format + fix
+make typecheck   # mypy backend/
+make check       # lint + typecheck
+make test        # pytest (suite is small)
 make clean
 ```
+
+Override the venv when needed: `make dev-backend QLIB_VENV=/path/to/venv`.
 
 ## Directory Structure
 
 ```
-AlphaForge/
-├── backend/                      # 服务端 (标准 Python 包)
-│   ├── __init__.py
-│   ├── core/                    # 配置 + 数据库连接
-│   ├── data_sources/            # 数据管理 (采集/ETL/存储)
-│   │   ├── routes.py            # 数据 API 路由 + 同步编排
-│   │   ├── repository.py        # SQL 操作与 bar 数据持久化
-│   │   ├── config.py            # 数据源注册与路由表
-│   │   ├── sources/             # 数据源适配 (BaoStock / AkShare / TuShare)
-│   │   └── stock_pool_routes.py # 股票池管理
-│   ├── factors/                 # 因子模块
-│   │   ├── routes.py            # 因子 API 入口 (组合所有 sub-routers)
-│   │   ├── routes_core.py       # 因子 CRUD (list, register, status, delete)
-│   │   ├── routes_management.py # Filter presets, favorites, workflow stage, change log
-│   │   ├── routes_fundamental.py # Stock pools, factors-with-IC, data diagnostics
-│   │   ├── routes_compute.py    # Factor compute (dispatch, cancel, progress)
-│   │   ├── routes_analysis.py   # Single factor analysis, decay, backtest
-│   │   ├── routes_advanced.py   # rolling-ic, regime-analysis, stress-test, industry-ic, monitoring
-│   │   ├── routes_risk.py       # Transaction costs, walk-forward, risk analysis
-│   │   ├── routes_custom.py     # Custom factors, analysis-jobs persistence
-│   │   ├── routes_live_gap.py   # Live-backtest gap analysis
-│   │   ├── routes_notifications.py # Factor notifications
-│   │   ├── evaluator.py         # IC/IR/单调性评估
-│   │   ├── pipeline.py          # 因子流水线
-│   │   ├── research.py          # 因子研究
-│   │   └── library/             # 因子库 (alpha101, fundamental, price_volume, technical)
-│   ├── backtest/                # 因子回测引擎
-│   │   ├── engine.py            # 事件驱动回测引擎
-│   │   ├── portfolio.py         # 组合管理 (T+1, 手数, 涨跌停)
-│   │   ├── cost_model.py        # 交易成本模型
-│   │   └── metrics.py           # 绩效指标
-│   ├── system/                  # 系统管理 (health/settings/schedules/endpoints)
-│   ├── auth/                    # JWT + RBAC 认证
-│   ├── dashboard/               # FastAPI 应用入口
-│   └── scripts/                 # 运维脚本
-│
-├── frontend/                    # 前端
-│   └── vue/                     # Vue 3 + TypeScript + Vite
-│       └── src/
-│           ├── views/           # 因子/数据/系统页面
-│           ├── components/      # ResearchWorkflowNav 等
-│           ├── services/        # factors.ts (API 服务层)
-│           ├── composables/     # useListData, usePolling 等
-│           └── router/          # 路由配置
-│
-├── scripts/                     # 部署脚本
-│   ├── deploy_backend.sh        # 后端部署
-│   ├── deploy_backend_native.sh
-│   ├── deploy_frontend.sh       # 前端部署
-│   ├── deploy_frontend_native.sh
-│   ├── setup_venvs.sh           # conda 环境
-│   └── test_production.sh       # 生产环境冒烟测试
-│
-├── docs/                        # 设计文档
-├── pyproject.toml               # 服务端 (backend)
-├── Makefile
-└── .cnb.yml                     # CNB CI/CD 流水线配置
+backend/
+├── core/
+│   ├── db.py              # SQLite layer; psycopg2-compatible facade
+│   ├── logging.py
+│   └── redis_client.py    # optional shared state (cache, rate limit)
+├── auth_tokens.py         # lightweight API token middleware + token store
+├── factors/
+│   ├── market_data.py     # Qlib seam (universe, calendar, expressions, processors)
+│   ├── evaluation.py      # Qlib evaluation wrappers
+│   ├── seed.py            # Alpha158 demo set (CLI only)
+│   ├── routes.py          # router assembly + runtime migrations
+│   ├── routes_core.py     # factor CRUD, register, workflow, change log, single register
+│   ├── routes_compute.py  # Qlib compute (mounted only when COMPUTE_ENABLED=true)
+│   ├── routes_analysis.py # Qlib analysis (mounted only when COMPUTE_ENABLED=true)
+│   ├── routes_advanced.py # monitoring: check, check-all, schedules, alerts
+│   ├── routes_management.py # filter presets, favorites, workflow
+│   ├── routes_ingest.py   # POST /batch, PUT /{name}/ic — cross-project ingest
+│   ├── routes_notifications.py
+│   └── services.py, config.py, models.py
+├── system/                # health, settings
+├── dashboard/app.py       # FastAPI entry point (middleware assembly)
+└── scripts/               # operator scripts
+
+frontend/vue/src/
+├── views/                 # 3 pages: Factors, Health, Settings
+├── services/              # API client layer
+├── components/            # MainLayout, shared UI
+└── router/
+
+data/                      # gitignored
+├── alphaforge.db          # SQLite metadata + IC summaries
+└── qlib_cn/               # Qlib binary store (local only)
+
+examples/
+└── alphagpt_client.py     # reference client: read mining run → POST batch
 ```
 
-### Data Directory (runtime)
+## How it works
 
-```
-backend/data/runtime/
-└── logs/                # 运行日志
-```
+### The Qlib seam — `factors/market_data.py`
 
-业务数据与时间序列数据全部存 PostgreSQL，不使用本地 SQLite。
+All market-data access goes through this module. `provider_uri()` resolves from `QLIB_PROVIDER_URI` (required, no fallback) and raises `QlibStoreUnavailable` if absent. Key functions: `get_markets()`, `get_universe()`, `trading_calendar()`, `latest_date()`, `stats()`, `evaluate()`, `forward_returns()`, `apply_processors()`, and for expression provenance `store_fields()`, `referenced_fields()`, `unknown_fields()`, `qlib_version()`.
 
-## Key Architectural Patterns
+Frames keep Qlib's native `(instrument, datetime)` index order — that is what `qlib.contrib.eva.calc_ic` and the processors expect. `$close` is the adjusted close; raw price is `$close / $factor`. `$amount` is likewise adjustment-scaled.
 
-- **PostgreSQL-backed storage**: Time-series data in PostgreSQL, queried via psycopg2.
-- **BaoStock fetches, TuShare validates**: Daily bars, stock lists, and stock status come from BaoStock; AkShare is the fallback for bars and the source for financial reports. A sampled fraction of each sync is cross-checked against TuShare on the unadjusted basis. TuShare needs `TUSHARE_TOKEN`; without it validation is skipped and bars stay marked `unchecked`. Rows are never dropped on a mismatch — the date is marked `mismatch` with the diff and both sides' adjustment factors in `validation_detail`.
-- **In-process factor compute**: `backend/factors/routes_compute.py` runs factor computation on a bounded `ThreadPoolExecutor` inside the backend process. There is no external task queue or worker.
-- **Daily frequency only**: `daily_bars` is the sole ingested bar table. Minute/tick sync endpoints return 400.
-- **Auth**: All GET public. All POST/PUT/DELETE/PATCH require module-level permission (`factor`, `data`, `system`); admin bypasses.
-- **Factor evaluation**: IC/IR/monotonicity against forward returns.
+### Factors are expressions
 
-### Data Flow
+A factor row is a name + a Qlib expression (+ optional processors). The single-register endpoint is `POST /api/factor/` (query parameters, not a JSON body). Registration captures the environment it was validated against in `factor_registry.eval_*` — when a factor arrives from another project, or the store is rebuilt, that is what makes a mismatch detectable.
 
-```
-Historical (batch, low-frequency):
-  BaoStock ──sync job──► backend/data_sources/ ──ETL──► PostgreSQL ──► factors/ + backtest/
-                          └── sampled ──► TuShare (validation) ──► daily_bars.validation
+### Cross-project ingest (Phase 2)
 
-Factor research:
-  User ──POST /api/factor/compute──► ThreadPoolExecutor ──► factor_values + factor_ic_metrics
-  User ──analysis request──────────► persisted ──► factor_analysis_jobs (re-viewable, not re-run)
-```
+Two endpoints form the ingest contract:
 
-## Factor Module UI Patterns
+- `POST /api/factor/batch` — bulk-register a batch of factors. Carries a `batch_id` for idempotency; same `batch_id` + same factor set returns the prior result, while same `batch_id` + different factor set returns 409.
+- `PUT /api/factor/{factor_name}/ic` — push a pre-computed IC summary (and optional `ic_series`). The factor must already exist (call `/batch` first). Same `(factor_name, stock_pool, batch_id)` is a no-op.
 
-### Research Workflow Pipeline
-Stages: **Compute** → **Screening** → **Analysis** → **Validation** → **Production**
-Navigation: `ResearchWorkflowNav.vue` component on all factor pages.
+Both accept cross-project miner metadata (`source`, `mined_by`, `miner_config_hash`, `tags`) that surfaces on the factor list and detail pages.
 
-### Screening as Single-Factor Analysis Entry
-Factor Screening (`FactorScreening.vue`) is the central entry point for all analysis:
-- Filter factors by IC metrics, category, type, favorites
-- Select **one** factor → **Analyze dropdown** → choose an analysis type
-- Auto-navigates with the `?factor=X` query param; the target page auto-runs analysis
+### API token auth (Phase 3)
 
-### Analysis Types (all under `/factor` menu)
-| Section | Page | Query Param |
-|---------|------|-------------|
-| Stability | RollingICAnalysis | `?factor=X` |
-| Stability | RegimeAnalysis | `?factor=X` |
-| Risk & Stats | FactorRiskAnalysis | `?factor=X` |
-| Risk & Stats | StressTesting | `?factor=X` |
-| Risk & Stats | FactorStats | `?factor=X` |
+`backend/auth_tokens.py` provides per-project Bearer-token auth. Tokens are SHA-256 hashed; the cleartext is returned once at creation. Two modes:
 
-### List→Detail Pattern
-All analysis pages follow: **History list** (stats + search + filter) → **click job** → **view saved result** (not re-run).
-Results persist via `analysisJobsApi` (`factor_analysis_jobs` table).
+- **`ALPHAFORGE_API_TOKEN` env var** — single token, all scopes, convenient for dev / CI.
+- **DB-backed tokens** (`api_tokens` table) — per-project with explicit scopes (`read`, `register`, `ingest`).
 
-### Backend Route Order (critical)
-In `backend/factors/routes.py`, specific routes MUST be included before `routes_core` which has the `/{factor_name}` catch-all:
-1. `routes_advanced` → 2. `routes_custom` → 3. `routes_analysis` → 4. `routes_management` → 5. `routes_fundamental` → 6. `routes_core` → `routes_compute` → `routes_risk` → `routes_notifications` → `routes_live_gap`
+`REQUIRE_API_TOKEN=false` (default) keeps auth permissive for local dev. Set `true` on cloud to reject anonymous requests on `/api/*`.
 
-## Production Environments
+### Compute gating (Phase 1)
 
-Both ends are independently deployable via direct SSH connection.
+`COMPUTE_ENABLED` env var controls whether Qlib is initialized and whether the Qlib-dependent route modules (`routes_compute`, `routes_analysis`, `routes_advanced`) are mounted. Cloud runs with `false`, local with `true`. The startup log line `Compute: enabled | disabled` makes the mode visible at a glance.
 
-### Deployment Setup
+### Evaluation is Qlib's
 
-```bash
-# One-time: configure deploy credentials
-cp .deploy.env.example .deploy.env
-# Edit .deploy.env with server hosts, users, SSH keys
+`factors/evaluation.py` wraps, never reimplements: `calc_ic` (IC and Rank IC series), `calc_long_short_return`, `risk_analysis`. `summarize_ic` only aggregates Qlib's per-date series.
 
-# Deploy (runs locally → SSHs to remote server)
-make deploy-backend    # Backend only
-make deploy-frontend   # Frontend only
-make deploy-all        # Backend + Frontend
-```
+**`qlib.contrib.evaluate.long_short_backtest` is broken in pyqlib 0.9.7** (it passes `pred=` to `get_exchange`, which rejects it). Use `calc_long_short_return` for factor-level long/short. Benchmark data starts 2024-09-18; for benchmark-based backtests before that, pass `benchmark=None`.
 
-Each deploy script:
-1. SSHs to the target server (key-based auth recommended)
-2. Pulls latest code on the server (`git fetch` + `git reset --hard`)
-3. Installs dependencies
-4. Restarts the service
-5. Runs health check
+### SQLite layer — `core/db.py`
 
-### Backend
+The callers still write PostgreSQL-flavoured SQL. `core/db.py` translates it: `%s`→`?`, `NOW()`→`datetime('now')`, casts and `CONCURRENTLY` stripped, DDL types mapped. `execute_values` accepts both the psycopg2 `(cursor, sql, rows)` form and a plain `(sql, rows)` form. JSONB columns are stored as TEXT and decoded via a column-name registry.
 
-| Item | Value |
-|------|-------|
-| **OS** | Linux (Ubuntu) |
-| **Path** | `/home/ubuntu/AlphaForge/` |
-| **Python** | venv `venv-backend/` (system python3) |
-| **Database** | PostgreSQL local, `alphaforge:alphaforge@localhost:5432/alphaforge` |
-| **Process** | `uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200` |
-| **Script** | `scripts/deploy_backend.sh` |
-| **Health check** | `curl http://<host>:8200/health` |
-| **Logs** | `/home/ubuntu/AlphaForge/backend.log` |
+Connections are per-thread (`threading.local`) with WAL and a `busy_timeout`; writes additionally take a module-level lock because the compute `ThreadPoolExecutor` writes concurrently.
 
-### Frontend
+### Frontend — 3 pages
 
-| Item | Value |
-|------|-------|
-| **Build** | `cd frontend/vue && npx vite build --mode production` |
-| **Deploy path** | `/home/ubuntu/AlphaForge/frontend/vue/dist/` (served by nginx) |
-| **Script** | `scripts/deploy_frontend.sh` |
-| **Reverse proxy** | nginx serves `dist/` as static files, proxies `/api/*` to backend:8200 |
+| Page | Purpose |
+|------|---------|
+| **Factors** | Filterable factor list, per-factor detail (expression, IC/ICIR, IC curve, decay, long/short, health), create/edit expressions, trigger compute |
+| **因子健康** | IC drift status per factor, alerts and acknowledgement |
+| **Settings** | Factor/system settings, Qlib store status, component health |
 
-### Deploy Config (`.deploy.env`)
+### Route order (critical)
 
-All deploy scripts read from `.deploy.env` (see `.deploy.env.example`):
-
-```bash
-# Backend / Frontend (same server)
-DEPLOY_HOST=162.14.115.79
-DEPLOY_USER=ubuntu
-DEPLOY_SSH_KEY=~/.ssh/id_ed25519
-```
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|------------|
-| **Backend** | Python 3.11+, FastAPI, uvicorn, Pydantic — conda: `af-backend` (dev) / venv (prod) |
-| **Storage** | PostgreSQL |
-| **Data sources** | BaoStock (bars), TuShare (validation), AkShare (financial + fallback) |
-| **Frontend** | Vue 3 + TypeScript + Vite, ECharts — npm |
-| **Auth** | bcrypt + itsdangerous JWT cookies |
-| **CI/CD** | CNB (cnb.cool) native deployment, no Docker |
-| **Code Quality** | ruff, mypy (permissive), pytest |
+In `factors/routes.py`, the `routes_ingest` module's `PUT /{factor_name}/ic` and `routes_core` `/{factor_name}` catch-all both key on the same path. The router assembly mounts `routes_ingest` first so the more specific route wins. `routes_advanced`, `routes_analysis`, `routes_compute` are mounted before `routes_core` for the same reason and are gated behind `COMPUTE_ENABLED`.
 
 ## Conventions
 
-- **Formatter**: ruff, 100-char line, double quotes, space indent
+- **Formatter**: ruff, 100-char lines, double quotes, space indent
 - **Type hints**: mypy permissive (`disallow_untyped_defs = false`)
 - **Commits**: conventional commits (`feat:`, `fix:`, `docs:`)
 - **A-share**: T+1, lot size 100, price limits 10%
-- **No comments** unless WHY is non-obvious
+- **No comments** unless the WHY is non-obvious
+- **No new coupling to the shared Qlib venv** — cloud deployments do not have it.

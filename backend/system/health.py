@@ -8,9 +8,9 @@ import os
 import shutil
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter
-from pathlib import Path
 
 # Project layout: alphaforge/system/health.py
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -105,34 +105,28 @@ async def check_server() -> dict:
 
 
 async def check_database() -> dict:
-    """Check PostgreSQL connectivity and key metrics."""
+    """Check SQLite availability and key metrics."""
     from backend.core.db import aquery
 
     try:
         details = {}
 
-        rows = await aquery("SELECT version()")
-        if not rows:
-            return {"status": "offline", "component": "database", "display_name": "PostgreSQL", "error": "Connection not available", "last_seen": None}
-        pg_version = rows[0]["version"]
-        details["version"] = pg_version.split(",")[0] if "," in pg_version else pg_version[:50]
+        rows = await aquery("SELECT sqlite_version() AS version")
+        details["version"] = f"SQLite {rows[0]['version']}" if rows else "unknown"
 
-        rows = await aquery("SELECT extname, extversion FROM pg_extension WHERE extname = 'timescaledb'")
-        details["timescaledb"] = f"v{rows[0]['extversion']}" if rows else "not installed"
+        rows = await aquery("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table'")
+        details["tables"] = int(rows[0]["cnt"]) if rows else 0
 
-        rows = await aquery("SELECT current_database()")
-        details["database"] = rows[0]["current_database"] if rows else "unknown"
+        rows = await aquery("SELECT COUNT(*) AS cnt FROM factor_registry")
+        details["factors"] = int(rows[0]["cnt"]) if rows else 0
 
-        rows = await aquery("SELECT pg_database_size(current_database()) as size")
-        details["total_size_mb"] = round(float(rows[0]["size"]) / 1024 / 1024, 1) if rows else 0
-
-        rows = await aquery("SELECT count(*) as cnt FROM pg_stat_activity WHERE datname = current_database()")
-        details["active_connections"] = int(rows[0]["cnt"]) if rows else 0
+        rows = await aquery("SELECT COUNT(*) AS cnt FROM factor_ic_metrics")
+        details["ic_metrics"] = int(rows[0]["cnt"]) if rows else 0
 
         return {
             "status": "ok",
             "component": "database",
-            "display_name": "PostgreSQL",
+            "display_name": "SQLite",
             "details": details,
             "last_seen": datetime.now(timezone.utc).isoformat(),
         }
@@ -140,9 +134,32 @@ async def check_database() -> dict:
         return {
             "status": "error",
             "component": "database",
-            "display_name": "PostgreSQL",
+            "display_name": "SQLite",
             "error": str(e),
             "last_seen": datetime.now(timezone.utc).isoformat(),
+        }
+
+
+async def check_qlib_store() -> dict:
+    """Report the Qlib data store this platform reads from."""
+    from backend.factors import market_data
+
+    try:
+        details = await asyncio.to_thread(market_data.stats)
+        return {
+            "status": "ok",
+            "component": "qlib_store",
+            "display_name": "Qlib data store",
+            "details": details,
+            "last_seen": datetime.now(timezone.utc).isoformat(),
+        }
+    except Exception as e:
+        return {
+            "status": "offline",
+            "component": "qlib_store",
+            "display_name": "Qlib data store",
+            "error": str(e),
+            "last_seen": None,
         }
 
 
@@ -153,59 +170,7 @@ async def refresh_all() -> None:
 
     _component_health["server"] = await check_server()
     _component_health["database"] = await check_database()
-
-    # Check all registered endpoints for stale heartbeats
-    await _check_registered_endpoints()
-
-
-async def _check_registered_endpoints() -> None:
-    """Scan endpoints table and add stale/offline endpoints to health."""
-    from backend.core.db import aquery
-
-    try:
-        rows = await aquery("SELECT * FROM endpoints ORDER BY endpoint_type, name")
-        if not rows:
-            return
-
-        for row in rows:
-            ep_id = row["id"]
-            ep_type = row["endpoint_type"]
-            ep_name = row["name"]
-            status = row.get("status", "unknown")
-            last_hb = row.get("last_heartbeat")
-
-            # Check heartbeat staleness
-            is_stale = False
-            if last_hb:
-                try:
-                    hb_time = last_hb.replace(tzinfo=UTC) if last_hb.tzinfo is None else last_hb
-                    if (datetime.now(timezone.utc) - hb_time).total_seconds() > 60:
-                        is_stale = True
-                except Exception:
-                    pass
-
-            component_key = f"{ep_type}:{ep_id}"
-            if is_stale and status not in ("offline",):
-                _component_health[component_key] = {
-                    "status": "stale",
-                    "component": ep_type,
-                    "display_name": ep_name,
-                    "endpoint_id": ep_id,
-                    "url": row.get("url", ""),
-                    "last_heartbeat": last_hb.isoformat() if last_hb else None,
-                    "error": "Heartbeat stale (>60s)",
-                }
-            else:
-                _component_health[component_key] = {
-                    "status": status,
-                    "component": ep_type,
-                    "display_name": ep_name,
-                    "endpoint_id": ep_id,
-                    "url": row.get("url", ""),
-                    "last_heartbeat": last_hb.isoformat() if last_hb else None,
-                }
-    except Exception as e:
-        logger.warning(f"Failed to check registered endpoints: {e}")
+    _component_health["qlib_store"] = await check_qlib_store()
 
 
 # ---------------------------------------------------------------------------

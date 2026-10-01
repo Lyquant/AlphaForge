@@ -1,0 +1,69 @@
+# docker-compose.yml — run AlphaForge locally with two profiles.
+#
+# Profiles:
+#   cloud  — metadata-only image, REST ingest, no Qlib. Default.
+#   local  — full image with Qlib, runs on the host's Qlib venv. Local mode
+#            needs the Qlib binary store mounted as a volume.
+#
+# Examples:
+#   docker compose --profile cloud up          # cloud mode
+#   docker compose --profile local up          # local mode (requires QLIB_PROVIDER_URI)
+#
+# Notes:
+# - SQLite is persisted in ./data/alphaforge.db on the host.
+# - API token auth is enforced on cloud (REQUIRE_API_TOKEN=true). Set a real
+#   ALPHAFORGE_API_TOKEN in production, not the dev default.
+# - Local mode reads QLIB_PROVIDER_URI from the host environment; the Qlib
+#   binary store is read-only and not copied.
+
+services:
+  alphaforge-cloud:
+    profiles: ["cloud"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: alphaforge:latest
+    container_name: alphaforge-cloud
+    restart: unless-stopped
+    ports:
+      - "8200:8200"
+    environment:
+      COMPUTE_ENABLED: "false"
+      REQUIRE_API_TOKEN: "true"
+      ALPHAFORGE_API_TOKEN: "${ALPHAFORGE_API_TOKEN:-devsecret-replace-me}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8200/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  alphaforge-local:
+    profiles: ["local"]
+    image: python:3.11-slim
+    container_name: alphaforge-local
+    restart: unless-stopped
+    ports:
+      - "8201:8200"
+    working_dir: /app
+    command: >
+      bash -c "pip install -e .[dev] &&
+               uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload"
+    environment:
+      COMPUTE_ENABLED: "true"
+      QLIB_PROVIDER_URI: "${QLIB_PROVIDER_URI:?Set QLIB_PROVIDER_URI to your Qlib binary store}"
+      ALPHAFORGE_USER: "${ALPHAFORGE_USER:-local-dev}"
+      LOG_FORMAT: "${LOG_FORMAT:-text}"
+    volumes:
+      - .:/app
+      - ./data:/app/data
+      # Mount the host's Qlib binary store read-only.
+      - ${QLIB_PROVIDER_URI}:/qlib_cn:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8200/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

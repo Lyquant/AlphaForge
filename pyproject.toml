@@ -1,34 +1,18 @@
 [project]
 name = "alphaforge"
 version = "2.0.0"
-description = "ML-driven quantitative strategy research platform — experiment management + factor mining"
-requires-python = ">=3.11"
+description = "Cross-project factor registry and management UI, fronting Qlib"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     # Core
     "fastapi>=0.104.0",
     "uvicorn[standard]>=0.24.0",
     "pydantic>=2.0.0",
-    "python-dateutil>=2.8.0",
     "python-dotenv>=1.0.0",
-    "tqdm>=4.66.0",
-    # Database
-    "psycopg2-binary>=2.9.0",
-    # Auth
-    "bcrypt>=4.0.0",
-    "itsdangerous>=2.1.0",
-    # Data
+    # Data + computation (Qlib owns both; pandas/numpy are used directly too)
     "pandas>=2.0.0",
     "numpy>=1.24.0",
-    "scipy>=1.11.0",
-    "pyarrow>=14.0.0",
-    "akshare>=1.12.0",
-    "baostock>=0.8.8",
-    "tushare>=1.2.89",
-    # Monitoring
-    "httpx>=0.25.0",
-    # Scheduling
-    "schedule>=1.2.0",
-    "APScheduler>=3.10.0",
+    "pyqlib>=0.9.7",
 ]
 
 [project.optional-dependencies]

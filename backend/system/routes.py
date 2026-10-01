@@ -44,17 +44,6 @@ class ResourceUsage(BaseModel):
     timestamp: str
 
 
-class GPUInfo(BaseModel):
-    id: int
-    name: str
-    memory_total_gb: float
-    memory_used_gb: float
-    memory_percent: float
-    utilization: int
-    task_id: str | None
-    temperature_c: int
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -83,38 +72,6 @@ def _get_uptime_seconds() -> float | None:
             pass
     return None
 
-
-def _try_pynvml_gpus() -> list[dict] | None:
-    """Attempt to read real GPU info via pynvml. Returns None if unavailable."""
-    try:
-        import pynvml
-        pynvml.nvmlInit()
-        gpus = []
-        device_count = pynvml.nvmlDeviceGetCount()
-        for i in range(device_count):
-            handle = pynvml.nvmlDeviceGetHandleByIndex(i)
-            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-            temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
-            gpus.append({
-                "id": i,
-                "name": pynvml.nvmlDeviceGetName(handle),
-                "memory_total_gb": round(mem.total / 1024**3, 1),
-                "memory_used_gb": round(mem.used / 1024**3, 1),
-                "utilization": util.gpu,
-                "task_id": None,
-                "temperature_c": temp,
-            })
-        pynvml.nvmlShutdown()
-        return gpus
-    except Exception:
-        return None
-
-
-def _no_gpus_available() -> list[dict]:
-    """Return empty list when pynvml is not installed. Logs a warning on first call."""
-    logger.debug("pynvml not installed or not available — GPU monitoring disabled")
-    return []
 
 # ---------------------------------------------------------------------------
 # Routes
@@ -183,31 +140,6 @@ async def system_resources():
         disk_percent=disk_pct,
         timestamp=datetime.now(UTC).isoformat(),
     )
-
-
-@router.get("/gpus", response_model=list[GPUInfo])
-async def system_gpus():
-    """Return GPU information. Uses pynvml if available, otherwise returns mock data."""
-    real = _try_pynvml_gpus()
-    if real is not None:
-        gpus = real
-    else:
-        gpus = _no_gpus_available()
-
-    result = []
-    for g in gpus:
-        mem_pct = round(g["memory_used_gb"] / g["memory_total_gb"] * 100, 1) if g["memory_total_gb"] else 0
-        result.append(GPUInfo(
-            id=g["id"],
-            name=g["name"],
-            memory_total_gb=g["memory_total_gb"],
-            memory_used_gb=g["memory_used_gb"],
-            memory_percent=mem_pct,
-            utilization=g["utilization"],
-            task_id=g["task_id"],
-            temperature_c=g["temperature_c"],
-        ))
-    return result
 
 
 @router.post("/migrate")

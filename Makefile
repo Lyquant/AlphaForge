@@ -1,9 +1,18 @@
 # AlphaForge - Makefile
 #
+# Factor registry and management UI, fronting Qlib. Two deployment modes:
+#   local: full Qlib compute (default)
+#   cloud: metadata + REST ingest only (no Qlib in the image)
+#
+# Local runs inside the Qlib project's virtualenv, which already carries pyqlib:
+#   QLIB_VENV ?= /Users/lx/quant/Qlib/.venv
+#
 # Usage:
-#   make setup-venvs     Create conda environment (af-backend)
-#   make dev-backend     Start backend server (port 8200)
-#   make install         Install dependencies
+#   make install         Install this project's dependencies into the venv
+#   make dev-backend     Start the backend (port 8200); COMPUTE_ENABLED defaults to true
+#   make dev-cloud       Start in cloud mode (COMPUTE_ENABLED=false); no Qlib needed
+#   make seed            Register the Alpha158 demo factor set
+#   make build-image     Build the cloud-mode Docker image (no pyqlib)
 #   make lint            Run ruff check
 #   make format          Run ruff format + fix
 #   make typecheck       Run mypy
@@ -11,25 +20,40 @@
 #   make test            Run pytest
 #   make test-cov        Run pytest with coverage
 #   make clean           Remove cache files
-#   make deploy-backend  Deploy backend to remote server
-#   make deploy-frontend Deploy frontend to remote server
-#   make deploy-all      Deploy backend + frontend
 
-.PHONY: setup-venvs dev-backend install lint format typecheck check test test-cov clean deploy-backend deploy-frontend deploy-all
+QLIB_VENV ?= /Users/lx/quant/Qlib/.venv
+PY := $(QLIB_VENV)/bin/python
+
+.PHONY: install dev-backend dev-cloud seed build-image lint format typecheck check test test-cov clean
+
+# ── Install ──
+# The venv is uv-managed (no pip), and pyqlib is already there.
+
+install:
+	uv pip install --python $(PY) -e ".[dev]"
 
 # ── Development ──
 
-setup-venvs:
-	bash scripts/setup_venvs.sh
-
+# Local mode: full Qlib. QLIB_PROVIDER_URI must point at a populated binary store.
 dev-backend:
-	conda run -n af-backend env PYTHONPATH=. DEV_MODE=true \
-		uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
+	PYTHONPATH=. $(PY) -m uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
 
-# ── Dependencies ──
+# Cloud mode: metadata + UI only. No Qlib. Set REQUIRE_API_TOKEN=true and
+# ALPHAFORGE_API_TOKEN=<...> in production.
+dev-cloud:
+	COMPUTE_ENABLED=false REQUIRE_API_TOKEN=true \
+		PYTHONPATH=. $(PY) -m uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
 
-install:
-	pip install -e ".[dev]"
+# Register Qlib's Alpha158 expressions as a demo set (idempotent).
+seed:
+	PYTHONPATH=. $(PY) -m backend.factors.seed
+
+# ── Deployment ──
+
+# Build the cloud-mode Docker image. The image does NOT install pyqlib; it
+# only needs FastAPI + Pydantic + Uvicorn.
+build-image:
+	docker build -t alphaforge:latest .
 
 # ── Code Quality ──
 
@@ -48,10 +72,10 @@ check: lint typecheck
 # ── Tests ──
 
 test:
-	pytest
+	$(PY) -m pytest
 
 test-cov:
-	pytest --cov=backend --cov-report=term-missing
+	$(PY) -m pytest --cov=backend --cov-report=term-missing
 
 # ── Cleanup ──
 
@@ -62,14 +86,3 @@ clean:
 	find . -type d -name .pytest_cache -exec rm -rf {} + 2>/dev/null || true
 	find . -type f -name '*.pyc' -delete 2>/dev/null || true
 	rm -rf .coverage htmlcov/
-
-# ── Deployment (direct SSH connection)
-# Config: copy .deploy.env.example to .deploy.env and fill in server details
-
-deploy-backend:
-	bash scripts/deploy_backend.sh
-
-deploy-frontend:
-	bash scripts/deploy_frontend.sh
-
-deploy-all: deploy-backend deploy-frontend

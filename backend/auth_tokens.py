@@ -1,0 +1,278 @@
+"""API token authentication — lightweight per-project caller identity.
+
+Each in-house project that wants to register factors or push IC summaries
+holds an API token. Tokens are stored as SHA-256 hashes; the cleartext is
+returned exactly once at creation time and never persisted.
+
+Auth is gated behind REQUIRE_API_TOKEN (default off for local dev):
+- off: middleware is a no-op, every request is anonymous (current_user()
+  falls back to ALPHAFORGE_USER / $USER)
+- on: missing/invalid token returns 401; insufficient scope returns 403
+
+A single ALPHAFORGE_API_TOKEN env var bypasses the DB and grants all scopes —
+convenient for one-shot dev or CI; not intended for production where multiple
+projects need distinct identities.
+
+Scopes:
+- read: list, detail, change-log, health
+- register: single register, batch register
+- ingest: IC summary push
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from datetime import UTC, datetime
+
+from fastapi import HTTPException, Request
+from starlette.middleware.base import BaseHTTPMiddleware
+
+logger = logging.getLogger(__name__)
+
+SCOPE_READ = "read"
+SCOPE_REGISTER = "register"
+SCOPE_INGEST = "ingest"
+ALL_SCOPES = (SCOPE_READ, SCOPE_REGISTER, SCOPE_INGEST)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_token() -> str:
+    """Generate a fresh API token. Returns the cleartext — caller must store it."""
+    return secrets.token_urlsafe(32)
+
+
+def is_required() -> bool:
+    """Whether the middleware actively rejects anonymous requests."""
+    return os.environ.get("REQUIRE_API_TOKEN", "false").lower() in ("true", "1", "yes")
+
+
+def is_enabled() -> bool:
+    """Whether any auth path is active (REQUIRE_API_TOKEN on OR ALPHAFORGE_API_TOKEN set)."""
+    return is_required() or bool(os.environ.get("ALPHAFORGE_API_TOKEN"))
+
+
+def dev_token_from_env() -> tuple[str, list[str]] | None:
+    """Resolve the single-token env var, if set."""
+    token = os.environ.get("ALPHAFORGE_API_TOKEN")
+    if not token:
+        return None
+    return token, list(ALL_SCOPES)
+
+
+# ── Token store ────────────────────────────────────────────────────────────
+
+
+class TokenStore:
+    """DB-backed API token store with throttled last_used_at updates."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_seen: dict[str, float] = {}  # token_hash -> ts last written
+
+    def create(self, project_name: str, scopes: list[str], token_cleartext: str | None = None) -> dict:
+        """Insert a token. Returns the row including the cleartext (only chance to see it)."""
+        from backend.core.db import execute
+
+        cleartext = token_cleartext or generate_token()
+        token_hash = hash_token(cleartext)
+        now = datetime.now(UTC).isoformat()
+        execute(
+            "INSERT INTO api_tokens (token_hash, project_name, scopes, enabled, created_at) "
+            "VALUES (%s, %s, %s, 1, %s)",
+            (token_hash, project_name, json.dumps(scopes), now),
+        )
+        return {
+            "token": cleartext,
+            "token_hash": token_hash,
+            "project_name": project_name,
+            "scopes": scopes,
+            "created_at": now,
+        }
+
+    def lookup(self, token_cleartext: str) -> dict | None:
+        """Return the token row if the cleartext matches an enabled token, else None."""
+        from backend.core.db import execute_one
+
+        token_hash = hash_token(token_cleartext)
+        row = execute_one(
+            "SELECT token_hash, project_name, scopes, enabled FROM api_tokens "
+            "WHERE token_hash = %s AND enabled = 1",
+            (token_hash,),
+        )
+        if not row:
+            return None
+        if isinstance(row.get("scopes"), str):
+            try:
+                row["scopes"] = json.loads(row["scopes"])
+            except (ValueError, TypeError):
+                row["scopes"] = []
+        return row
+
+    def touch(self, token_hash: str) -> None:
+        """Update last_used_at, throttled to once every 60s per token to avoid write amplification."""
+        now = time.time()
+        with self._lock:
+            last = self._last_seen.get(token_hash, 0.0)
+            if now - last < 60.0:
+                return
+            self._last_seen[token_hash] = now
+
+        from backend.core.db import execute
+
+        try:
+            execute(
+                "UPDATE api_tokens SET last_used_at = %s WHERE token_hash = %s",
+                (datetime.now(UTC).isoformat(), token_hash),
+            )
+        except Exception as e:
+            logger.debug("token touch skipped: %s", e)
+
+    def revoke(self, token_cleartext: str) -> bool:
+        """Disable a token. Returns True if it existed and was enabled."""
+        from backend.core.db import execute
+
+        return execute(
+            "UPDATE api_tokens SET enabled = 0 WHERE token_hash = %s",
+            (hash_token(token_cleartext),),
+        ) is not None
+
+
+_store: TokenStore | None = None
+
+
+def _get_store() -> TokenStore:
+    global _store
+    if _store is None:
+        _store = TokenStore()
+    return _store
+
+
+# ── Resolution ─────────────────────────────────────────────────────────────
+
+
+class TokenIdentity:
+    """Result of token resolution. project_name == "" means anonymous."""
+
+    def __init__(self, project_name: str, scopes: list[str], source: str):
+        self.project_name = project_name
+        self.scopes = scopes
+        self.source = source  # "env" | "db" | "anonymous"
+
+    def has_scope(self, scope: str) -> bool:
+        return scope in self.scopes
+
+
+def resolve_token(authorization: str | None) -> TokenIdentity:
+    """Resolve the bearer token from the Authorization header.
+
+    Order:
+    1. ALPHAFORGE_API_TOKEN env var (grants all scopes)
+    2. DB lookup
+    3. Anonymous fallback (only valid when REQUIRE_API_TOKEN=false)
+    """
+    if not authorization:
+        return TokenIdentity("", [], "anonymous")
+
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return TokenIdentity("", [], "anonymous")
+    token = token.strip()
+
+    dev = dev_token_from_env()
+    if dev and secrets.compare_digest(token, dev[0]):
+        return TokenIdentity("env-token", dev[1], "env")
+
+    row = _get_store().lookup(token)
+    if row:
+        return TokenIdentity(row["project_name"], list(row.get("scopes") or []), "db")
+
+    return TokenIdentity("", [], "anonymous")
+
+
+def request_identity(request: Request) -> TokenIdentity:
+    """Pull the identity stashed by TokenAuthMiddleware, or resolve on the fly."""
+    cached = getattr(request.state, "auth_identity", None)
+    if cached is not None:
+        return cached
+    ident = resolve_token(request.headers.get("authorization"))
+    request.state.auth_identity = ident
+    return ident
+
+
+def current_project(request: Request) -> str:
+    """The project_name of the caller, or empty string for anonymous."""
+    return request_identity(request).project_name
+
+
+def require_scope(scope: str):
+    """FastAPI dependency: 401 if no token, 403 if token lacks the scope.
+
+    Use as: `def endpoint(..., _user = Depends(require_scope(SCOPE_REGISTER))):`
+    """
+
+    async def _dep(request: Request) -> TokenIdentity:
+        ident = request_identity(request)
+        if ident.source == "anonymous":
+            if is_required():
+                raise HTTPException(
+                    status_code=401,
+                    detail="Missing or invalid API token. Set Authorization: Bearer <token>.",
+                )
+            # Auth off, but the endpoint still wants a scope check. Anonymous
+            # gets nothing; fail closed.
+            raise HTTPException(status_code=403, detail=f"Scope '{scope}' required")
+        if not ident.has_scope(scope):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Token for project '{ident.project_name}' lacks scope '{scope}'",
+            )
+        if ident.source == "db":
+            _get_store().touch(hash_token(request.headers.get("authorization", "").split(" ", 1)[-1]))
+        return ident
+
+    return _dep
+
+
+# ── Middleware ─────────────────────────────────────────────────────────────
+
+
+class TokenAuthMiddleware(BaseHTTPMiddleware):
+    """Validate Authorization: Bearer <token> on every request.
+
+    When REQUIRE_API_TOKEN=false, the middleware is permissive — it still
+    resolves the token (so scope checks downstream see a real identity) but
+    doesn't reject anonymous traffic. When REQUIRE_API_TOKEN=true, missing
+    or invalid tokens get 401 on /api/* paths; non-API paths (the SPA
+    fallback) are unaffected.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        # Skip non-API paths entirely (static assets, SPA fallback).
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+
+        ident = resolve_token(request.headers.get("authorization"))
+        request.state.auth_identity = ident
+
+        if ident.source == "anonymous" and is_required():
+            return _unauthorized_response()
+
+        return await call_next(request)
+
+
+def _unauthorized_response():
+    from starlette.responses import JSONResponse
+
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Missing or invalid API token. Set Authorization: Bearer <token>."},
+    )

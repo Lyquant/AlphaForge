@@ -1,5 +1,4 @@
 import axios from 'axios'
-import router from '../router'
 
 // Lazy import of toast store — avoids circular dependency
 function toast(message: string, type: 'error' | 'warning' | 'info' | 'success' = 'error') {
@@ -26,10 +25,7 @@ api.interceptors.response.use(
   (res) => res.data,
   (err) => {
     if (err.response?.status === 401) {
-      if (window.location.pathname !== '/login') {
-        const currentPath = window.location.pathname + window.location.search
-        router.push({ path: '/login', query: { redirect: currentPath } })
-      }
+      toast('Unauthorized request', 'error')
     } else if (err.response?.status === 403) {
       // Permission errors — silent, pages handle inline
     } else if (err.response?.status === 500) {

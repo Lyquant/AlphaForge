@@ -1,15 +1,20 @@
 """Core — shared infrastructure.
 
 Modules:
-- config.py: Unified configuration
-- db.py: PostgreSQL + TimescaleDB connection manager
+- db.py: SQLite layer (keeps a psycopg2-compatible API so callers' SQL is unchanged)
 """
-
-from backend.core.config import DATA_ROOT
-from backend.core.db import is_available, get_conn, ensure_available, init_schema, close, query, execute, execute_one
+from backend.core.db import (
+    close,
+    ensure_available,
+    execute,
+    execute_one,
+    get_conn,
+    init_schema,
+    is_available,
+    query,
+)
 
 __all__ = [
-    "DATA_ROOT",
     "is_available",
     "get_conn",
     "ensure_available",
