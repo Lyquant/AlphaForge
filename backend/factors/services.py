@@ -2,10 +2,27 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from backend.core.db import execute, query
 
 logger = logging.getLogger(__name__)
+
+
+def current_user() -> str:
+    """Return the user identity for factor attribution.
+
+    Resolution order: ALPHAFORGE_USER env var, else USER (POSIX login), else 'unknown'.
+    Set ALPHAFORGE_USER in the environment to attribute registrations explicitly.
+    """
+    return os.environ.get("ALPHAFORGE_USER") or os.environ.get("USER") or "unknown"
+
+
+SUBMISSION_STATUSES = ("draft", "pending", "approved", "rejected")
+EXPECTED_DIRECTIONS = ("higher_is_long", "lower_is_long", "neutral")
+REBALANCE_FREQUENCIES = ("daily", "weekly", "monthly")
+COMPUTATION_COSTS = ("low", "medium", "high")
+LICENSES = ("internal", "research", "third_party")
 
 # ── Factor metadata ─────────────────────────────────────────────────────
 
@@ -147,8 +164,8 @@ def _safe_float(v) -> float:
 
 def _sanitize(obj) -> dict:
     """Recursively convert an object to JSON-serializable format."""
-    import pandas as pd
     import numpy as np
+    import pandas as pd
     if isinstance(obj, dict):
         return {k: _sanitize(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):

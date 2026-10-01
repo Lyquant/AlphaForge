@@ -1,17 +1,8 @@
 """Factors — factor computation, evaluation, and research.
 
 Modules:
-- library/: Factor implementations (price-volume, technical)
-- pipeline.py: Batch factor computation
-- evaluator.py: IC/IR/monotonicity evaluation
-- research.py: Deep factor analysis workbench
+- market_data.py: Qlib access layer (universe, calendar, expressions)
+- evaluation.py: Qlib-backed factor evaluation
+- seed.py: Alpha158 starter factor set
+- routes*.py: API routers
 """
-
-from backend.factors.evaluator import FactorEvaluator, FactorMetrics
-from backend.factors.research import FactorResearch
-from backend.factors.pipeline import FactorPipeline
-
-__all__ = [
-    "FactorEvaluator", "FactorMetrics",
-    "FactorResearch", "FactorPipeline",
-]

@@ -1,8 +1,8 @@
-"""Tests for database layer — connection pooling, transactions, query helpers."""
+"""Tests for the SQLite database layer — query helpers, transactions, connections."""
+
+from unittest.mock import MagicMock, patch
 
 import pytest
-from unittest.mock import patch, MagicMock, PropertyMock
-
 
 # ── Fixtures ──
 
@@ -23,30 +23,22 @@ def mock_connection_ctx():
         yield mock_ctx, mock_conn, mock_cursor
 
 
-class TestConnectionPool:
-    def test_ensure_pool_returns_none_without_url(self):
-        from backend.core.db import _ensure_pool
-        with patch("backend.core.db._resolve_url", return_value=None):
-            result = _ensure_pool()
-            assert result is None
-
-    def test_query_returns_empty_without_pool(self):
+class TestConnection:
+    def test_query_returns_empty_without_connection(self):
         from backend.core.db import query
-        with patch("backend.core.db._ensure_pool", return_value=None):
-            result = query("SELECT 1")
-            assert result == []
+        with patch("backend.core.db._get_conn", return_value=None):
+            assert query("SELECT 1") == []
 
-    def test_execute_returns_none_without_pool(self):
+    def test_execute_returns_none_without_connection(self):
         from backend.core.db import execute
-        with patch("backend.core.db._ensure_pool", return_value=None):
-            result = execute("SELECT 1")
-            assert result is None
+        with patch("backend.core.db._get_conn", return_value=None):
+            assert execute("SELECT 1") is None
 
-    def test_transaction_raises_without_pool(self):
-        from backend.core.db import transaction, DBError
-        with patch("backend.core.db._ensure_pool", return_value=None):
+    def test_transaction_raises_without_connection(self):
+        from backend.core.db import DBError, transaction
+        with patch("backend.core.db._get_conn", return_value=None):
             with pytest.raises(DBError):
-                with transaction() as conn:
+                with transaction():
                     pass
 
 
@@ -56,7 +48,7 @@ class TestQueryHelpers:
         mock_cursor.fetchall.return_value = [(1, "alice")]
 
         from backend.core.db import query
-        result = query("SELECT * FROM users WHERE id = %s", (1,))
+        result = query("SELECT * FROM factor_registry WHERE factor_id = %s", (1,))
 
         mock_cursor.execute.assert_called_once()
         assert len(result) == 1
@@ -66,23 +58,22 @@ class TestQueryHelpers:
         mock_ctx, mock_conn, mock_cursor = mock_connection_ctx
 
         from backend.core.db import execute
-        execute("UPDATE users SET name = %s WHERE id = %s", ("bob", 1))
+        execute("UPDATE factor_registry SET description = %s WHERE factor_id = %s", ("bob", 1))
 
         mock_conn.commit.assert_called_once()
 
-    @pytest.mark.skip(reason="Mocking psycopg2 connections requires more complex setup")
+    @pytest.mark.skip(reason="Mocking the cursor error path requires more complex setup")
     def test_execute_raises_on_error(self, mock_connection_ctx):
         mock_ctx, mock_conn, mock_cursor = mock_connection_ctx
         mock_cursor.execute.side_effect = ValueError("constraint violation")
 
-        from backend.core.db import execute, DBError
+        from backend.core.db import DBError, execute
         with pytest.raises(DBError):
-            execute("INSERT INTO users (name) VALUES ('test')")
+            execute("INSERT INTO factor_registry (factor_id) VALUES ('test')")
 
 
 class TestClose:
-    def test_close_with_none_pool(self):
+    def test_close_without_connection(self):
         from backend.core import db
-        db._pool = None
 
         db.close()  # Should not raise

@@ -124,8 +124,9 @@ def notification_stream():
 
     Clients connect and receive new notifications as Server-Sent Events.
     """
-    from fastapi.responses import StreamingResponse
     import asyncio
+
+    from fastapi.responses import StreamingResponse
 
     async def event_generator():
         last_count = len(_notifications)

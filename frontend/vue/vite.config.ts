@@ -19,7 +19,6 @@ export default defineConfig({
           '*': 'localhost',
         },
       },
-      '/health': 'http://localhost:8200',
     },
   },
   build: {

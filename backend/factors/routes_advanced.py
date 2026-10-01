@@ -1,283 +1,66 @@
-"""Factor advanced analysis routes — rolling IC, regime, monitoring, stress test, industry IC."""
+"""Factor advanced routes — factor monitoring, schedules, alerts."""
 
 import json
 import logging
-from datetime import datetime
 
 import numpy as np
-import pandas as pd
 from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-# ── Fama-MacBeth Regression ───────────────────────────────────────────
+# ── Factor Monitoring ──────────────────────────────────────────────────
 
-# ── Factor Attribution ─────────────────────────────────────────────────
+_STATUS_RANK = {"healthy": 0, "warning": 1, "critical": 2}
 
-# ── Rolling Window IC ──────────────────────────────────────────────────
 
-@router.get("/rolling-ic")
-def rolling_ic_analysis(
-    factor_name: str,
-    stock_pool: str = "",
-    window: int = 60,
-    step: int = 20,
-    start_date: str = "",
-    end_date: str = "",
-):
-    """Compute rolling window IC to track factor performance over time."""
-    from backend.core.db import query
-    from scipy.stats import rankdata
+def _grade_health(ic_values: list[float], window: int) -> dict:
+    """Shared drift/status grading over a stored IC series.
 
-    # Load factor values
-    where = "WHERE factor_name = %s"
-    params: list = [factor_name]
-    if start_date:
-        where += " AND date >= %s"; params.append(start_date)
-    if end_date:
-        where += " AND date <= %s"; params.append(end_date)
+    Both /monitoring/check and /monitoring/overview call this, so the
+    thresholds and sign-flip rule can never drift apart.
+    """
+    hist = float(np.mean(ic_values))
+    recent = ic_values[-window:] if len(ic_values) > window else ic_values
+    arr = np.asarray(recent, dtype=float)
+    recent_mean = float(arr.mean())
+    recent_std = float(arr.std())
 
-    f_rows = query(
-        f"SELECT instrument, date, factor_value FROM factor_values {where} ORDER BY date",
-        tuple(params),
-    )
-    if not f_rows:
-        raise HTTPException(status_code=404, detail="Factor data not found")
+    drift = recent_mean - hist
+    drift_pct = abs(drift) / (abs(hist) + 1e-8)
+    sign_flip = (hist > 0 and recent_mean < 0) or (hist < 0 and recent_mean > 0)
 
-    f_df = pd.DataFrame(f_rows)
-    f_df["date"] = pd.to_datetime(f_df["date"])
-
-    # Load forward returns
-    symbols = sorted(f_df["instrument"].unique().tolist())
-    if stock_pool:
-        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
-        if pool_rows:
-            syms = pool_rows[0].get("symbols")
-            if isinstance(syms, str):
-                try: syms = json.loads(syms)
-                except Exception: syms = []
-            if isinstance(syms, list) and syms:
-                symbols = list(set(symbols) & set(syms))
-
-    if not symbols:
-        raise HTTPException(status_code=400, detail="No symbols available")
-
-    sym_placeholder = ",".join(["%s"] * len(symbols))
-    bar_where = f"WHERE symbol IN ({sym_placeholder})"
-    bar_params = list(symbols)
-    if start_date:
-        bar_where += " AND date >= %s"; bar_params.append(start_date)
-    if end_date:
-        bar_where += " AND date <= %s"; bar_params.append(end_date)
-
-    bar_rows = query(
-        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
-        tuple(bar_params),
-    )
-    if not bar_rows:
-        raise HTTPException(status_code=400, detail="No bar data")
-
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    bar_df = bar_df.dropna(subset=["forward_return"])
-
-    # Pivot both
-    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
-    f_pivot.index = pd.to_datetime(f_pivot.index)
-    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
-    ret_pivot.index = pd.to_datetime(ret_pivot.index)
-
-    common_dates = sorted(set(f_pivot.index) & set(ret_pivot.index))
-    if len(common_dates) < window:
-        raise HTTPException(status_code=400, detail=f"Not enough data for rolling window: need {window}, have {len(common_dates)}")
-
-    # Rolling windows
-    windows = []
-    for i in range(0, len(common_dates) - window + 1, step):
-        win_dates = common_dates[i:i + window]
-        ic_values = []
-
-        for date in win_dates:
-            try:
-                fac = f_pivot.loc[date].dropna()
-                ret = ret_pivot.loc[date].dropna()
-            except KeyError:
-                continue
-            common = fac.index.intersection(ret.index)
-            if len(common) < 5:
-                continue
-            f_v = fac.loc[common].values.astype(float)
-            r_v = ret.loc[common].values.astype(float)
-            mask = ~np.isnan(f_v) & ~np.isnan(r_v)
-            if mask.sum() < 5:
-                continue
-            ic = np.corrcoef(rankdata(f_v[mask]), rankdata(r_v[mask]))[0, 1]
-            if not np.isnan(ic):
-                ic_values.append(float(ic))
-
-        if ic_values:
-            ic_mean = float(np.mean(ic_values))
-            ic_std = float(np.std(ic_values))
-            windows.append({
-                "start_date": str(win_dates[0].date()),
-                "end_date": str(win_dates[-1].date()),
-                "ic_mean": round(ic_mean, 4),
-                "ic_std": round(ic_std, 4),
-                "ic_ir": round(ic_mean / (ic_std + 1e-8), 3),
-                "ic_positive_ratio": round(float(np.mean(np.array(ic_values) > 0)), 3),
-                "n_dates": len(ic_values),
-            })
-
-    # Trend analysis
-    if len(windows) >= 3:
-        recent_ic = np.mean([w["ic_mean"] for w in windows[-3:]])
-        historical_ic = np.mean([w["ic_mean"] for w in windows])
-        trend = "stable" if abs(recent_ic - historical_ic) < 0.01 else ("improving" if recent_ic > historical_ic else "declining")
+    if drift_pct > 1.0 or sign_flip:
+        status = "critical"
+    elif drift_pct > 0.5:
+        status = "warning"
     else:
-        trend = "insufficient_data"
-
-    return {"windows": windows, "n_windows": len(windows), "trend": trend}
-
-
-# ── Market Regime Analysis ─────────────────────────────────────────────
-
-@router.get("/regime-analysis")
-def market_regime_analysis(
-    factor_name: str,
-    stock_pool: str = "",
-    benchmark: str = "000300",
-    start_date: str = "",
-    end_date: str = "",
-):
-    """Analyze factor performance across market regimes (bull/bear/neutral)."""
-    from backend.core.db import query
-    from scipy.stats import rankdata
-
-    # Load factor values and returns (same as rolling IC)
-    where = "WHERE factor_name = %s"
-    params: list = [factor_name]
-    if start_date:
-        where += " AND date >= %s"; params.append(start_date)
-    if end_date:
-        where += " AND date <= %s"; params.append(end_date)
-
-    f_rows = query(
-        f"SELECT instrument, date, factor_value FROM factor_values {where} ORDER BY date",
-        tuple(params),
-    )
-    if not f_rows:
-        raise HTTPException(status_code=404, detail="Factor data not found")
-
-    f_df = pd.DataFrame(f_rows)
-    f_df["date"] = pd.to_datetime(f_df["date"])
-
-    symbols = sorted(f_df["instrument"].unique().tolist())
-    if stock_pool:
-        pool_rows = query("SELECT symbols FROM stock_pools WHERE id = %s OR name = %s", (stock_pool, stock_pool))
-        if pool_rows:
-            syms = pool_rows[0].get("symbols")
-            if isinstance(syms, str):
-                try: syms = json.loads(syms)
-                except Exception: syms = []
-            if isinstance(syms, list) and syms:
-                symbols = list(set(symbols) & set(syms))
-
-    sym_placeholder = ",".join(["%s"] * len(symbols)) if symbols else ""
-    bar_where = f"WHERE symbol IN ({sym_placeholder})" if symbols else "WHERE 1=1"
-    bar_params = list(symbols) if symbols else []
-    if start_date:
-        bar_where += " AND date >= %s"; bar_params.append(start_date)
-    if end_date:
-        bar_where += " AND date <= %s"; bar_params.append(end_date)
-
-    bar_rows = query(
-        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
-        tuple(bar_params),
-    )
-    if not bar_rows:
-        raise HTTPException(status_code=400, detail="No bar data")
-
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    bar_df["market_return"] = bar_df.groupby("date")["close"].transform(
-        lambda x: x.pct_change().shift(-1)
-    )
-    bar_df = bar_df.dropna(subset=["forward_return"])
-
-    # Compute daily IC and market returns
-    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
-    f_pivot.index = pd.to_datetime(f_pivot.index)
-    market_ret = bar_df.drop_duplicates("date")[["date", "market_return"]].dropna()
-    market_ret["date"] = pd.to_datetime(market_ret["date"])
-    market_ret = market_ret.set_index("date")["market_return"]
-
-    # Compute IC per date
-    ic_by_date = []
-    for date in sorted(set(f_pivot.index) & set(market_ret.index)):
-        try:
-            fac = f_pivot.loc[date].dropna()
-            ret = bar_df[bar_df["date"] == date]["forward_return"]
-        except Exception:
-            continue
-        common = fac.index.intersection(ret.index if hasattr(ret, 'index') else [])
-        if len(common) < 5:
-            continue
-        f_v = fac.values.astype(float)
-        r_v = ret.loc[common].values.astype(float)
-        mask = ~np.isnan(f_v) & ~np.isnan(r_v)
-        if mask.sum() < 5:
-            continue
-        ic = np.corrcoef(rankdata(f_v[mask]), rankdata(r_v[mask]))[0, 1]
-        if not np.isnan(ic):
-            mkt = market_ret.get(date, 0)
-            ic_by_date.append({"date": str(date), "ic": float(ic), "market_return": float(mkt)})
-
-    if not ic_by_date:
-        return {"status": "empty", "message": "No IC data available"}
-
-    # Classify regimes by market return percentiles
-    market_returns = [d["market_return"] for d in ic_by_date]
-    p25 = np.percentile(market_returns, 25)
-    p75 = np.percentile(market_returns, 75)
-
-    regimes = {"bull": [], "bear": [], "neutral": []}
-    for d in ic_by_date:
-        mr = d["market_return"]
-        ic = d["ic"]
-        if mr > p75:
-            regimes["bull"].append(ic)
-        elif mr < p25:
-            regimes["bear"].append(ic)
-        else:
-            regimes["neutral"].append(ic)
-
-    def regime_stats(ics):
-        if not ics:
-            return {"n_days": 0, "ic_mean": 0, "ic_std": 0, "ic_ir": 0, "ic_positive_ratio": 0}
-        arr = np.array(ics)
-        return {
-            "n_days": len(arr),
-            "ic_mean": round(float(np.mean(arr)), 4),
-            "ic_std": round(float(np.std(arr)), 4),
-            "ic_ir": round(float(np.mean(arr) / (np.std(arr) + 1e-8)), 3),
-            "ic_positive_ratio": round(float(np.mean(arr > 0)), 3),
-        }
+        status = "healthy"
 
     return {
-        "factor_name": factor_name,
-        "n_total_dates": len(ic_by_date),
-        "thresholds": {"bull_pct": round(p75 * 100, 2), "bear_pct": round(p25 * 100, 2)},
-        "bull": regime_stats(regimes["bull"]),
-        "bear": regime_stats(regimes["bear"]),
-        "neutral": regime_stats(regimes["neutral"]),
+        "historical_ic": hist,
+        "recent_ic": recent_mean,
+        "recent_std": recent_std,
+        "icir": recent_mean / recent_std if recent_std > 1e-12 else 0.0,
+        "positive_ratio": float((arr > 0).mean()) if arr.size else 0.0,
+        "ic_drift": drift,
+        "ic_drift_pct": drift_pct,
+        "sign_flip": sign_flip,
+        "status": status,
+        "n_recent": int(arr.size),
     }
 
 
-# ── Factor Monitoring ──────────────────────────────────────────────────
+def _load_ic_values(factor_name: str, stock_pool: str) -> list[float]:
+    from backend.core.db import query
+
+    rows = query(
+        "SELECT ic_value FROM factor_ic_timeseries WHERE factor_name = %s AND stock_pool = %s ORDER BY date",
+        (factor_name, stock_pool),
+    )
+    return [float(r["ic_value"]) for r in (rows or [])]
+
 
 @router.post("/monitoring/check")
 def check_factor_health(
@@ -286,38 +69,20 @@ def check_factor_health(
     lookback: int = 60,
 ):
     """Check factor health: recent IC vs historical IC, detect drift."""
-    from backend.core.db import query, execute
+    from backend.core.db import execute
 
-    # Get historical IC
-    ic_rows = query(
-        "SELECT date, ic_value FROM factor_ic_timeseries WHERE factor_name = %s AND stock_pool = %s ORDER BY date",
-        (factor_name, stock_pool),
-    )
-    if not ic_rows:
+    ic_values = _load_ic_values(factor_name, stock_pool)
+    if not ic_values:
         return {"status": "unknown", "message": "No IC data available", "factor_name": factor_name}
 
-    ic_values = [float(r["ic_value"]) for r in ic_rows]
-    ic_dates = [str(r["date"]) for r in ic_rows]
-
-    historical_ic = float(np.mean(ic_values))
+    graded = _grade_health(ic_values, lookback)
+    historical_ic = graded["historical_ic"]
     historical_std = float(np.std(ic_values))
-
-    # Recent IC
-    recent = ic_values[-lookback:] if len(ic_values) > lookback else ic_values
-    recent_ic = float(np.mean(recent))
-
-    # Drift detection
-    ic_drift = recent_ic - historical_ic
-    ic_drift_pct = abs(ic_drift) / (abs(historical_ic) + 1e-8)
-    sign_flip = (historical_ic > 0 and recent_ic < 0) or (historical_ic < 0 and recent_ic > 0)
-
-    # Status
-    if ic_drift_pct > 1.0 or sign_flip:
-        status = "critical"
-    elif ic_drift_pct > 0.5:
-        status = "warning"
-    else:
-        status = "healthy"
+    recent_ic = graded["recent_ic"]
+    ic_drift = graded["ic_drift"]
+    ic_drift_pct = graded["ic_drift_pct"]
+    sign_flip = graded["sign_flip"]
+    status = graded["status"]
 
     # Alerts
     alerts = []
@@ -355,7 +120,7 @@ def check_factor_health(
         "ic_drift": round(ic_drift, 4),
         "ic_drift_pct": round(ic_drift_pct, 3),
         "sign_flip": sign_flip,
-        "lookback_days": len(recent),
+        "lookback_days": graded["n_recent"],
         "total_dates": len(ic_values),
         "alerts": alerts,
     }
@@ -363,33 +128,21 @@ def check_factor_health(
 
 def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60) -> dict:
     """Internal: check health for one factor without response overhead."""
-    from backend.core.db import query, execute
+    from backend.core.db import execute
 
-    ic_rows = query(
-        "SELECT date, ic_value FROM factor_ic_timeseries WHERE factor_name = %s AND stock_pool = %s ORDER BY date",
-        (factor_name, stock_pool),
-    )
-    if not ic_rows:
+    ic_values = _load_ic_values(factor_name, stock_pool)
+    if not ic_values:
         return {"factor_name": factor_name, "status": "unknown"}
 
-    ic_values = [float(r["ic_value"]) for r in ic_rows]
-    historical_ic = float(np.mean(ic_values))
-    recent = ic_values[-lookback:] if len(ic_values) > lookback else ic_values
-    recent_ic = float(np.mean(recent))
-
-    ic_drift = recent_ic - historical_ic
-    ic_drift_pct = abs(ic_drift) / (abs(historical_ic) + 1e-8)
-    sign_flip = (historical_ic > 0 and recent_ic < 0) or (historical_ic < 0 and recent_ic > 0)
-
-    if ic_drift_pct > 1.0 or sign_flip:
-        status = "critical"
-    elif ic_drift_pct > 0.5:
-        status = "warning"
-    else:
-        status = "healthy"
+    graded = _grade_health(ic_values, lookback)
+    historical_ic = graded["historical_ic"]
+    recent_ic = graded["recent_ic"]
+    ic_drift = graded["ic_drift"]
+    ic_drift_pct = graded["ic_drift_pct"]
+    status = graded["status"]
 
     alerts = []
-    if sign_flip:
+    if graded["sign_flip"]:
         alerts.append(f"Sign flip: {historical_ic:.4f} → {recent_ic:.4f}")
     if ic_drift_pct > 0.5:
         alerts.append(f"IC drift {ic_drift_pct:.0%}: {ic_drift:.4f}")
@@ -446,19 +199,8 @@ def check_all_factors_health(
         if s in summary:
             summary[s] += 1
 
-    # Auto-advance workflow stage: deployed → monitoring (for healthy factors)
-    if results:
-        try:
-            from backend.core.db import execute
-            healthy_names = [r["factor_name"] for r in results if r.get("status") == "healthy"]
-            if healthy_names:
-                execute(
-                    "UPDATE factor_registry SET workflow_stage = 'monitoring' WHERE workflow_stage = 'deployed' AND factor_name = ANY(%s)",
-                    (healthy_names,),
-                )
-        except Exception:
-            logger.debug("Workflow stage auto-advance failed", exc_info=True)
-
+    # Tiers are set by hand and health never moves them. A healthy reading says the
+    # factor still works; whether to put it in production is a separate judgement.
     return {"checked": checked, "total": len(factor_names), "summary": summary, "results": results}
 
 
@@ -467,24 +209,30 @@ def list_monitored_factors(
     stock_pool: str = "",
     limit: int = 100,
 ):
-    """List all factors with their latest health check status."""
+    """List all factors with their latest health check status.
+
+    ``stock_pool=""`` means any market, so the page is not silently empty
+    when IC rows carry an explicit pool (e.g. ``csi300``).
+    """
     from backend.core.db import query
 
     # Get latest monitoring log per factor
     rows = query(
-        """SELECT DISTINCT ON (factor_name) factor_name, check_date, recent_ic_mean,
-           historical_ic_mean, ic_drift, status, alerts
-           FROM factor_monitoring_log
-           WHERE stock_pool = %s
-           ORDER BY factor_name, check_date DESC
+        """SELECT factor_name, stock_pool, check_date, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts
+           FROM factor_monitoring_log m
+           WHERE (%s = '' OR stock_pool = %s)
+             AND check_date = (SELECT MAX(check_date) FROM factor_monitoring_log
+                               WHERE factor_name = m.factor_name AND stock_pool = m.stock_pool)
+           ORDER BY factor_name
            LIMIT %s""",
-        (stock_pool, limit),
+        (stock_pool, stock_pool, limit),
     )
 
     results = []
     for r in (rows or []):
         results.append({
             "factor_name": r["factor_name"],
+            "stock_pool": r["stock_pool"],
             "check_date": str(r["check_date"]) if r["check_date"] else None,
             "status": r["status"],
             "recent_ic_mean": round(float(r["recent_ic_mean"]), 4) if r["recent_ic_mean"] else None,
@@ -495,14 +243,16 @@ def list_monitored_factors(
 
     # Also include factors without monitoring logs but with IC data
     ic_rows = query(
-        "SELECT DISTINCT factor_name FROM factor_ic_timeseries WHERE stock_pool = %s ORDER BY factor_name LIMIT %s",
-        (stock_pool, limit),
+        "SELECT DISTINCT factor_name, stock_pool FROM factor_ic_timeseries "
+        "WHERE (%s = '' OR stock_pool = %s) ORDER BY factor_name LIMIT %s",
+        (stock_pool, stock_pool, limit),
     )
     monitored_names = {r["factor_name"] for r in results}
     for r in (ic_rows or []):
         if r["factor_name"] not in monitored_names:
             results.append({
                 "factor_name": r["factor_name"],
+                "stock_pool": r["stock_pool"],
                 "check_date": None,
                 "status": "not_checked",
                 "recent_ic_mean": None,
@@ -514,342 +264,128 @@ def list_monitored_factors(
     return {"factors": results, "total": len(results)}
 
 
-# ── Stress Test ────────────────────────────────────────────────────────
-
-@router.post("/stress-test")
-def run_stress_test(
-    factor_name: str,
-    stock_pool: str = "",
-    start_date: str = "",
-    end_date: str = "",
+@router.get("/monitoring/overview")
+def monitoring_overview(
+    market: str = "",
+    windows: str = "20,60,120",
 ):
-    """Test factor performance under stress scenarios."""
-    from backend.core.db import query
-    from scipy.stats import rankdata
+    """Decay overview: one pass over factor_ic_timeseries, aggregated per factor.
 
-    # Load data
-    where = "WHERE factor_name = %s"
-    params: list = [factor_name]
-    if start_date:
-        where += " AND date >= %s"; params.append(start_date)
-    if end_date:
-        where += " AND date <= %s"; params.append(end_date)
-
-    f_rows = query(
-        f"SELECT instrument, date, factor_value FROM factor_values {where} ORDER BY date",
-        tuple(params),
-    )
-    if not f_rows:
-        raise HTTPException(status_code=404, detail="Factor data not found")
-
-    f_df = pd.DataFrame(f_rows)
-    f_df["date"] = pd.to_datetime(f_df["date"])
-
-    symbols = sorted(f_df["instrument"].unique().tolist())
-    sym_placeholder = ",".join(["%s"] * len(symbols)) if symbols else ""
-    bar_where = f"WHERE symbol IN ({sym_placeholder})" if symbols else "WHERE 1=1"
-    bar_params = list(symbols) if symbols else []
-
-    bar_rows = query(
-        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
-        tuple(bar_params),
-    )
-    if not bar_rows:
-        raise HTTPException(status_code=400, detail="No bar data")
-
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    bar_df = bar_df.dropna(subset=["forward_return"])
-
-    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
-    f_pivot.index = pd.to_datetime(f_pivot.index)
-    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
-    ret_pivot.index = pd.to_datetime(ret_pivot.index)
-
-    common_dates = sorted(set(f_pivot.index) & set(ret_pivot.index))
-
-    # Define stress scenarios
-    scenarios = [
-        {"name": "market_crash", "desc": "Market drop > 3%", "market_threshold": -0.03},
-        {"name": "extreme_rally", "desc": "Market surge > 3%", "market_threshold": 0.03},
-        {"name": "high_volatility", "desc": "Market vol > 2.5%", "vol_threshold": 0.025},
-        {"name": "low_liquidity", "desc": "Bottom 10% volume days", "volume_percentile": 10},
-    ]
-
-    results = {}
-    for scenario in scenarios:
-        # Identify stress dates
-        market_ret = bar_df.groupby("date")["close"].apply(
-            lambda x: (x.pct_change().shift(-1)).mean() if len(x) > 1 else 0
-        )
-        market_vol = bar_df.groupby("date")["close"].apply(
-            lambda x: x.pct_change().std() if len(x) > 1 else 0
-        )
-        total_vol = bar_df.groupby("date")["volume"].sum()
-
-        stress_dates = []
-        for date in common_dates:
-            mr = market_ret.get(date, 0)
-            mv = market_vol.get(date, 0)
-            vol = total_vol.get(date, 0)
-
-            is_stress = False
-            if "market_threshold" in scenario and mr < scenario["market_threshold"]:
-                is_stress = True
-            if "market_threshold" in scenario and mr > scenario["market_threshold"] and scenario["name"] == "extreme_rally":
-                is_stress = True
-            if "vol_threshold" in scenario and mv > scenario["vol_threshold"]:
-                is_stress = True
-
-            if is_stress:
-                stress_dates.append(date)
-
-        if not stress_dates:
-            results[scenario["name"]] = {
-                "description": scenario["desc"],
-                "n_dates": 0,
-                "ic_mean": None, "ic_ir": None, "ic_positive_ratio": None,
-                "message": "No stress dates found",
-            }
-            continue
-
-        # Compute IC during stress
-        ic_values = []
-        for date in stress_dates:
-            try:
-                fac = f_pivot.loc[date].dropna()
-                ret = ret_pivot.loc[date].dropna()
-            except KeyError:
-                continue
-            common = fac.index.intersection(ret.index)
-            if len(common) < 5:
-                continue
-            f_v = fac.loc[common].values.astype(float)
-            r_v = ret.loc[common].values.astype(float)
-            mask = ~np.isnan(f_v) & ~np.isnan(r_v)
-            if mask.sum() < 5:
-                continue
-            ic = np.corrcoef(rankdata(f_v[mask]), rankdata(r_v[mask]))[0, 1]
-            if not np.isnan(ic):
-                ic_values.append(float(ic))
-
-        if ic_values:
-            arr = np.array(ic_values)
-            results[scenario["name"]] = {
-                "description": scenario["desc"],
-                "n_dates": len(arr),
-                "ic_mean": round(float(np.mean(arr)), 4),
-                "ic_std": round(float(np.std(arr)), 4),
-                "ic_ir": round(float(np.mean(arr) / (np.std(arr) + 1e-8)), 3),
-                "ic_positive_ratio": round(float(np.mean(arr > 0)), 3),
-            }
-        else:
-            results[scenario["name"]] = {
-                "description": scenario["desc"],
-                "n_dates": 0,
-                "ic_mean": None, "ic_ir": None, "ic_positive_ratio": None,
-            }
-
-    return {"factor_name": factor_name, "scenarios": results}
-
-
-# ── Portfolio Weight Optimizer ─────────────────────────────────────────
-
-# ── Industry-Neutral IC ──────────────────────────────────────────────────
-
-@router.get("/industry-ic")
-def industry_neutral_ic(
-    factor_name: str,
-    stock_pool: str = "",
-    start_date: str = "",
-    end_date: str = "",
-):
-    """Compute industry-neutral IC — removes industry allocation effect.
-
-    Returns the IC of factor values after demeaning within each industry,
-    allowing evaluation of stock-picking skill vs industry beta.
+    Returns per-factor windowed IC stats, drift vs full history, sign flips and
+    a graded status. ``market=""`` means any market (the market the rows carry
+    is reported back). No Qlib recomputation and no per-factor queries.
     """
     from backend.core.db import query
-    from backend.factors.industry_ic import (
-        compute_industry_neutral_ic, get_industry_map,
+
+    window_list = sorted({int(w) for w in (windows or "").split(",") if w.strip().isdigit() and int(w) > 0})
+    if not window_list:
+        window_list = [20, 60, 120]
+
+    rows = query(
+        "SELECT factor_name, stock_pool, date, ic_value FROM factor_ic_timeseries "
+        "WHERE (%s = '' OR stock_pool = %s) ORDER BY factor_name, stock_pool, date",
+        (market, market),
     )
-    import json
 
-    # Load factor values
-    where = "WHERE factor_name = %s"
-    params: list = [factor_name]
-    if start_date:
-        where += " AND date >= %s"; params.append(start_date)
-    if end_date:
-        where += " AND date <= %s"; params.append(end_date)
+    groups: dict[tuple[str, str], list] = {}
+    for r in (rows or []):
+        groups.setdefault((r["factor_name"], r["stock_pool"] or ""), []).append(r)
 
-    f_rows = query(
-        f"SELECT instrument, date, factor_value FROM factor_values {where} ORDER BY date",
-        tuple(params),
-    )
-    if not f_rows:
-        raise HTTPException(status_code=404, detail="Factor data not found")
+    factors = []
+    for (fname, pool), rs in groups.items():
+        values = [float(r["ic_value"]) for r in rs]
+        arr = np.asarray(values, dtype=float)
+        hist_mean = float(arr.mean())
+        hist_std = float(arr.std())
 
-    f_df = pd.DataFrame(f_rows)
-    f_df["date"] = pd.to_datetime(f_df["date"])
-    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
-    f_pivot.index = pd.to_datetime(f_pivot.index)
+        win_stats: dict[str, dict] = {}
+        drift: dict[str, float] = {}
+        flips: dict[str, bool] = {}
+        worst = "healthy"
+        for w in window_list:
+            graded = _grade_health(values, w)
+            key = str(w)
+            win_stats[key] = {
+                "ic_mean": round(graded["recent_ic"], 4),
+                "icir": round(graded["icir"], 3),
+                "positive_ratio": round(graded["positive_ratio"], 3),
+            }
+            drift[key] = round(graded["ic_drift"], 4)
+            flips[key] = graded["sign_flip"]
+            if _STATUS_RANK[graded["status"]] > _STATUS_RANK[worst]:
+                worst = graded["status"]
 
-    # Load forward returns
-    symbols = sorted(f_df["instrument"].unique().tolist())
-    bar_where = "WHERE 1=1"
-    bar_params: list = []
-    if symbols:
-        bar_where = f"WHERE symbol IN ({','.join(['%s'] * len(symbols))})"
-        bar_params = list(symbols)
-    if start_date:
-        bar_where += " AND date >= %s"; bar_params.append(start_date)
-    if end_date:
-        bar_where += " AND date <= %s"; bar_params.append(end_date)
+        factors.append({
+            "factor_name": fname,
+            "market": pool,
+            "n_dates": len(values),
+            "first_date": str(rs[0]["date"]),
+            "last_date": str(rs[-1]["date"]),
+            "ic_mean": round(hist_mean, 4),
+            "ic_std": round(hist_std, 4),
+            "icir": round(hist_mean / hist_std, 3) if hist_std > 1e-12 else 0.0,
+            "positive_ratio": round(float((arr > 0).mean()), 3),
+            "windows": win_stats,
+            "drift": drift,
+            "sign_flip": flips,
+            "status": worst,
+        })
 
-    bar_rows = query(
-        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
-        tuple(bar_params),
-    )
-    if not bar_rows:
-        raise HTTPException(status_code=400, detail="No bar data")
-
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    bar_df = bar_df.dropna(subset=["forward_return"])
-    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
-    ret_pivot.index = pd.to_datetime(ret_pivot.index)
-
-    # Get industry map
-    industry_map = get_industry_map(symbols)
-    if not industry_map:
-        return {
-            "factor_name": factor_name,
-            "neutral_ic": 0,
-            "raw_ic": 0,
-            "warning": "No industry data available. Store industry info in fundamental_stock_info.",
-            "industry_attribution": [],
-        }
-
-    result = compute_industry_neutral_ic(f_pivot, ret_pivot, industry_map)
-    return {**result, "factor_name": factor_name}
+    factors.sort(key=lambda f: (-_STATUS_RANK.get(f["status"], 0), f["factor_name"]))
+    return {"factors": factors, "total": len(factors), "windows": window_list}
 
 
-@router.get("/industry-ic-breakdown")
-def industry_ic_breakdown(
+@router.get("/monitoring/ic-series")
+def monitoring_ic_series(
     factor_name: str,
-    stock_pool: str = "",
-    start_date: str = "",
-    end_date: str = "",
+    market: str = "",
+    limit: int = 500,
 ):
-    """IC breakdown by industry — shows which industries contribute most."""
+    """Stored per-date IC for one factor (for the expandable trend chart)."""
     from backend.core.db import query
-    from backend.factors.industry_ic import (
-        compute_industry_ic_breakdown, get_industry_map,
+
+    limit = max(1, min(int(limit or 500), 5000))
+    rows = query(
+        "SELECT date, ic_value FROM factor_ic_timeseries "
+        "WHERE factor_name = %s AND (%s = '' OR stock_pool = %s) "
+        "ORDER BY date DESC LIMIT %s",
+        (factor_name, market, market, limit),
     )
-    import json
-
-    # Same data loading as above
-    where = "WHERE factor_name = %s"
-    params: list = [factor_name]
-    if start_date:
-        where += " AND date >= %s"; params.append(start_date)
-    if end_date:
-        where += " AND date <= %s"; params.append(end_date)
-
-    f_rows = query(
-        f"SELECT instrument, date, factor_value FROM factor_values {where}",
-        tuple(params),
-    )
-    if not f_rows:
-        raise HTTPException(status_code=404, detail="Factor data not found")
-
-    f_df = pd.DataFrame(f_rows)
-    f_df["date"] = pd.to_datetime(f_df["date"])
-    f_pivot = f_df.pivot_table(index="date", columns="instrument", values="factor_value")
-    f_pivot.index = pd.to_datetime(f_pivot.index)
-
-    symbols = sorted(f_df["instrument"].unique().tolist())
-    sym_ph = ",".join(["%s"] * len(symbols)) if symbols else ""
-    bar_where = f"WHERE symbol IN ({sym_ph})" if symbols else "WHERE 1=1"
-    bar_params = list(symbols) if symbols else []
-    if start_date:
-        bar_where += " AND date >= %s"; bar_params.append(start_date)
-    if end_date:
-        bar_where += " AND date <= %s"; bar_params.append(end_date)
-
-    bar_rows = query(
-        f"SELECT symbol, date, close FROM daily_bars {bar_where} ORDER BY date, symbol",
-        tuple(bar_params),
-    )
-    if not bar_rows:
-        raise HTTPException(status_code=400, detail="No bar data")
-
-    bar_df = pd.DataFrame(bar_rows)
-    bar_df["next_close"] = bar_df.groupby("symbol")["close"].shift(-1)
-    bar_df["forward_return"] = bar_df["next_close"] / bar_df["close"] - 1
-    ret_pivot = bar_df.pivot_table(index="date", columns="symbol", values="forward_return")
-    ret_pivot.index = pd.to_datetime(ret_pivot.index)
-
-    industry_map = get_industry_map(symbols)
-    result = compute_industry_ic_breakdown(f_pivot, ret_pivot, industry_map)
-    return {**result, "factor_name": factor_name}
+    series = [{"date": str(r["date"]), "ic": round(float(r["ic_value"]), 6)} for r in reversed(rows or [])]
+    return {"factor_name": factor_name, "market": market, "count": len(series), "series": series}
 
 
-# ── Factor Exposure (Barra-style) ────────────────────────────────────────
-
-# ── Multiple Testing Correction ──────────────────────────────────────────
-
-@router.post("/multiple-testing")
-def apply_multiple_testing_correction(
-    p_values: list[float],
-    method: str = "bh",  # bh | bonferroni | holm
-    alpha: float = 0.05,
+@router.get("/monitoring/history")
+def monitoring_history(
+    factor_name: str,
+    market: str = "",
+    limit: int = 50,
 ):
-    """Apply multiple testing correction to a list of p-values.
+    """Check timeline for one factor, newest first."""
+    from backend.core.db import query
 
-    When testing hundreds of factor candidates, naive p-value thresholds
-    produce too many false discoveries. This endpoint applies:
-
-    - `bh`: Benjamini-Hochberg FDR correction (default)
-    - `bonferroni`: Bonferroni FWER correction (conservative)
-    - `holm`: Holm-Bonferroni step-down (more powerful than Bonferroni)
-
-    Returns adjusted p-values (q-values) and significance flags.
-    """
-    from backend.factors.multiple_testing import (
-        benjamini_hochberg, bonferroni, holm_bonferroni, compute_q_values,
+    limit = max(1, min(int(limit or 50), 1000))
+    rows = query(
+        "SELECT id, factor_name, stock_pool, check_date, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts "
+        "FROM factor_monitoring_log "
+        "WHERE factor_name = %s AND (%s = '' OR stock_pool = %s) "
+        "ORDER BY check_date DESC, id DESC LIMIT %s",
+        (factor_name, market, market, limit),
     )
-
-    if not p_values:
-        return {"corrected": [], "q_values": [], "n_significant": 0, "total": 0}
-
-    if method == "bh":
-        significant = benjamini_hochberg(p_values, alpha=alpha)
-        q_values = compute_q_values(p_values)
-    elif method == "bonferroni":
-        significant = bonferroni(p_values, alpha=alpha)
-        q_values = [min(p * len(p_values), 1.0) for p in p_values]
-    elif method == "holm":
-        significant = holm_bonferroni(p_values, alpha=alpha)
-        q_values = compute_q_values(p_values)
-    else:
-        raise HTTPException(status_code=400, detail=f"Unknown method: {method}")
-
-    return {
-        "method": method,
-        "alpha": alpha,
-        "total": len(p_values),
-        "n_significant": sum(1 for s in significant if s),
-        "significant": significant,
-        "q_values": [round(q, 6) for q in q_values],
-        "raw_p_values": [round(p, 6) for p in p_values],
-    }
-
-
-# ── Factor Knowledge Graph ──────────────────────────────────────────────
+    results = []
+    for r in (rows or []):
+        results.append({
+            "id": r["id"],
+            "factor_name": r["factor_name"],
+            "stock_pool": r["stock_pool"],
+            "check_date": str(r["check_date"]) if r["check_date"] else None,
+            "recent_ic_mean": round(float(r["recent_ic_mean"]), 4) if r["recent_ic_mean"] is not None else None,
+            "historical_ic_mean": round(float(r["historical_ic_mean"]), 4) if r["historical_ic_mean"] is not None else None,
+            "ic_drift": round(float(r["ic_drift"]), 4) if r["ic_drift"] is not None else None,
+            "status": r["status"],
+            "alerts": json.loads(r["alerts"]) if isinstance(r["alerts"], str) else (r["alerts"] or []),
+        })
+    return {"factor_name": factor_name, "history": results, "total": len(results)}
 
 
 # ── Monitoring Schedule & Alerts ─────────────────────────────────────────
@@ -868,9 +404,9 @@ def schedule_monitoring(
     checks all factors with IC data, and records alerts for
     warning/critical factors.
     """
-    from backend.core.db import query, transaction
     from datetime import datetime
-    import json
+
+    from backend.core.db import transaction
 
     if frequency not in ("daily", "weekly"):
         raise HTTPException(status_code=400, detail="frequency must be 'daily' or 'weekly'")
@@ -902,32 +438,8 @@ def schedule_monitoring(
             )
             conn.commit()
             cur.close()
-    except Exception:
-        # Table may not exist yet — create it
-        try:
-            with transaction() as conn:
-                cur = conn.cursor()
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS monitoring_schedules (
-                        id TEXT PRIMARY KEY,
-                        frequency TEXT DEFAULT 'daily',
-                        time_utc TEXT DEFAULT '02:00',
-                        stock_pool TEXT DEFAULT '',
-                        lookback INTEGER DEFAULT 60,
-                        alert_threshold TEXT DEFAULT 'warning',
-                        created_at TIMESTAMPTZ DEFAULT NOW(),
-                        active BOOLEAN DEFAULT TRUE
-                    )
-                """)
-                cur.execute(
-                    "INSERT INTO monitoring_schedules (id, frequency, time_utc, stock_pool, lookback, alert_threshold, active) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (schedule_id, frequency, time_utc, stock_pool, lookback, alert_threshold, True),
-                )
-                conn.commit()
-                cur.close()
-        except Exception as e:
-            logger.warning(f"Could not create monitoring schedule: {e}")
+    except Exception as e:
+        logger.warning(f"Could not create monitoring schedule: {e}")
 
     # Also run an immediate check
     try:
@@ -965,8 +477,7 @@ def delete_monitoring_schedule(schedule_id: str):
 @router.post("/monitoring/alerts/acknowledge")
 def acknowledge_alert(factor_name: str, alert_type: str = ""):
     """Acknowledge a factor alert — marks it as reviewed."""
-    from backend.core.db import execute, query
-    from datetime import datetime
+    from backend.core.db import execute
 
     try:
         where = "WHERE factor_name = %s AND acknowledged = FALSE"
@@ -991,14 +502,11 @@ def list_monitoring_alerts(
     status: str = "",  # all | active | acknowledged
     limit: int = 50,
 ):
-    """List factor alerts."""
+    """List factor alerts. ``stock_pool=""`` means any market."""
     from backend.core.db import query
 
-    where = "WHERE 1=1"
-    params: list = []
-    if stock_pool:
-        where += " AND stock_pool = %s"
-        params.append(stock_pool)
+    where = "WHERE (%s = '' OR stock_pool = %s)"
+    params: list = [stock_pool, stock_pool]
     if status == "active":
         where += " AND acknowledged = FALSE"
     elif status == "acknowledged":

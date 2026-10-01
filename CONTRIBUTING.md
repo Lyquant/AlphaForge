@@ -3,7 +3,7 @@
 ## Setup
 
 ```bash
-make install
+make install          # installs into the Qlib project's venv (see CLAUDE.md)
 pre-commit install
 ```
 
@@ -33,8 +33,8 @@ make test
 # Run with coverage
 make test-cov
 
-# Run specific test file
-pytest backend/factors/tests/test_evaluator_extended.py -v
+# Run a specific test file
+make test ARGS="backend/core/tests/test_db.py -v"
 ```
 
 ## Module Ownership
@@ -52,8 +52,8 @@ pytest backend/factors/tests/test_evaluator_extended.py -v
 4. Run `make check` before pushing
 5. Open a PR with description of changes
 
-## Data Protection
+## Local Data
 
-- Production data directories (`backend/data/runtime/`) are excluded from git
-- In production mode (`DEV_MODE=false`), write operations are blocked by middleware
-- Always use `DEV_MODE=true` for development work that modifies data
+- `data/` (the SQLite metadata database and, once merged, the Qlib binary store) is gitignored
+- The Qlib data set is read-only from this project's point of view — data maintenance lives in the Qlib project
+- Deleting `data/alphaforge.db` is safe: re-register factors (`make seed`) and re-compute
