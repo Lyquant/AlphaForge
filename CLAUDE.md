@@ -4,37 +4,34 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-AlphaForge is a **cross-project factor registry and management UI**, fronting Qlib, for A-share equities. It serves as the **shared registration point** for factors mined by Qlib, AlphaGPT, AlphaGen and other in-house projects.
+AlphaForge is a **standalone cross-project factor registry and management UI** for A-share equities. It is the **shared registration point** for factors mined by Qlib, AlphaGPT, AlphaGen and other in-house projects.
 
-The codebase ships as **two deployment modes** of the same image:
-
-- **Local**: full Qlib compute (registration, IC, monitoring, on-demand analysis)
-- **Cloud**: metadata + management UI only — Qlib is not installed; factors and IC summaries are pushed in via the REST batch ingest API
+It does **not** compute market data or evaluate factors. Factor values never exist here; miners push registration metadata and pre-computed IC results, and AlphaForge stores/query/serves them from PostgreSQL.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
 │   Miners: Qlib · AlphaGPT · AlphaGen · …                │
-│   All emit Qlib expression strings                       │
+│   Emit expression strings + pre-computed IC              │
 └─────────────────────────┬───────────────────────────────┘
                           │ POST /api/factor/batch
                           │ PUT  /api/factor/{name}/ic
                           ▼
 ┌─────────────────────────────────────────────────────────┐
-│   AlphaForge  (cloud: metadata + UI)                    │
-│   Vue 3 + TS + ECharts  (frontend)                       │
-│   FastAPI + SQLite (backend)                            │
-│   Bearer-token auth, per-project                        │
+│   AlphaForge                                             │
+│   Vue 3 + TS + ECharts (frontend)                        │
+│   FastAPI + psycopg3 + PostgreSQL (backend)              │
+│   Bearer-token auth, per-project                         │
 └─────────────────────────────────────────────────────────┘
 ```
 
 ## Core design principles
 
-1. **A factor is a Qlib expression string**, nothing else. Mining-side complexity (AlphaGPT/AlphaGen trees, etc.) is translated into a valid Qlib expression at the source; the registry only sees the string.
-2. **An expression is not self-contained.** It is only meaningful against a field set, engine version and calendar. Registration validates the expression's `$fields` against the store the registry is connected to (cloud has no store, so validation is skipped there; the local compute layer re-validates).
-3. **Qlib is the only evaluation engine.** "Independent" means deployment-independent, not compute-independent — there is no sandboxing, no per-factor dependency management, no blob storage. Dedup and health are both bounded recomputations of the same expression.
-4. **Factor values are never stored.** They are a pure function of (expression + Qlib store), recomputed on demand.
-5. **Metadata is portable.** `data/alphaforge.db` is gitignored and disposable; the whole registry can be rebuilt by re-running ingest.
-6. **Universe = Qlib market group** (`all` / `stocks` / `csi300`). Daily frequency only. A-share: T+1, lot 100, ±10% limit.
+1. **A factor is an expression string**, nothing else. Mining-side complexity (AlphaGPT/AlphaGen trees, etc.) is translated into the string at the source; the registry only stores it.
+2. **The registry does not evaluate expressions.** It validates only shape (non-empty, contains `$field`). Field-set, engine version and calendar are the mining side's responsibility.
+3. **IC is pushed, never recomputed.** `PUT /{name}/ic` writes the summary and optional per-date series; health monitoring is a pure function of those rows.
+4. **Factor values are never stored.** Only metadata, IC summaries/series and monitoring history.
+5. **Metadata is portable.** Everything lives in PostgreSQL; the registry can be rebuilt by re-running ingest.
+6. **Universe = market group** (`all` / `stocks` / `csi300`), supplied by the pusher. Daily frequency only. A-share: T+1, lot 100, ±10% limit.
 
 ## Architecture
 
@@ -45,73 +42,66 @@ The codebase ships as **two deployment modes** of the same image:
 └────────────────┬───────────────────┘
                  │ REST /api/* (Bearer-token)
 ┌────────────────▼───────────────────┐
-│   backend/ (FastAPI, :8200)         │  storage + API + (optional) Qlib
-│   SQLite: data/alphaforge.db        │
-└────────────────┬───────────────────┘
-                 │ (local only) in-process Python API
-┌────────────────▼───────────────────┐
-│   Qlib (provider_uri: data/qlib_cn)│  expressions, IC, backtest
-│   2430 trading days, 5469 symbols   │
+│   backend/ (FastAPI, :8200)         │  registry API + monitoring + UI
+│   PostgreSQL (DATABASE_URL)         │
 └────────────────────────────────────┘
 ```
 
 ## Commands
 
-### Local (with Qlib compute)
-
 ```bash
-export QLIB_PROVIDER_URI=/path/to/qlib_cn   # required for Qlib to find the store
-make install                                 # uv pip install -e ".[dev]" into the Qlib venv
-make dev-backend                             # uvicorn on :8200 (reload); COMPUTE_ENABLED defaults to true
-make seed                                    # register the Alpha158 demo set (idempotent)
-cd frontend/vue && npm install && npm run dev   # frontend on :3001
+createdb alphaforge                              # first time
+make install                                     # create .venv + install deps
+make db-init                                     # apply backend/core/schema.sql (idempotent)
+make dev-backend                                 # uvicorn on :8200 (reload)
+make seed                                        # register the Alpha158 demo set (idempotent)
+cd frontend/vue && npm install && npm run dev     # frontend on :3001
 ```
 
-### Cloud (metadata only)
+### Server deployment
+
+No container images. Run from a project venv under systemd (or any process
+supervisor), with PostgreSQL reachable through `DATABASE_URL`:
 
 ```bash
-make build-image                             # docker build -t alphaforge:latest .
-docker run -p 8200:8200 \
-    -e COMPUTE_ENABLED=false \
-    -e REQUIRE_API_TOKEN=true \
-    -e ALPHAFORGE_API_TOKEN=<your-token> \
-    -v $(pwd)/data:/app/data \
-    alphaforge:latest
+python3.11 -m venv .venv && .venv/bin/pip install -e .
+cd frontend/vue && npm ci && npm run build && cd ../..
+PYTHONPATH=. .venv/bin/uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --workers 2
 ```
+
+FastAPI serves `frontend/vue/dist` as the SPA. Schema initialization happens in
+the lifespan under an advisory lock, so multiple workers and restarts are safe.
+Mint tokens with `PYTHONPATH=. .venv/bin/python scripts/mint_token.py <project>`
+against the same `DATABASE_URL`.
 
 ### Quality gates
 
 ```bash
-make lint        # ruff check backend/
+make lint        # ruff check backend/ scripts/
 make format      # ruff format + fix
 make typecheck   # mypy backend/
 make check       # lint + typecheck
-make test        # pytest (suite is small)
+make test        # pytest against alphaforge_test
 make clean
 ```
-
-Override the venv when needed: `make dev-backend QLIB_VENV=/path/to/venv`.
 
 ## Directory Structure
 
 ```
 backend/
 ├── core/
-│   ├── db.py              # SQLite layer; psycopg2-compatible facade
+│   ├── db.py              # psycopg3 pool, transactions, query helpers
+│   ├── schema.sql         # PostgreSQL schema (idempotent, run at startup)
 │   ├── logging.py
 │   └── redis_client.py    # optional shared state (cache, rate limit)
 ├── auth_tokens.py         # lightweight API token middleware + token store
 ├── factors/
-│   ├── market_data.py     # Qlib seam (universe, calendar, expressions, processors)
-│   ├── evaluation.py      # Qlib evaluation wrappers
-│   ├── seed.py            # Alpha158 demo set (CLI only)
-│   ├── routes.py          # router assembly + runtime migrations
-│   ├── routes_core.py     # factor CRUD, register, workflow, change log, single register
-│   ├── routes_compute.py  # Qlib compute (mounted only when COMPUTE_ENABLED=true)
-│   ├── routes_analysis.py # Qlib analysis (mounted only when COMPUTE_ENABLED=true)
-│   ├── routes_advanced.py # monitoring: check, check-all, schedules, alerts
-│   ├── routes_management.py # filter presets, favorites, workflow
+│   ├── seed.py            # Alpha158 demo expressions (CLI only)
+│   ├── routes.py          # router assembly
+│   ├── routes_core.py     # factor CRUD, register, workflow, change log, detail
 │   ├── routes_ingest.py   # POST /batch, PUT /{name}/ic — cross-project ingest
+│   ├── routes_monitoring.py # drift checks, alerts, schedules
+│   ├── routes_management.py # filter presets, favorites, change log
 │   ├── routes_notifications.py
 │   └── services.py, config.py, models.py
 ├── system/                # health, settings
@@ -124,9 +114,9 @@ frontend/vue/src/
 ├── components/            # MainLayout, shared UI
 └── router/
 
-data/                      # gitignored
-├── alphaforge.db          # SQLite metadata + IC summaries
-└── qlib_cn/               # Qlib binary store (local only)
+scripts/
+├── mint_token.py / revoke_token.py
+└── tests/
 
 examples/
 └── alphagpt_client.py     # reference client: read mining run → POST batch
@@ -134,17 +124,11 @@ examples/
 
 ## How it works
 
-### The Qlib seam — `factors/market_data.py`
-
-All market-data access goes through this module. `provider_uri()` resolves from `QLIB_PROVIDER_URI` (required, no fallback) and raises `QlibStoreUnavailable` if absent. Key functions: `get_markets()`, `get_universe()`, `trading_calendar()`, `latest_date()`, `stats()`, `evaluate()`, `forward_returns()`, `apply_processors()`, and for expression provenance `store_fields()`, `referenced_fields()`, `unknown_fields()`, `qlib_version()`.
-
-Frames keep Qlib's native `(instrument, datetime)` index order — that is what `qlib.contrib.eva.calc_ic` and the processors expect. `$close` is the adjusted close; raw price is `$close / $factor`. `$amount` is likewise adjustment-scaled.
-
 ### Factors are expressions
 
-A factor row is a name + a Qlib expression (+ optional processors). The single-register endpoint is `POST /api/factor/` (query parameters, not a JSON body). Registration captures the environment it was validated against in `factor_registry.eval_*` — when a factor arrives from another project, or the store is rebuilt, that is what makes a mismatch detectable.
+A factor row is a name + an expression (+ optional processors). The single-register endpoint is `POST /api/factor/` (query parameters, not a JSON body). No local field validation: the registry has no market-data store.
 
-### Cross-project ingest (Phase 2)
+### Cross-project ingest
 
 Two endpoints form the ingest contract:
 
@@ -153,42 +137,43 @@ Two endpoints form the ingest contract:
 
 Both accept cross-project miner metadata (`source`, `mined_by`, `miner_config_hash`, `tags`) that surfaces on the factor list and detail pages.
 
-### API token auth (Phase 3)
+### Monitoring is derived from stored IC
+
+`routes_monitoring.py` reads `factor_ic_timeseries` only. It compares a recent window against the full history (mean drift, sign flip, positive ratio) and grades healthy / warning / critical. No Pandas, no local market data.
+
+### API token auth
 
 `backend/auth_tokens.py` provides per-project Bearer-token auth. Tokens are SHA-256 hashed; the cleartext is returned once at creation. Two modes:
 
 - **`ALPHAFORGE_API_TOKEN` env var** — single token, all scopes, convenient for dev / CI.
 - **DB-backed tokens** (`api_tokens` table) — per-project with explicit scopes (`read`, `register`, `ingest`).
 
-`REQUIRE_API_TOKEN=false` (default) keeps auth permissive for local dev. Set `true` on cloud to reject anonymous requests on `/api/*`.
+`REQUIRE_API_TOKEN=false` (default) keeps auth permissive for local dev. Set `true` in production.
 
-### Compute gating (Phase 1)
+### Database layer — `core/db.py`
 
-`COMPUTE_ENABLED` env var controls whether Qlib is initialized and whether the Qlib-dependent route modules (`routes_compute`, `routes_analysis`, `routes_advanced`) are mounted. Cloud runs with `false`, local with `true`. The startup log line `Compute: enabled | disabled` makes the mode visible at a glance.
+PostgreSQL only, via `psycopg` 3 + `psycopg_pool`. Public API: `query`, `execute`, `execute_one`, `execute_values`, `transaction`, `_connection`, `init_schema`, `init_pool`, `is_available`, `close`, `aquery`, `DBError`, `TIERS`.
 
-### Evaluation is Qlib's
-
-`factors/evaluation.py` wraps, never reimplements: `calc_ic` (IC and Rank IC series), `calc_long_short_return`, `risk_analysis`. `summarize_ic` only aggregates Qlib's per-date series.
-
-**`qlib.contrib.evaluate.long_short_backtest` is broken in pyqlib 0.9.7** (it passes `pred=` to `get_exchange`, which rejects it). Use `calc_long_short_return` for factor-level long/short. Benchmark data starts 2024-09-18; for benchmark-based backtests before that, pass `benchmark=None`.
-
-### SQLite layer — `core/db.py`
-
-The callers still write PostgreSQL-flavoured SQL. `core/db.py` translates it: `%s`→`?`, `NOW()`→`datetime('now')`, casts and `CONCURRENTLY` stripped, DDL types mapped. `execute_values` accepts both the psycopg2 `(cursor, sql, rows)` form and a plain `(sql, rows)` form. JSONB columns are stored as TEXT and decoded via a column-name registry.
-
-Connections are per-thread (`threading.local`) with WAL and a `busy_timeout`; writes additionally take a module-level lock because the compute `ThreadPoolExecutor` writes concurrently.
+- `DATABASE_URL` is required. The pool is opened in the FastAPI lifespan and closed on shutdown.
+- `query()` returns `list[dict]` via `dict_row`. JSONB columns come back as Python dict/list.
+- `transaction()` stores its connection in a `ContextVar`; every helper inside the block reuses it, so nested `execute()` joins the transaction. Do **not** call `conn.commit()` inside a transaction body.
+- psycopg3 binds `str` as `text`, and PostgreSQL has no `text → timestamptz/date/jsonb/boolean` cast. Pass Python `datetime` for time columns, `Jsonb(obj)` for JSONB (handled by `_adapt_params`), and real booleans. Empty strings must not be written to timestamp columns.
+- `execute_values` accepts both `(cursor, sql, rows)` and `(sql, rows)`; `VALUES %s` is expanded explicitly and batched under PostgreSQL's 65535-parameter limit.
+- `init_schema()` executes `schema.sql` in one transaction under `pg_advisory_xact_lock`, so concurrent workers are safe. There are no runtime ALTER migrations.
 
 ### Frontend — 3 pages
 
 | Page | Purpose |
 |------|---------|
-| **Factors** | Filterable factor list, per-factor detail (expression, IC/ICIR, IC curve, decay, long/short, health), create/edit expressions, trigger compute |
+| **Factors** | Filterable factor list, per-factor detail (expression, pushed IC/ICIR/coverage, IC series, health), create/edit expressions |
 | **因子健康** | IC drift status per factor, alerts and acknowledgement |
-| **Settings** | Factor/system settings, Qlib store status, component health |
+| **Settings** | Factor/system settings, PostgreSQL status, component health |
+
+The frontend has no compute/analysis controls and no Qlib card.
 
 ### Route order (critical)
 
-In `factors/routes.py`, the `routes_ingest` module's `PUT /{factor_name}/ic` and `routes_core` `/{factor_name}` catch-all both key on the same path. The router assembly mounts `routes_ingest` first so the more specific route wins. `routes_advanced`, `routes_analysis`, `routes_compute` are mounted before `routes_core` for the same reason and are gated behind `COMPUTE_ENABLED`.
+In `factors/routes.py`, `routes_ingest` (`PUT /{factor_name}/ic`) and `routes_monitoring` (`/monitoring/*`) must be included before `routes_core`, whose `/{factor_name}` catch-all would otherwise swallow them. Current order: `routes_ingest → routes_monitoring → routes_management → routes_notifications → routes_core`.
 
 ## Conventions
 
@@ -197,4 +182,18 @@ In `factors/routes.py`, the `routes_ingest` module's `PUT /{factor_name}/ic` and
 - **Commits**: conventional commits (`feat:`, `fix:`, `docs:`)
 - **A-share**: T+1, lot size 100, price limits 10%
 - **No comments** unless the WHY is non-obvious
-- **No new coupling to the shared Qlib venv** — cloud deployments do not have it.
+- **No Qlib / Pandas / NumPy in this service.** The image has no market-data stack; do not add coupling to one.
+- **SQL**: write native PostgreSQL; use `%s` placeholders and pass typed Python values (see the database layer notes).
+
+<!-- BEGIN: obsidian-project-rules -->
+
+## Obsidian 记录
+
+本项目在全局 Obsidian 库里留记录。库根：`/Users/lx/PersonaNote`，本项目记录：`10-项目/AlphaForge/AlphaForge.md`。
+
+- **开工**（一次）：`bash ~/PersonaNote/工具/新建项目记录.sh --name "AlphaForge" --desc "<一句话说明>" --path "/Users/lx/quant/AlphaForge"`
+- **记录**：只在决策点（影响后续的选择 / 非显而易见的坑 / 可复用的结论）或收尾时写。`bash ~/PersonaNote/工具/追加记录.sh "AlphaForge" "<一行>"`，默认追加到「关键决定」（写配套笔记加 `--file`，换小节加 `--section`）。**没有决策就不写**，别记进度、尝试过程、工具调用。
+- **归档**（一次）：`bash ~/PersonaNote/工具/归档项目.sh "AlphaForge" "<说明>"`
+
+细则见 `~/PersonaNote/工具/README.md`。不写密码、密钥等敏感信息。
+<!-- END: obsidian-project-rules -->

@@ -9,7 +9,6 @@ const { addToast } = useToast()
 
 const TABS = [
   { key: 'factor', label: 'Factor' },
-  { key: 'backtest', label: 'Backtest' },
   { key: 'system', label: 'System' },
 ] as const
 
@@ -68,7 +67,6 @@ const refreshing = ref(false)
 
 const server = computed(() => health.value.components.server)
 const database = computed(() => health.value.components.database)
-const qlibStore = computed(() => health.value.components.qlib_store)
 
 const overall = computed(() => {
   const comps = Object.values(health.value.components)
@@ -119,7 +117,7 @@ onMounted(async () => {
     <div class="page-header">
       <div>
         <h2>Settings</h2>
-        <span class="sub">Factor engine configuration and system health</span>
+        <span class="sub">Registry configuration and system health</span>
       </div>
     </div>
 
@@ -130,7 +128,7 @@ onMounted(async () => {
       <button class="btn btn-sm" :disabled="refreshing" @click="refreshHealth">{{ refreshing ? 'Refreshing…' : 'Refresh' }}</button>
     </div>
 
-    <div class="grid grid-3">
+    <div class="grid grid-2">
       <div class="card">
         <h3>Server <span class="badge" :class="statusBadge(server?.status || 'offline')">{{ server?.status || 'unknown' }}</span></h3>
         <table class="af">
@@ -147,32 +145,18 @@ onMounted(async () => {
       </div>
 
       <div class="card">
-        <h3>Qlib data store <span class="badge" :class="statusBadge(qlibStore?.status || 'offline')">{{ qlibStore?.status || 'unknown' }}</span></h3>
-        <div v-if="qlibStore?.error" class="err">{{ qlibStore.error }}</div>
-        <table class="af" v-else>
-          <tbody>
-            <tr><td class="lbl">Provider</td><td class="mono">{{ qlibStore?.details?.provider_uri || '—' }}</td></tr>
-            <tr><td class="lbl">Markets</td><td>{{ (qlibStore?.details?.markets || []).join(', ') || '—' }}</td></tr>
-            <tr><td class="lbl">Coverage</td><td>{{ qlibStore?.details?.min_date || '—' }} → {{ qlibStore?.details?.max_date || '—' }}</td></tr>
-            <tr><td class="lbl">Trading days</td><td>{{ (qlibStore?.details?.trading_days ?? 0).toLocaleString() }}</td></tr>
-          </tbody>
-        </table>
-        <p class="note">Market data and factor computation both come from this Qlib store, read-only.</p>
-      </div>
-
-      <div class="card">
-        <h3>Factor store <span class="badge" :class="statusBadge(database?.status || 'offline')">{{ database?.status || 'unknown' }}</span></h3>
+        <h3>PostgreSQL <span class="badge" :class="statusBadge(database?.status || 'offline')">{{ database?.status || 'unknown' }}</span></h3>
         <div v-if="database?.error" class="err">{{ database.error }}</div>
         <table class="af" v-else>
           <tbody>
-            <tr><td class="lbl">Backend</td><td>{{ database?.display_name || 'SQLite' }}</td></tr>
-            <tr><td class="lbl">Version</td><td>{{ database?.details?.version || '—' }}</td></tr>
+            <tr><td class="lbl">Backend</td><td>{{ database?.display_name || 'PostgreSQL' }}</td></tr>
+            <tr><td class="lbl">Version</td><td class="mono">{{ database?.details?.version || '—' }}</td></tr>
             <tr><td class="lbl">Tables</td><td>{{ database?.details?.tables ?? '—' }}</td></tr>
             <tr><td class="lbl">Registered factors</td><td>{{ database?.details?.factors ?? '—' }}</td></tr>
             <tr><td class="lbl">IC summaries</td><td>{{ (database?.details?.ic_metrics ?? 0).toLocaleString() }}</td></tr>
           </tbody>
         </table>
-        <p class="note">SQLite holds factor metadata and IC summaries — the factor values themselves live in Qlib, which recomputes them from each expression. Disposable — delete it and re-run seed + compute.</p>
+        <p class="note">PostgreSQL holds factor metadata, IC summaries and monitoring history. Factor values are never stored — IC results arrive through the ingest API.</p>
       </div>
     </div>
 

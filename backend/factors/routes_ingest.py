@@ -15,10 +15,9 @@ ingest needs the factor row to exist.
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -104,22 +103,21 @@ def _validate_batch_id(batch_id: str) -> str:
     return batch_id
 
 
-def _resolve_eval_env() -> tuple[str, str, list[str]]:
-    """Resolve provider uri / qlib version / known fields for the registration row.
-
-    On cloud these are empty (no Qlib); on local they reflect the local store.
-    """
-    from backend.factors import market_data
-
+def _parse_timestamp(value: str | None) -> datetime | None:
+    """Parse an optional ISO-8601 timestamp into a datetime for a timestamptz column."""
+    if not value:
+        return None
     try:
-        provider = market_data.provider_uri()
-    except market_data.QlibStoreUnavailable:
-        provider = ""
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"invalid ISO-8601 timestamp: {value!r}") from None
+
+
+def _parse_date(value: str) -> date:
     try:
-        qlib_ver = market_data.qlib_version()
-    except Exception:
-        qlib_ver = ""
-    return provider, qlib_ver, market_data.store_fields()
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"invalid ISO date: {value!r}") from None
 
 
 # ── Batch register ─────────────────────────────────────────────────────────
@@ -160,7 +158,6 @@ def batch_register(body: BatchRegisterRequest, request: Request, _=Depends(requi
                 ),
             )
 
-    eval_provider, eval_qlib_version, eval_fields = _resolve_eval_env()
     registered_by = current_project(request) or current_user()
 
     for item in body.factors:
@@ -188,38 +185,37 @@ def batch_register(body: BatchRegisterRequest, request: Request, _=Depends(requi
             continue
 
         factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
-        source_detail = json.dumps({
+        source_detail = {
             "source_type": item.source,
             "registered_at": datetime.now().isoformat(),
             "registered_by": registered_by,
             "batch_id": batch_id,
             "mined_by": item.mined_by,
             "miner_config_hash": item.miner_config_hash,
-        })
+        }
         try:
             execute(
                 "INSERT INTO factor_registry ("
                 "factor_id, factor_name, category, description, source, source_detail, "
                 "batch_id, mined_by, mined_at, miner_config_hash, "
-                "expression, processors, eval_provider, eval_qlib_version, eval_fields, "
+                "expression, processors, "
                 "author, expected_direction, forward_period, submission_status, "
                 "theoretical_basis, reference, tags, rebalance_frequency, "
                 "computation_cost_hint, license"
                 ") VALUES ("
                 "%s, %s, %s, %s, %s, %s, "
                 "%s, %s, %s, %s, "
-                "%s, %s, %s, %s, %s, "
+                "%s, %s, "
                 "%s, %s, %s, 'pending', "
                 "%s, %s, %s, %s, %s, %s"
                 ")",
                 (
                     factor_id, item.factor_name, item.category, item.description,
                     item.source, source_detail,
-                    batch_id, item.mined_by, item.mined_at or None, item.miner_config_hash,
-                    item.expression, json.dumps([]), eval_provider, eval_qlib_version,
-                    json.dumps(eval_fields),
+                    batch_id, item.mined_by, _parse_timestamp(item.mined_at), item.miner_config_hash,
+                    item.expression, [],
                     item.author or registered_by, item.expected_direction, item.forward_period,
-                    item.theoretical_basis, item.reference, json.dumps(item.tags),
+                    item.theoretical_basis, item.reference, item.tags,
                     item.rebalance_frequency, item.computation_cost_hint, item.license,
                 ),
             )
@@ -263,7 +259,7 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
     Replaces the factor_ic_metrics row. Optional ic_series populates
     factor_ic_timeseries. Idempotent on (factor_name, stock_pool, batch_id).
     """
-    from backend.core.db import _connection, execute, execute_one, execute_values
+    from backend.core.db import execute, execute_one, execute_values, transaction
 
     batch_id = _validate_batch_id(body.batch_id)
 
@@ -297,7 +293,7 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
         "INSERT INTO factor_ic_metrics ("
         "factor_name, stock_pool, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
         "symbol_count, date_count, total_values, ingest_batch_id, computed_at"
-        ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(NULLIF(%s, ''), datetime('now'))) "
+        ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW())) "
         "ON CONFLICT (factor_name, stock_pool) DO UPDATE SET "
         "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
         "ic_positive_ratio=EXCLUDED.ic_positive_ratio, "
@@ -307,26 +303,24 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
         (
             factor_name, body.stock_pool, body.ic_mean, body.ic_std, body.ic_ir,
             body.ic_positive_ratio, body.symbol_count, body.date_count, body.total_values,
-            batch_id, body.computed_at,
+            batch_id, _parse_timestamp(body.computed_at),
         ),
     )
 
     series_written = 0
     if body.ic_series:
         rows = [
-            (factor_name, body.stock_pool, p.date, float(p.ic_value))
+            (factor_name, body.stock_pool, _parse_date(p.date), float(p.ic_value))
             for p in body.ic_series
         ]
-        with _connection() as conn:
-            with conn.cursor() as cur:
-                execute_values(
-                    cur,
-                    "INSERT INTO factor_ic_timeseries (factor_name, stock_pool, date, ic_value) "
-                    "VALUES %s ON CONFLICT (factor_name, stock_pool, date) DO UPDATE SET ic_value=EXCLUDED.ic_value",
-                    rows,
-                    page_size=5000,
-                )
-            conn.commit()
+        with transaction() as conn:
+            execute_values(
+                conn.cursor(),
+                "INSERT INTO factor_ic_timeseries (factor_name, stock_pool, date, ic_value) "
+                "VALUES %s ON CONFLICT (factor_name, stock_pool, date) DO UPDATE SET ic_value=EXCLUDED.ic_value",
+                rows,
+                page_size=5000,
+            )
         series_written = len(rows)
 
     logger.info(

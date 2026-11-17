@@ -3,7 +3,6 @@
 Serves frontend + factor/system API routes.
 """
 
-import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -16,12 +15,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-# Load .env from project root
+# Load .env from project root. Real process/container env wins over the file.
 env_path = Path(__file__).resolve().parent.parent.parent
-load_dotenv(env_path / ".env", override=True)
+load_dotenv(env_path / ".env", override=False)
 
 # Structured logging (JSON in production, readable in dev)
-from backend.core.logging import setup_structured_logging
+from backend.core.logging import setup_structured_logging  # noqa: E402
 
 use_json = os.getenv("LOG_FORMAT", "text").lower() == "json"
 setup_structured_logging(level="INFO", json_format=use_json)
@@ -38,64 +37,22 @@ PORT = int(os.getenv("DASHBOARD_PORT", "8200"))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from backend.core.db import close, init_schema
-    from backend.factors.market_data import (
-        QlibStoreUnavailable,
-        is_compute_enabled,
-        provider_uri,
-    )
+    from backend.core.db import close, init_pool, init_schema
 
-    compute_enabled = is_compute_enabled()
-    logger.info("Compute: %s", "enabled" if compute_enabled else "disabled (COMPUTE_ENABLED=false)")
-
-    db_ok = init_schema()
-    if db_ok:
-        logger.info("SQLite initialized and ready")
-    else:
-        logger.warning("SQLite not available")
-
-    # Run database migrations (moved from import-time to lifespan — M1)
     try:
-        from backend.factors.routes import _run_migrations
-        _run_migrations()
-        logger.info("Factor migrations applied")
+        init_pool()
+        if init_schema():
+            logger.info("PostgreSQL initialized and ready")
+        else:
+            logger.error("PostgreSQL schema initialization failed")
     except Exception as e:
-        logger.warning(f"Factor migration skipped: {e}")
+        logger.error("PostgreSQL unavailable: %s", e)
 
     from backend.system.health import start_health_monitor
     start_health_monitor()
 
-    # The reclaimer owns in-process compute job bookkeeping. Skip it on cloud
-    # where there is no compute, no thread pool, and nothing to reclaim.
-    _reclaimer_stop = asyncio.Event()
-
-    async def _reclaim_stale_tasks_bg():
-        while not _reclaimer_stop.is_set():
-            try:
-                from backend.factors.routes_compute import reclaim_stale_compute_jobs
-                reclaimed_jobs = reclaim_stale_compute_jobs()
-                if reclaimed_jobs:
-                    logger.warning("Reclaimed %d stale compute job(s)", reclaimed_jobs)
-            except Exception as e:
-                logger.warning(f"Stale compute reclaimer error: {e}")
-            await asyncio.sleep(60)
-
-    _reclaimer_task: asyncio.Task | None = None
-    if compute_enabled:
-        _reclaimer_task = asyncio.create_task(_reclaim_stale_tasks_bg())
-        try:
-            uri = provider_uri()
-            logger.info("Qlib data store: %s", uri)
-        except QlibStoreUnavailable as e:
-            logger.warning("Qlib data store unavailable: %s", e)
-    else:
-        logger.info("Stale compute reclaimer disabled")
-
     logger.info("AlphaForge Dashboard started")
     yield
-    _reclaimer_stop.set()
-    if _reclaimer_task is not None:
-        _reclaimer_task.cancel()
     logger.info("AlphaForge Dashboard shutdown")
     close()
 
@@ -276,25 +233,23 @@ def live():
 
 @app.get("/health/ready")
 def ready():
-    """Readiness probe: dependencies are reachable and the registry can serve.
-
-    Returns 200 only when:
-    - SQLite is reachable and the schema is initialized
-    - Qlib data store is reachable (when COMPUTE_ENABLED=true)
+    """Readiness probe: PostgreSQL is reachable and the schema exists.
 
     Suitable for Kubernetes readiness probe — failing this takes the pod
     out of the load balancer until the underlying issue clears.
     """
     from backend.core.db import is_available, query
-    from backend.factors import market_data
 
     checks: dict = {}
 
     if not is_available():
-        checks["database"] = {"status": "down", "detail": "SQLite not initialized"}
+        checks["database"] = {"status": "down", "detail": "PostgreSQL not reachable"}
     else:
         try:
-            row = query("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'")
+            row = query(
+                "SELECT COUNT(*) AS n FROM information_schema.tables "
+                "WHERE table_schema = current_schema()"
+            )
             checks["database"] = {
                 "status": "ok",
                 "tables": int(row[0]["n"]) if row else 0,
@@ -302,23 +257,10 @@ def ready():
         except Exception as e:
             checks["database"] = {"status": "down", "error": str(e)}
 
-    if market_data.is_compute_enabled():
-        try:
-            uri = market_data.provider_uri()
-            checks["qlib_store"] = {"status": "ok", "provider_uri": uri}
-        except market_data.QlibStoreUnavailable as e:
-            checks["qlib_store"] = {"status": "down", "error": str(e)}
-    else:
-        checks["qlib_store"] = {"status": "skipped", "reason": "COMPUTE_ENABLED=false"}
-
-    # "ok" and "skipped" both count as healthy — only "down" triggers 503.
-    # A "skipped" check is intentional (the operator turned the feature off),
-    # whereas a "down" check is unexpected and needs attention.
-    all_ok = all(c.get("status") in ("ok", "skipped") for c in checks.values())
+    all_ok = all(c.get("status") == "ok" for c in checks.values())
     payload = {
         "status": "ok" if all_ok else "degraded",
         "version": "2.0.0",
-        "compute_enabled": market_data.is_compute_enabled(),
         "checks": checks,
     }
     if all_ok:
@@ -330,12 +272,7 @@ def ready():
 # Include API routes
 # ═══════════════════════════════════════════════════════════
 
-# Initialize DB schema before importing routes that depend on tables
-from backend.core.db import init_schema as _init_db
-
-_init_db()
-
-# Factor mining/testing API
+# Factor registry API
 try:
     from backend.factors.routes import router as factor_router
     app.include_router(factor_router)

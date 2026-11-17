@@ -15,7 +15,6 @@ import time
 
 import pytest
 
-
 # ── Pure helpers ──
 
 
@@ -56,7 +55,7 @@ class TestResolveToken:
 
     def test_env_token_wins(self, monkeypatch):
         monkeypatch.setenv("ALPHAFORGE_API_TOKEN", "devsecret")
-        from backend.auth_tokens import resolve_token, ALL_SCOPES
+        from backend.auth_tokens import ALL_SCOPES, resolve_token
         ident = resolve_token("Bearer devsecret")
         assert ident.source == "env"
         assert ident.project_name == "env-token"
@@ -91,8 +90,9 @@ def require_token(monkeypatch, clean_env):
 
 @pytest.fixture
 def client_auth_off(clean_env):
-    from backend.dashboard.app import app
     from fastapi.testclient import TestClient
+
+    from backend.dashboard.app import app
 
     with TestClient(app) as c:
         yield c
@@ -100,8 +100,9 @@ def client_auth_off(clean_env):
 
 @pytest.fixture
 def client_auth_on(require_token):
-    from backend.dashboard.app import app
     from fastapi.testclient import TestClient
+
+    from backend.dashboard.app import app
 
     with TestClient(app) as c:
         yield c
@@ -177,9 +178,9 @@ def fresh_token_store():
     from backend.auth_tokens import _get_store
     from backend.core.db import execute
 
-    execute("DELETE FROM api_tokens WHERE project_name LIKE 'token_test_%'")
+    execute("DELETE FROM api_tokens WHERE project_name LIKE %s", ("token_test_%",))
     yield _get_store()
-    execute("DELETE FROM api_tokens WHERE project_name LIKE 'token_test_%'")
+    execute("DELETE FROM api_tokens WHERE project_name LIKE %s", ("token_test_%",))
 
 
 class TestTokenStore:

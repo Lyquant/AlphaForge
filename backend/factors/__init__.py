@@ -1,8 +1,6 @@
-"""Factors — factor computation, evaluation, and research.
+"""Factors — registry, ingest, monitoring and API routers.
 
 Modules:
-- market_data.py: Qlib access layer (universe, calendar, expressions)
-- evaluation.py: Qlib-backed factor evaluation
-- seed.py: Alpha158 starter factor set
+- seed.py: Alpha158 demo factor set (static expressions)
 - routes*.py: API routers
 """

@@ -9,7 +9,7 @@ shape varies by project. The contract AlphaForge expects is:
     "factors": [
       {
         "factor_name": "<unique>",
-        "expression":  "<Qlib expression>",
+        "expression":  "<factor expression>",
         "category":    "<momentum|reversal|...>",
         "source":      "alphagpt" | "alphagen" | "qlib" | ...,
         "mined_by":    "<project or model>",
@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -120,7 +121,7 @@ def main(argv: list[str]) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
-    token = args.token
+    token = args.token or os.environ.get("ALPHAFORGE_API_TOKEN")
     factors = load_factors(args.factors_json)
     batch_id = args.batch_id or str(uuid.uuid4())
     result = push_batch(args.url, token, factors, batch_id=batch_id)

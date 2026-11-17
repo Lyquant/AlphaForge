@@ -2,8 +2,8 @@
 
 Provides GET/PUT for the platform-wide settings stored in the
 `system_settings` table. Sections:
-- factor: compute pool, analysis defaults, monitoring, notifications
-- system: timeouts, cleanup policies
+- factor: defaults, monitoring, notifications
+- system: cleanup policies
 
 All settings merge DB-stored values with code defaults as fallback.
 """
@@ -29,22 +29,13 @@ router = APIRouter(prefix="/api/system/settings", tags=["system-settings"])
 # ---------------------------------------------------------------------------
 
 _DEFAULT_FACTOR: dict[str, Any] = {
-    "compute_pool_workers": 2,
-    "analysis_pool_workers": 3,
-    "compute_job_timeout_seconds": 1800,
     "defaults": {
         "max_symbols_per_pool": 5000,
         "max_factors_per_query": 50,
-        "max_analysis_symbols": 100,
         "default_lookback_years": 2,
         "default_factor_limit": 200,
         "default_stock_pool": "",
         "default_forward_period": 1,
-        "default_periods": "1M,3M,6M,1Y",
-        "default_ic_bins": 12,
-        "default_ic_bin_range": [-0.1, 0.1],
-        "default_n_groups": 5,
-        "default_community_top_n": 30,
     },
     "feature_flags": {
         "enable_industry_neutral": True,
@@ -66,10 +57,7 @@ _DEFAULT_FACTOR: dict[str, Any] = {
 }
 
 _DEFAULT_SYSTEM: dict[str, Any] = {
-    "compute_job_timeout_seconds": 1800,
     "cleanup_policies": {
-        "compute_log_retention_days": 30,
-        "analysis_job_retention_days": 90,
         "minute_data_retention_days": 90,
         "daily_data_retention_days": 3650,
     },
@@ -90,9 +78,6 @@ class FeatureFlags(BaseModel):
 
 
 class FactorSettings(BaseModel):
-    compute_pool_workers: int = Field(default=2, ge=1, le=8)
-    analysis_pool_workers: int = Field(default=3, ge=1, le=8)
-    compute_job_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
     defaults: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["defaults"]))
     feature_flags: FeatureFlags = Field(default_factory=FeatureFlags)
     monitoring: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["monitoring"]))
@@ -101,14 +86,11 @@ class FactorSettings(BaseModel):
 
 
 class CleanupPolicies(BaseModel):
-    compute_log_retention_days: int = 30
-    analysis_job_retention_days: int = 90
     minute_data_retention_days: int = 90
     daily_data_retention_days: int = 3650
 
 
 class SystemSettings(BaseModel):
-    compute_job_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
     cleanup_policies: CleanupPolicies = Field(default_factory=CleanupPolicies)
 
 
@@ -159,7 +141,7 @@ def _save_section(key: str, value: dict) -> None:
         "INSERT INTO system_settings (key, value, updated_at) "
         "VALUES (%s, %s, %s) "
         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
-        (key, json.dumps(value), _ts()),
+        (key, value, _ts()),
     )
 
 
@@ -171,8 +153,8 @@ def _save_section(key: str, value: dict) -> None:
 async def get_settings():
     """Return all settings sections."""
     return AllSettings(
-        factor=_get_section("factor"),
-        system=_get_section("system"),
+        factor=FactorSettings(**_get_section("factor")),
+        system=SystemSettings(**_get_section("system")),
     )
 
 
@@ -199,8 +181,8 @@ async def update_settings(body: SettingsUpdate):
     logger.info("System settings updated: %s", {k: v for k, v in updated.items() if v})
 
     return AllSettings(
-        factor=_get_section("factor"),
-        system=_get_section("system"),
+        factor=FactorSettings(**_get_section("factor")),
+        system=SystemSettings(**_get_section("system")),
     )
 
 

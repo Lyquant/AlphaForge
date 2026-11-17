@@ -62,6 +62,6 @@ timescaledb.control
 tsl/
 .deploy.env
 
-# SQLite runtime database (local data, not source)
+# Local runtime data / exports (not source)
 data/
 !data/.gitkeep

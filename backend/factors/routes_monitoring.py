@@ -1,9 +1,9 @@
-"""Factor advanced routes — factor monitoring, schedules, alerts."""
+"""Factor monitoring routes — drift checks, alerts, schedules."""
 
-import json
+import contextlib
 import logging
+from statistics import pstdev
 
-import numpy as np
 from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
@@ -21,11 +21,10 @@ def _grade_health(ic_values: list[float], window: int) -> dict:
     Both /monitoring/check and /monitoring/overview call this, so the
     thresholds and sign-flip rule can never drift apart.
     """
-    hist = float(np.mean(ic_values))
+    hist = sum(ic_values) / len(ic_values)
     recent = ic_values[-window:] if len(ic_values) > window else ic_values
-    arr = np.asarray(recent, dtype=float)
-    recent_mean = float(arr.mean())
-    recent_std = float(arr.std())
+    recent_mean = sum(recent) / len(recent)
+    recent_std = pstdev(recent) if len(recent) > 1 else 0.0
 
     drift = recent_mean - hist
     drift_pct = abs(drift) / (abs(hist) + 1e-8)
@@ -43,12 +42,12 @@ def _grade_health(ic_values: list[float], window: int) -> dict:
         "recent_ic": recent_mean,
         "recent_std": recent_std,
         "icir": recent_mean / recent_std if recent_std > 1e-12 else 0.0,
-        "positive_ratio": float((arr > 0).mean()) if arr.size else 0.0,
+        "positive_ratio": sum(1 for v in recent if v > 0) / len(recent) if recent else 0.0,
         "ic_drift": drift,
         "ic_drift_pct": drift_pct,
         "sign_flip": sign_flip,
         "status": status,
-        "n_recent": int(arr.size),
+        "n_recent": len(recent),
     }
 
 
@@ -56,7 +55,8 @@ def _load_ic_values(factor_name: str, stock_pool: str) -> list[float]:
     from backend.core.db import query
 
     rows = query(
-        "SELECT ic_value FROM factor_ic_timeseries WHERE factor_name = %s AND stock_pool = %s ORDER BY date",
+        "SELECT ic_value FROM factor_ic_timeseries "
+        "WHERE factor_name = %s AND stock_pool = %s AND ic_value IS NOT NULL ORDER BY date",
         (factor_name, stock_pool),
     )
     return [float(r["ic_value"]) for r in (rows or [])]
@@ -77,7 +77,7 @@ def check_factor_health(
 
     graded = _grade_health(ic_values, lookback)
     historical_ic = graded["historical_ic"]
-    historical_std = float(np.std(ic_values))
+    historical_std = pstdev(ic_values) if len(ic_values) > 1 else 0.0
     recent_ic = graded["recent_ic"]
     ic_drift = graded["ic_drift"]
     ic_drift_pct = graded["ic_drift_pct"]
@@ -98,7 +98,7 @@ def check_factor_health(
         execute(
             "INSERT INTO factor_monitoring_log (factor_name, stock_pool, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, json.dumps(alerts)),
+            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, alerts),
         )
     except Exception as e:
         logger.debug(f"Monitoring log insert failed: {e}")
@@ -147,14 +147,12 @@ def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60
     if ic_drift_pct > 0.5:
         alerts.append(f"IC drift {ic_drift_pct:.0%}: {ic_drift:.4f}")
 
-    try:
+    with contextlib.suppress(Exception):
         execute(
             "INSERT INTO factor_monitoring_log (factor_name, stock_pool, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, json.dumps(alerts)),
+            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, alerts),
         )
-    except Exception:
-        pass
 
     # Send notification for warning/critical
     if status in ("warning", "critical"):
@@ -238,7 +236,7 @@ def list_monitored_factors(
             "recent_ic_mean": round(float(r["recent_ic_mean"]), 4) if r["recent_ic_mean"] else None,
             "historical_ic_mean": round(float(r["historical_ic_mean"]), 4) if r["historical_ic_mean"] else None,
             "ic_drift": round(float(r["ic_drift"]), 4) if r["ic_drift"] else None,
-            "alerts": json.loads(r["alerts"]) if isinstance(r["alerts"], str) else (r["alerts"] or []),
+            "alerts": r["alerts"] or [],
         })
 
     # Also include factors without monitoring logs but with IC data
@@ -283,7 +281,8 @@ def monitoring_overview(
 
     rows = query(
         "SELECT factor_name, stock_pool, date, ic_value FROM factor_ic_timeseries "
-        "WHERE (%s = '' OR stock_pool = %s) ORDER BY factor_name, stock_pool, date",
+        "WHERE ic_value IS NOT NULL AND (%s = '' OR stock_pool = %s) "
+        "ORDER BY factor_name, stock_pool, date",
         (market, market),
     )
 
@@ -294,9 +293,8 @@ def monitoring_overview(
     factors = []
     for (fname, pool), rs in groups.items():
         values = [float(r["ic_value"]) for r in rs]
-        arr = np.asarray(values, dtype=float)
-        hist_mean = float(arr.mean())
-        hist_std = float(arr.std())
+        hist_mean = sum(values) / len(values)
+        hist_std = pstdev(values) if len(values) > 1 else 0.0
 
         win_stats: dict[str, dict] = {}
         drift: dict[str, float] = {}
@@ -324,14 +322,14 @@ def monitoring_overview(
             "ic_mean": round(hist_mean, 4),
             "ic_std": round(hist_std, 4),
             "icir": round(hist_mean / hist_std, 3) if hist_std > 1e-12 else 0.0,
-            "positive_ratio": round(float((arr > 0).mean()), 3),
+            "positive_ratio": round(sum(1 for v in values if v > 0) / len(values), 3),
             "windows": win_stats,
             "drift": drift,
             "sign_flip": flips,
             "status": worst,
         })
 
-    factors.sort(key=lambda f: (-_STATUS_RANK.get(f["status"], 0), f["factor_name"]))
+    factors.sort(key=lambda f: (-_STATUS_RANK.get(str(f["status"]), 0), f["factor_name"]))
     return {"factors": factors, "total": len(factors), "windows": window_list}
 
 
@@ -383,7 +381,7 @@ def monitoring_history(
             "historical_ic_mean": round(float(r["historical_ic_mean"]), 4) if r["historical_ic_mean"] is not None else None,
             "ic_drift": round(float(r["ic_drift"]), 4) if r["ic_drift"] is not None else None,
             "status": r["status"],
-            "alerts": json.loads(r["alerts"]) if isinstance(r["alerts"], str) else (r["alerts"] or []),
+            "alerts": r["alerts"] or [],
         })
     return {"factor_name": factor_name, "history": results, "total": len(results)}
 
@@ -404,7 +402,7 @@ def schedule_monitoring(
     checks all factors with IC data, and records alerts for
     warning/critical factors.
     """
-    from datetime import datetime
+    from datetime import UTC, datetime
 
     from backend.core.db import transaction
 
@@ -414,7 +412,8 @@ def schedule_monitoring(
         raise HTTPException(status_code=400, detail="alert_threshold must be 'warning' or 'critical'")
 
     # Store schedule in DB
-    schedule_id = f"sched-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    now = datetime.now(UTC)
+    schedule_id = f"sched-{now.strftime('%Y%m%d%H%M%S')}"
     schedule = {
         "id": schedule_id,
         "frequency": frequency,
@@ -422,30 +421,25 @@ def schedule_monitoring(
         "stock_pool": stock_pool,
         "lookback": lookback,
         "alert_threshold": alert_threshold,
-        "created_at": datetime.now().isoformat(),
+        "created_at": now.isoformat(),
         "active": True,
     }
 
     try:
         with transaction() as conn:
-            cur = conn.cursor()
-            cur.execute(
+            conn.execute(
                 "INSERT INTO monitoring_schedules (id, frequency, time_utc, stock_pool, lookback, alert_threshold, created_at, active) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (id) DO UPDATE SET frequency=%s, time_utc=%s, stock_pool=%s, lookback=%s, alert_threshold=%s, active=%s",
-                (schedule_id, frequency, time_utc, stock_pool, lookback, schedule["created_at"], True,
+                (schedule_id, frequency, time_utc, stock_pool, lookback, alert_threshold, now, True,
                  frequency, time_utc, stock_pool, lookback, alert_threshold, True),
             )
-            conn.commit()
-            cur.close()
     except Exception as e:
         logger.warning(f"Could not create monitoring schedule: {e}")
 
     # Also run an immediate check
-    try:
+    with contextlib.suppress(Exception):
         check_all_factors_health(stock_pool, lookback)
-    except Exception:
-        pass
 
     return {"status": "scheduled", "schedule": schedule, "message": f"Monitoring scheduled: {frequency} at {time_utc} UTC"}
 
@@ -471,7 +465,7 @@ def delete_monitoring_schedule(schedule_id: str):
         execute("UPDATE monitoring_schedules SET active = FALSE WHERE id = %s", (schedule_id,))
         return {"status": "deleted", "schedule_id": schedule_id}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.post("/monitoring/alerts/acknowledge")

@@ -1,18 +1,15 @@
 [project]
 name = "alphaforge"
 version = "2.0.0"
-description = "Cross-project factor registry and management UI, fronting Qlib"
+description = "Standalone cross-project factor registry and management UI"
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    # Core
     "fastapi>=0.104.0",
     "uvicorn[standard]>=0.24.0",
     "pydantic>=2.0.0",
     "python-dotenv>=1.0.0",
-    # Data + computation (Qlib owns both; pandas/numpy are used directly too)
-    "pandas>=2.0.0",
-    "numpy>=1.24.0",
-    "pyqlib>=0.9.7",
+    "psycopg[binary]>=3.2,<4",
+    "psycopg-pool>=3.2,<4",
 ]
 
 [project.optional-dependencies]
@@ -21,6 +18,7 @@ dev = [
     "mypy>=1.5.0",
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
+    "httpx>=0.27.0",
     "pre-commit>=3.5.0",
 ]
 
@@ -35,6 +33,7 @@ ignore = [
     "E501",   # line-length
     "F841",   # unused variable (common in ML code)
     "E722",   # bare except
+    "B008",   # FastAPI Depends() in defaults
 ]
 
 [tool.ruff.lint.isort]

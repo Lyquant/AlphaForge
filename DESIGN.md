@@ -5,7 +5,7 @@
 
 ## Design Philosophy
 
-Data-center style dashboard for a cross-project factor registry. Clean and information-dense, built as a Vue 3 single-page app; the backend is a thin API over Qlib (local mode) or a metadata store (cloud mode).
+Data-center style dashboard for a cross-project factor registry. Clean and information-dense, built as a Vue 3 single-page app; the backend is a thin API over a PostgreSQL metadata store.
 
 ## Color System
 
@@ -79,11 +79,11 @@ Data-center style dashboard for a cross-project factor registry. Clean and infor
 
 | Page | Route | Description |
 |------|-------|-------------|
-| Factors | `/factors` | 因子列表与筛选、因子详情（表达式、IC/ICIR、IC 曲线、衰减、多空）、新建/编辑表达式、触发本地 compute |
-| 因子健康 | `/health` | 各因子 IC 漂移状态、告警与确认（仅 COMPUTE_ENABLED=true 时有数据） |
-| Settings | `/settings` | 因子与系统设置、Qlib 数据集状态、组件健康 |
+| Factors | `/factors` | 因子列表与筛选、因子详情（表达式、已推送的 IC/ICIR/覆盖度、IC 时序、健康）、新建/编辑表达式 |
+| 因子健康 | `/health` | 各因子 IC 漂移状态、告警与确认（数据来自挖掘侧推送的 IC 时序） |
+| Settings | `/settings` | 因子与系统设置、PostgreSQL 状态、组件健康 |
 
-When the deployment is in cloud mode (`COMPUTE_ENABLED=false`), the navigation should hide local-compute actions (run compute, decay analysis, on-demand monitoring) since those endpoints return 404.
+The registry never evaluates expressions locally: IC summaries and series arrive through the ingest API, and every page reads from PostgreSQL.
 
 ## API Endpoints
 
@@ -97,12 +97,11 @@ Auth is via `Authorization: Bearer <token>`. The full list is `GET /openapi.json
 | `GET /api/factor/{name}` | 详情 + IC 摘要 | read |
 | `PUT /api/factor/{name}/ic` | IC 摘要推送（幂等） | ingest |
 | `PATCH/DELETE /api/factor/{name}/...` | 状态 / tier / 软删 | register |
-| `/api/factor/compute/...` | 本地 Qlib 重算（仅本地模式） | — |
-| `/api/factor/monitoring/...` | IC 漂移监控（仅本地模式） | — |
+| `/api/factor/monitoring/...` | IC 漂移监控（读已推送的 IC 时序） | read / register |
 | `/api/system/health` | 健康 | read |
 | `/api/system/settings` | 平台设置 | read / register |
 
-Notable shapes: factor registration takes **query parameters** (`factor_name`, `expression`, `category`, `description`, `processors`) rather than a JSON body; the universe parameter is a **Qlib market** (`all` / `stocks` / `csi300`), not a stock pool.
+Notable shapes: factor registration takes **query parameters** (`factor_name`, `expression`, `category`, `description`, `processors`) rather than a JSON body; the universe is a **market group** (`all` / `stocks` / `csi300`) supplied by the mining side when it pushes IC.
 
 ## Technical Constraints
 
@@ -110,7 +109,7 @@ Notable shapes: factor registration takes **query parameters** (`factor_name`, `
 - ECharts is bundled, not loaded from a CDN
 - FastAPI serves the built SPA as static files and the JSON API under `/api/*`
 - Auth is a Bearer token (per-project); `REQUIRE_API_TOKEN=false` keeps the SPA working in dev without a token, set `true` for cloud
-- Auto-refresh on operation pages (compute progress, monitoring) — only meaningful in local mode
+- Auto-refresh on the health page and the detail panel
 - Mobile responsive with overlay sidebar
 
 ## Authentication

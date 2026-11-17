@@ -263,7 +263,7 @@ onMounted(load)
           <tr v-else-if="!filtered.length"><td colspan="9" class="empty">
             <div class="empty-state">
               <p class="empty-title">No factor health data</p>
-              <p>计算一个因子后这里才有健康数据 — compute a factor's IC series (Compute page) and its decay windows, drift and check history appear here.</p>
+              <p>IC 时序由挖掘侧通过 ingest API 推送 — push an IC series with PUT /api/factor/&lt;name&gt;/ic and its drift windows and check history appear here.</p>
               <p v-if="rows.length" class="muted">No factor matches the current search / status filter.</p>
             </div>
           </td></tr>

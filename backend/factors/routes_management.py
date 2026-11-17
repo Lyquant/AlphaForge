@@ -1,6 +1,6 @@
 """Factor management routes — filter presets, favorites, change log, custom factors."""
 
-import json
+import contextlib
 import logging
 import uuid
 
@@ -8,41 +8,6 @@ from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-
-# ── Migrations ─────────────────────────────────────────────────────────
-
-def _run_migrations():
-    """Create tables used by management routes if they don't exist."""
-    from backend.core.db import query, transaction
-
-    for name, sql in [
-        ("factor_filter_presets", """
-            CREATE TABLE IF NOT EXISTS factor_filter_presets (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
-                filters JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"""),
-        ("factor_favorites", """
-            CREATE TABLE IF NOT EXISTS factor_favorites (
-                factor_name TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT 'default',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                PRIMARY KEY (factor_name, user_id)
-            )"""),
-    ]:
-        try:
-            query(f"SELECT 1 FROM {name} LIMIT 1")
-        except Exception:
-            try:
-                with transaction() as conn:
-                    cur = conn.cursor()
-                    cur.execute(sql)
-                    conn.commit()
-                    cur.close()
-            except Exception as e:
-                logging.getLogger(__name__).warning(f"Migration failed for {name}: {e}")
-
-
-_run_migrations()
 
 
 # ── Research Notes ─────────────────────────────────────────────────
@@ -55,7 +20,7 @@ _run_migrations()
 def create_filter_preset(name: str, filters: dict):
     from backend.core.db import execute
     pid = str(uuid.uuid4())[:8]
-    execute("INSERT INTO factor_filter_presets (id, name, filters) VALUES (%s, %s, %s)", (pid, name, json.dumps(filters)))
+    execute("INSERT INTO factor_filter_presets (id, name, filters) VALUES (%s, %s, %s)", (pid, name, filters))
     return {"id": pid, "name": name, "status": "created"}
 
 
@@ -67,7 +32,7 @@ def list_filter_presets():
     for r in rows or []:
         presets.append({
             "id": r["id"], "name": r["name"],
-            "filters": json.loads(r["filters"]) if isinstance(r["filters"], str) else r["filters"],
+            "filters": r["filters"] or {},
             "created_at": str(r["created_at"]) if r.get("created_at") else None,
         })
     return {"presets": presets}
@@ -109,10 +74,8 @@ def get_factor_change_log(factor_name: str, limit: int = 50):
 @router.post("/favorites/{factor_name}")
 def add_favorite(factor_name: str, user_id: str = "default"):
     from backend.core.db import execute
-    try:
+    with contextlib.suppress(Exception):
         execute("INSERT INTO factor_favorites (factor_name, user_id) VALUES (%s, %s)", (factor_name, user_id))
-    except Exception:
-        pass
     return {"factor_name": factor_name, "status": "added"}
 
 

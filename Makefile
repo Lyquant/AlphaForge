@@ -1,81 +1,68 @@
 # AlphaForge - Makefile
 #
-# Factor registry and management UI, fronting Qlib. Two deployment modes:
-#   local: full Qlib compute (default)
-#   cloud: metadata + REST ingest only (no Qlib in the image)
-#
-# Local runs inside the Qlib project's virtualenv, which already carries pyqlib:
-#   QLIB_VENV ?= /Users/lx/quant/Qlib/.venv
+# Standalone factor registry backed by PostgreSQL.
 #
 # Usage:
-#   make install         Install this project's dependencies into the venv
-#   make dev-backend     Start the backend (port 8200); COMPUTE_ENABLED defaults to true
-#   make dev-cloud       Start in cloud mode (COMPUTE_ENABLED=false); no Qlib needed
+#   make install         Create .venv and install dependencies
+#   make db-init         Create the PostgreSQL schema (idempotent)
+#   make dev-backend     Start the backend on :8200
 #   make seed            Register the Alpha158 demo factor set
-#   make build-image     Build the cloud-mode Docker image (no pyqlib)
 #   make lint            Run ruff check
 #   make format          Run ruff format + fix
 #   make typecheck       Run mypy
 #   make check           lint + typecheck
-#   make test            Run pytest
+#   make test            Run pytest against the test database
 #   make test-cov        Run pytest with coverage
 #   make clean           Remove cache files
 
-QLIB_VENV ?= /Users/lx/quant/Qlib/.venv
-PY := $(QLIB_VENV)/bin/python
+PY ?= .venv/bin/python
+DATABASE_URL ?= postgresql://localhost:5432/alphaforge
 
-.PHONY: install dev-backend dev-cloud seed build-image lint format typecheck check test test-cov clean
+.PHONY: install db-init dev-backend seed lint format typecheck check test test-cov clean
 
 # ── Install ──
-# The venv is uv-managed (no pip), and pyqlib is already there.
 
 install:
-	uv pip install --python $(PY) -e ".[dev]"
+	python3 -m venv .venv
+	.venv/bin/pip install -e ".[dev]"
+
+# ── Database ──
+
+db-init:
+	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -c \
+		"from backend.core.db import init_schema; raise SystemExit(0 if init_schema() else 1)"
 
 # ── Development ──
 
-# Local mode: full Qlib. QLIB_PROVIDER_URI must point at a populated binary store.
 dev-backend:
-	PYTHONPATH=. $(PY) -m uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
+	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m uvicorn backend.dashboard.app:app \
+		--host 0.0.0.0 --port 8200 --reload
 
-# Cloud mode: metadata + UI only. No Qlib. Set REQUIRE_API_TOKEN=true and
-# ALPHAFORGE_API_TOKEN=<...> in production.
-dev-cloud:
-	COMPUTE_ENABLED=false REQUIRE_API_TOKEN=true \
-		PYTHONPATH=. $(PY) -m uvicorn backend.dashboard.app:app --host 0.0.0.0 --port 8200 --reload
-
-# Register Qlib's Alpha158 expressions as a demo set (idempotent).
 seed:
-	PYTHONPATH=. $(PY) -m backend.factors.seed
-
-# ── Deployment ──
-
-# Build the cloud-mode Docker image. The image does NOT install pyqlib; it
-# only needs FastAPI + Pydantic + Uvicorn.
-build-image:
-	docker build -t alphaforge:latest .
+	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m backend.factors.seed
 
 # ── Code Quality ──
 
 lint:
-	ruff check backend/
+	$(PY) -m ruff check backend/ scripts/
 
 format:
-	ruff format backend/
-	ruff check --fix backend/
+	$(PY) -m ruff format backend/ scripts/
+	$(PY) -m ruff check --fix backend/ scripts/
 
 typecheck:
-	mypy backend/
+	$(PY) -m mypy backend/
 
 check: lint typecheck
 
 # ── Tests ──
 
 test:
-	$(PY) -m pytest
+	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" $(PY) -m pytest
 
 test-cov:
-	$(PY) -m pytest --cov=backend --cov-report=term-missing
+	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
+		$(PY) -m pytest --cov=backend --cov-report=term-missing
 
 # ── Cleanup ──
 

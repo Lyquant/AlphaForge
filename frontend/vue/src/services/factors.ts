@@ -59,7 +59,7 @@ export const factorsApi = {
     } = {},
   ) => {
     const { include_deleted, ...rest } = params
-    const cleaned = Object.fromEntries(
+    const cleaned: Record<string, string | number | boolean> = Object.fromEntries(
       Object.entries(rest).filter(([_, v]) => v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)),
     )
     if (include_deleted) cleaned.include_deleted = true
@@ -80,17 +80,6 @@ export const factorsApi = {
   submit: (factorName: string) => api.post(`/factor/${encodeURIComponent(factorName)}/submit`),
   review: (factorName: string, decision: 'approve' | 'reject', notes = '') =>
     api.post(`/factor/${encodeURIComponent(factorName)}/review`, null, { params: { decision, notes } }),
-
-  analysis: (factorName: string, market = 'all', forwardPeriod = 1) =>
-    api.get('/factor/analysis', { params: { factor_name: factorName, market, forward_period: forwardPeriod } }),
-  decayHistory: (factorName: string, market = 'all') =>
-    api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, { params: { market } }),
-
-  computeAll: (market = 'all') => api.post('/factor/compute', null, { params: { market } }),
-  computeSingle: (factorName: string, market = 'all') =>
-    api.post('/factor/compute/single', null, { params: { factor_name: factorName, market } }),
-  computeProgress: () => api.get('/factor/compute/progress'),
-  cancelCompute: () => api.post('/factor/compute/cancel'),
 
   monitoring: (market = '', limit = 100) => api.get('/factor/monitoring', { params: { stock_pool: market, limit } }),
   monitoringOverview: (market = '', windows = '20,60,120') =>

@@ -4,8 +4,8 @@ Covers the idempotency contract: same batch_id + same factor set returns prior
 result, same batch_id + different factor set returns 409, IC ingest is a no-op
 when (factor, market, batch_id) was already ingested.
 
-Runs against a real SQLite (the dev DB at data/alphaforge.db). Tests clean up
-their own rows by prefix (`ingest_test_*`).
+Runs against the PostgreSQL test database configured by the root conftest.
+Tests clean up their own rows by prefix (`ingest_test_*`).
 """
 
 from __future__ import annotations
@@ -29,17 +29,10 @@ def client():
 
 def _cleanup(client: TestClient, prefix: str = "ingest_test_") -> None:
     """Wipe rows created by tests so reruns stay clean."""
-    import sqlite3
+    from backend.core.db import execute
 
-    db_path = "data/alphaforge.db"
-    if not os.path.exists(db_path):
-        return
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    for table in ("factor_registry", "factor_ic_metrics", "factor_ic_timeseries", "factor_change_log"):
-        cur.execute(f"DELETE FROM {table} WHERE factor_name LIKE ?", (f"{prefix}%",))
-    conn.commit()
-    conn.close()
+    for table in ("factor_ic_timeseries", "factor_ic_metrics", "factor_change_log", "factor_registry"):
+        execute(f"DELETE FROM {table} WHERE factor_name LIKE %s", (f"{prefix}%",))
 
 
 @pytest.fixture(autouse=True)

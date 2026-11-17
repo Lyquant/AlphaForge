@@ -12,11 +12,16 @@ export interface FactorRow {
   source: string
   factor_type: string
   expression: string
+  formula?: string
   author?: string
   expected_direction?: 'higher_is_long' | 'lower_is_long' | 'neutral'
   forward_period?: number
   submission_status?: 'draft' | 'pending' | 'approved' | 'rejected'
   tags?: string[]
+  theoretical_basis?: string
+  reference?: string
+  reviewer?: string
+  review_notes?: string
   rebalance_frequency?: 'daily' | 'weekly' | 'monthly'
   computation_cost_hint?: 'low' | 'medium' | 'high'
   license?: 'internal' | 'research' | 'third_party'
@@ -38,73 +43,6 @@ export interface FactorMetrics {
   symbol_count: number | null
   date_count: number | null
   computed_at: string | null
-}
-
-// ── Analysis ───────────────────────────────────────────────────────────────
-
-export interface ICStats {
-  ic_mean: number
-  ic_ir: number
-  ic_std: number
-  ic_positive_ratio: number
-  ic_abs_mean: number
-  t_stat: number
-  monotonicity: number
-  quality_score: number
-  ic_min: number
-  ic_max: number
-}
-
-export interface AnalysisResult {
-  factor_name: string
-  market: string
-  category: string
-  formula: string
-  symbol_count: number
-  date_count: number
-  ic_stats: ICStats
-  ic_series: Array<{ date: string; ic: number }>
-  rank_ic_series: Array<{ date: string; ic: number }>
-  ic_histogram: Array<{ bin: string; count: number }>
-  decay: Array<{ lag: number; ic: number | null }>
-  period_stats: Array<{ period: string; ic: number; ir: number; rankIC: number }>
-  nav: Array<{ date: string; LS: number }>
-  ls_cumulative: Array<{ date: string; ls_return: number; cumulative: number }>
-  group_summary: Array<{ group: string; mean_return: number; annualized: number; sharpe: number }>
-  stats: {
-    total_dates: number
-    mean_ls_return: number
-    ls_annualized: number
-    ls_sharpe: number
-    max_drawdown: number
-  }
-  computed_at: string | null
-}
-
-export interface DecayPoint {
-  period: number
-  ic_mean: number
-  rank_ic_mean: number
-  n_dates: number
-}
-
-// ── Compute ────────────────────────────────────────────────────────────────
-
-export interface ComputeLog {
-  ts: string
-  msg: string
-}
-
-export interface ComputeState {
-  status: string
-  progress: number
-  total: number
-  computed: number
-  error: string | null
-  task_id?: string
-  logs: ComputeLog[]
-  phases?: Record<string, { current: number; done: boolean }>
-  last_computed_at?: string | null
 }
 
 // ── Monitoring ─────────────────────────────────────────────────────────────

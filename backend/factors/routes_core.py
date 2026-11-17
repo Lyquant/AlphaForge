@@ -1,11 +1,12 @@
 """Factor core routes — list, register, detail, delete, status."""
 
+import contextlib
 import json
 import logging
 import uuid
 from datetime import datetime
+from typing import Any
 
-import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from backend.auth_tokens import SCOPE_REGISTER, current_project, require_scope
@@ -22,6 +23,17 @@ from backend.factors.services import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _json_list(value) -> list:
+    """Normalise a JSONB list column that may still arrive as a string."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return value or []
 
 
 @router.get("/")
@@ -86,8 +98,8 @@ def list_factors(
     if q.strip():
         like = f"%{q.strip()}%"
         conds.append(
-            "(factor_name LIKE %s OR description LIKE %s OR tags LIKE %s "
-            "OR theoretical_basis LIKE %s OR reference LIKE %s OR author LIKE %s)"
+            "(factor_name ILIKE %s OR description ILIKE %s OR tags::text ILIKE %s "
+            "OR theoretical_basis ILIKE %s OR reference ILIKE %s OR author ILIKE %s)"
         )
         params.extend([like] * 6)
 
@@ -124,7 +136,7 @@ def list_factors(
             "expected_direction": r.get("expected_direction") or "higher_is_long",
             "forward_period": int(r.get("forward_period") or 1),
             "submission_status": r.get("submission_status") or "pending",
-            "tags": json.loads(r.get("tags") or "[]"),
+            "tags": _json_list(r.get("tags")),
             "rebalance_frequency": r.get("rebalance_frequency") or "daily",
             "computation_cost_hint": r.get("computation_cost_hint") or "low",
             "license": r.get("license") or "internal",
@@ -155,15 +167,13 @@ def register_factor(
     license: str = "internal",
     _=Depends(require_scope(SCOPE_REGISTER)),
 ):
-    """Register a new factor with its Qlib expression and submission metadata.
+    """Register a new factor with its expression and submission metadata.
 
-    An expression is only meaningful against a field set, so it is checked here
-    against what this store can serve. A factor authored elsewhere then fails at
-    registration with the offending field named, instead of returning no data at
-    compute time.
+    The registry does not evaluate expressions, so only the shape is checked:
+    non-empty and containing at least one `$field` reference. Field-set
+    validation is the mining side's responsibility.
     """
     from backend.core.db import execute, execute_one
-    from backend.factors import market_data
 
     if not expression.strip():
         raise HTTPException(status_code=400, detail="expression must not be empty")
@@ -179,18 +189,6 @@ def register_factor(
     if license not in LICENSES:
         raise HTTPException(status_code=400, detail=f"license must be one of {LICENSES}")
 
-    # Field validation: on cloud (no Qlib store) store_fields() returns [] and
-    # unknown_fields() short-circuits to []. Local dev with Qlib configured
-    # will reject expressions referencing fields the store cannot serve.
-    missing = market_data.unknown_fields(expression)
-    if missing:
-        raise HTTPException(
-            status_code=400,
-            detail=f"expression reads fields this store does not have: "
-                   f"{', '.join('$' + f for f in missing)}. "
-                   f"Available: {', '.join('$' + f for f in market_data.store_fields())}",
-        )
-
     existing = execute_one("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
     if existing:
         return {"status": "exists", "factor_name": factor_name, "id": existing["factor_id"]}
@@ -199,32 +197,24 @@ def register_factor(
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
     factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
     registered_by = current_project(request) or current_user()
-    source_detail = json.dumps({
+    source_detail = {
         "source_type": source,
         "registered_at": datetime.now().isoformat(),
         "registered_by": registered_by,
-    })
-    # eval_provider / eval_qlib_version capture the environment the expression
-    # was validated against. On cloud there is no Qlib store; record "" so
-    # later compute runs in a local environment can detect the mismatch.
-    try:
-        eval_provider = market_data.provider_uri()
-    except market_data.QlibStoreUnavailable:
-        eval_provider = ""
+    }
     execute(
         "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, source_detail, "
-        "expression, processors, eval_provider, eval_qlib_version, eval_fields, "
+        "expression, processors, "
         "author, expected_direction, forward_period, submission_status, "
         "theoretical_basis, reference, tags, rebalance_frequency, "
         "computation_cost_hint, license) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, "
         "%s, %s, %s, 'pending', "
         "%s, %s, %s, %s, %s, %s)",
         (factor_id, factor_name, category, description, source, source_detail,
-         expression, json.dumps(proc_list), eval_provider, market_data.qlib_version(),
-         json.dumps(market_data.store_fields()),
+         expression, proc_list,
          registered_by, expected_direction, forward_period,
-         theoretical_basis, reference, json.dumps(tag_list), rebalance_frequency,
+         theoretical_basis, reference, tag_list, rebalance_frequency,
          computation_cost_hint, license),
     )
     return {"status": "created", "factor_name": factor_name, "id": factor_id, "expression": expression}
@@ -245,14 +235,12 @@ def update_factor_status(factor_name: str, status: str):
     execute("UPDATE factor_registry SET status = %s, updated_at = NOW() WHERE factor_name = %s", (status, factor_name))
 
     # Log change
-    try:
+    with contextlib.suppress(Exception):
         execute(
             "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value) "
             "VALUES (%s, 'status', %s, %s)",
-            (factor_name, f'{{"status": "{old_status}"}}', f'{{"status": "{status}"}}'),
+            (factor_name, {"status": old_status}, {"status": status}),
         )
-    except Exception:
-        pass
 
     return {"factor_name": factor_name, "status": status}
 
@@ -271,13 +259,8 @@ def delete_factor(factor_name: str, hard: bool = False):
         # Permanent deletion — wrapped in transaction for atomicity
         from backend.core.db import transaction
         with transaction() as conn:
-            cur = conn.cursor()
-            for table in ['factor_peer_correlation', 'factor_economic_cache',
-                          'factor_ic_timeseries', 'factor_ic_metrics',
-                          'factor_registry']:
-                cur.execute(f"DELETE FROM {table} WHERE factor_name = %s", (factor_name,))
-            conn.commit()
-            cur.close()
+            for table in ['factor_ic_timeseries', 'factor_ic_metrics', 'factor_registry']:
+                conn.execute(f"DELETE FROM {table} WHERE factor_name = %s", (factor_name,))
         return {"deleted": factor_name, "status": "ok", "hard": True}
     else:
         # Soft delete
@@ -332,7 +315,7 @@ def set_factor_tier(factor_name: str, tier: str = Query(...)):
     )
     execute(
         "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value) VALUES (%s, 'tier', %s, %s)",
-        (factor_name, json.dumps({"tier": current}), json.dumps({"tier": tier})),
+        (factor_name, {"tier": current}, {"tier": tier}),
     )
     return {"ok": True, "factor_name": factor_name, "from": current, "to": tier, "changed": True}
 
@@ -361,8 +344,8 @@ def submit_factor(factor_name: str):
     execute(
         "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value, changed_by) "
         "VALUES (%s, 'submission_submit', %s, %s, %s)",
-        (factor_name, json.dumps({"submission_status": current}),
-         json.dumps({"submission_status": "pending", "submitted_by": current_user()}),
+        (factor_name, {"submission_status": current},
+         {"submission_status": "pending", "submitted_by": current_user()},
          current_user()),
     )
     return {"factor_name": factor_name, "submission_status": "pending"}
@@ -400,8 +383,8 @@ def review_factor(factor_name: str, decision: str = Query(...), notes: str = "")
         "VALUES (%s, %s, %s, %s, %s)",
         (factor_name,
          f"submission_{decision}",
-         json.dumps({"submission_status": current}),
-         json.dumps({"submission_status": new_status, "reviewer": reviewer, "notes": notes}),
+         {"submission_status": current},
+         {"submission_status": new_status, "reviewer": reviewer, "notes": notes},
          reviewer),
     )
     return {"factor_name": factor_name, "submission_status": new_status, "reviewer": reviewer}
@@ -450,7 +433,7 @@ def get_factor_detail(factor_name: str):
         "review_notes": r.get("review_notes") or "",
         "theoretical_basis": r.get("theoretical_basis") or "",
         "reference": r.get("reference") or "",
-        "tags": json.loads(r.get("tags") or "[]"),
+        "tags": _json_list(r.get("tags")),
         "rebalance_frequency": r.get("rebalance_frequency") or "daily",
         "computation_cost_hint": r.get("computation_cost_hint") or "low",
         "license": r.get("license") or "internal",
@@ -463,7 +446,7 @@ def get_factor_detail(factor_name: str):
         "symbol_count, date_count, computed_at "
         "FROM factor_ic_metrics "
         "WHERE factor_name = %s "
-        "ORDER BY ABS(ic_mean) DESC",
+        "ORDER BY ABS(ic_mean) DESC NULLS LAST",
         (factor_name,),
     )
 
@@ -471,7 +454,7 @@ def get_factor_detail(factor_name: str):
     fid_value = (fid_row[0]["factor_id"] if fid_row else None) or f"FAC-{factor_name}"
     name_to_id = {factor_name: fid_value}  # Only need current factor's ID
 
-    libraries = []
+    libraries: list[dict[str, Any]] = []
     total_ic_sum = 0.0
     total_weight = 0
     for lr in (lib_rows or []):
@@ -497,13 +480,13 @@ def get_factor_detail(factor_name: str):
     ic_summary = None
     if libraries:
         weighted_ic = round(total_ic_sum / (total_weight + 1e-8), 4)
-        all_ics = [lr["ic_mean"] for lr in libraries if lr["symbol_count"] > 0]
-        all_irs = [lr["ic_ir"] for lr in libraries if lr["symbol_count"] > 0]
-        all_hits = [lr["ic_positive_ratio"] for lr in libraries if lr["symbol_count"] > 0]
+        all_ics = [float(lr["ic_mean"]) for lr in libraries if lr["symbol_count"] > 0]
+        all_irs = [float(lr["ic_ir"]) for lr in libraries if lr["symbol_count"] > 0]
+        all_hits = [float(lr["ic_positive_ratio"]) for lr in libraries if lr["symbol_count"] > 0]
         ic_summary = {
             "ic_mean": weighted_ic,
-            "ic_ir": round(float(np.mean(all_irs)) if all_irs else 0, 2),
-            "hit_rate": round(float(np.mean(all_hits)) if all_hits else 0, 4),
+            "ic_ir": round(sum(all_irs) / len(all_irs) if all_irs else 0, 2),
+            "hit_rate": round(sum(all_hits) / len(all_hits) if all_hits else 0, 4),
             "n_libraries": len(libraries),
             "best_ic": round(max(all_ics, key=abs) if all_ics else 0, 4),
         }
@@ -544,38 +527,10 @@ def get_factor_detail(factor_name: str):
             "sparsity": round(1.0 - float(total_cells) / (full_grid + 1e-8), 4),
         }
 
-    peer_corr = []
-    corr_rows = query(
-        "SELECT peer_factor, correlation FROM factor_peer_correlation "
-        "WHERE factor_name = %s AND stock_pool = '' ORDER BY ABS(correlation) DESC LIMIT 5",
-        (factor_name,),
-    )
-    if corr_rows:
-        peer_corr = [{"factor": r["peer_factor"], "correlation": round(float(r["correlation"]), 3)} for r in corr_rows]
-
-    ls_summary = None
-    econ_rows = query(
-        "SELECT ls_annualized, ls_sharpe, max_drawdown, total_dates "
-        "FROM factor_economic_cache WHERE factor_name = %s LIMIT 5",
-        (factor_name,),
-    )
-    if econ_rows:
-        vals = [r for r in econ_rows if r.get("ls_sharpe") is not None and r["ls_sharpe"] != 0]
-        if vals:
-            best = max(vals, key=lambda x: abs(float(x["ls_sharpe"] or 0)))
-            ls_summary = {
-                "ls_annualized": round(float(best.get("ls_annualized", 0)), 4),
-                "ls_sharpe": round(float(best.get("ls_sharpe", 0)), 2),
-                "max_drawdown": round(float(best.get("max_drawdown", 0)), 4),
-                "n_economic_runs": len(econ_rows),
-            }
-
     return {
         "factor": detail,
         "libraries": libraries,
         "ic_summary": ic_summary,
         "rank": rank,
         "coverage": coverage,
-        "peer_correlation": peer_corr,
-        "ls_summary": ls_summary,
     }

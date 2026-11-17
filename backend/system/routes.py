@@ -144,22 +144,15 @@ async def system_resources():
 
 @router.post("/migrate")
 async def run_migrations():
-    """Run pending database migrations explicitly.
-
-    Instead of relying on import-time migrations, call this endpoint
-    to apply pending schema changes. Returns created/skipped/failed counts.
-    """
+    """Apply the PostgreSQL schema (idempotent)."""
     try:
-        from backend.factors.routes import run_migrations
-        results = run_migrations()
-        return {
-            "status": "ok",
-            "created": len(results["created"]),
-            "skipped": len(results["skipped"]),
-            "failed": len(results["failed"]),
-            "details": results,
-        }
-    except ImportError as e:
-        raise HTTPException(status_code=500, detail=f"Migration module unavailable: {e}")
+        from backend.core.db import init_schema
+
+        ok = init_schema()
+        if not ok:
+            raise HTTPException(status_code=500, detail="Schema initialization failed")
+        return {"status": "ok"}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Migration failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Migration failed: {e}") from e

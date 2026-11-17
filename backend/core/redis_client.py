@@ -68,7 +68,7 @@ class _MemoryStore:
     def incr(self, key: str, ttl: int | None = None) -> int:
         with self._lock:
             self._cleanup()
-            val = self._store.get(key, 0) + 1
+            val = int(self._store.get(key, 0)) + 1
             self._store[key] = val
             if ttl and key not in self._expiry:
                 self._expiry[key] = time.time() + ttl
@@ -194,7 +194,8 @@ class RedisClient:
         if raw is None:
             return None
         try:
-            return json.loads(raw)
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
         except (json.JSONDecodeError, TypeError):
             return None
 

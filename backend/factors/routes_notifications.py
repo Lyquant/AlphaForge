@@ -1,17 +1,16 @@
 """Notification service — in-memory notification store with simple API.
 
 Notifications are created when:
-- Compute jobs complete/fail
 - Monitoring detects warning/critical factors
 - Mining jobs complete
-- Batch analysis completes
 
 Clients poll GET /api/notifications?since=<timestamp> for new notifications.
 """
 
+import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 
@@ -32,7 +31,7 @@ def _add_notification(type: str, title: str, message: str, level: str = "info", 
         "message": message,
         "level": level,  # info, warning, error, success
         "data": data or {},
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "read": False,
     }
     _notifications.append(notif)
@@ -43,26 +42,6 @@ def _add_notification(type: str, title: str, message: str, level: str = "info", 
 
 
 # ── Convenience functions for other modules ──
-
-def notify_compute_complete(job_id: str, factor_count: int, duration: float):
-    _add_notification(
-        type="compute_complete",
-        title="Compute Complete",
-        message=f"{factor_count} factors computed in {duration:.0f}s",
-        level="success",
-        data={"job_id": job_id, "factor_count": factor_count},
-    )
-
-
-def notify_compute_failed(job_id: str, error: str):
-    _add_notification(
-        type="compute_failed",
-        title="Compute Failed",
-        message=f"Job {job_id[:12]} failed: {error[:100]}",
-        level="error",
-        data={"job_id": job_id, "error": error},
-    )
-
 
 def notify_monitoring_alert(factor_name: str, status: str, ic_drift: float):
     level = "warning" if status == "warning" else "error"

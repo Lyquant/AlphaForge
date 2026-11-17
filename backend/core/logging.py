@@ -27,7 +27,7 @@ def get_request_id() -> str:
     return request_id_ctx.get() or "no-request"
 
 
-def set_request_id(rid: str) -> str:
+def set_request_id(rid: str) -> contextvars.Token[str]:
     """Set the request ID and return the token for reset."""
     return request_id_ctx.set(rid)
 
@@ -91,6 +91,7 @@ def setup_structured_logging(level: str = "INFO", json_format: bool = False):
     for handler in root_logger.handlers[:]:
         root_logger.removeHandler(handler)
 
+    formatter: logging.Formatter
     if json_format:
         formatter = StructuredFormatter()
     else:

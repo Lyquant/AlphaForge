@@ -1,26 +1,32 @@
 """Core — shared infrastructure.
 
 Modules:
-- db.py: SQLite layer (keeps a psycopg2-compatible API so callers' SQL is unchanged)
+- db.py: PostgreSQL pool, transactions and query helpers
 """
 from backend.core.db import (
+    DBError,
     close,
     ensure_available,
     execute,
     execute_one,
-    get_conn,
+    execute_values,
+    init_pool,
     init_schema,
     is_available,
     query,
+    transaction,
 )
 
 __all__ = [
+    "DBError",
     "is_available",
-    "get_conn",
     "ensure_available",
+    "init_pool",
     "init_schema",
     "close",
     "query",
     "execute",
     "execute_one",
+    "execute_values",
+    "transaction",
 ]

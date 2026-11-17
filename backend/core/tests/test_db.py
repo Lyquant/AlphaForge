@@ -1,79 +1,101 @@
-"""Tests for the SQLite database layer — query helpers, transactions, connections."""
+"""Tests for the PostgreSQL access layer — pooling, transactions, JSONB, bulk writes."""
 
-from unittest.mock import MagicMock, patch
+from __future__ import annotations
+
+from datetime import date
 
 import pytest
 
-# ── Fixtures ──
 
-@pytest.fixture
-def mock_connection_ctx():
-    """Mock the _connection context manager to yield a mock connection."""
-    mock_conn = MagicMock()
-    mock_cursor = MagicMock()
-    mock_cursor.fetchall.return_value = [(1, "alice")]
-    mock_cursor.description = [("id",), ("name",)]
-    mock_conn.cursor.return_value = mock_cursor
-    mock_conn.rollback = MagicMock()
-    mock_conn.commit = MagicMock()
+def test_query_returns_dict_rows():
+    from backend.core.db import query
 
-    with patch("backend.core.db._connection") as mock_ctx:
-        mock_ctx.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        yield mock_ctx, mock_conn, mock_cursor
+    rows = query("SELECT 1 AS answer, 'ok' AS status")
+    assert rows == [{"answer": 1, "status": "ok"}]
 
 
-class TestConnection:
-    def test_query_returns_empty_without_connection(self):
-        from backend.core.db import query
-        with patch("backend.core.db._get_conn", return_value=None):
-            assert query("SELECT 1") == []
+def test_jsonb_round_trip():
+    from backend.core.db import execute, execute_one
 
-    def test_execute_returns_none_without_connection(self):
+    execute(
+        "INSERT INTO factor_filter_presets (id, name, filters) VALUES (%s, %s, %s)",
+        ("preset-1", "trend", {"category": ["mom", "rev"], "min_ic": 0.02}),
+    )
+    row = execute_one("SELECT filters FROM factor_filter_presets WHERE id = %s", ("preset-1",))
+    assert row is not None
+    assert row["filters"]["category"] == ["mom", "rev"]
+    assert row["filters"]["min_ic"] == 0.02
+
+
+def test_transaction_rolls_back_on_exception():
+    from backend.core.db import execute_one, transaction
+
+    with pytest.raises(RuntimeError), transaction():
         from backend.core.db import execute
-        with patch("backend.core.db._get_conn", return_value=None):
-            assert execute("SELECT 1") is None
 
-    def test_transaction_raises_without_connection(self):
-        from backend.core.db import DBError, transaction
-        with patch("backend.core.db._get_conn", return_value=None):
-            with pytest.raises(DBError):
-                with transaction():
-                    pass
+        execute(
+            "INSERT INTO factor_filter_presets (id, name, filters) VALUES (%s, %s, %s)",
+            ("preset-rollback", "x", {}),
+        )
+        raise RuntimeError("boom")
 
-
-class TestQueryHelpers:
-    def test_query_with_params(self, mock_connection_ctx):
-        mock_ctx, mock_conn, mock_cursor = mock_connection_ctx
-        mock_cursor.fetchall.return_value = [(1, "alice")]
-
-        from backend.core.db import query
-        result = query("SELECT * FROM factor_registry WHERE factor_id = %s", (1,))
-
-        mock_cursor.execute.assert_called_once()
-        assert len(result) == 1
-        assert result[0]["name"] == "alice"
-
-    def test_execute_calls_cursor(self, mock_connection_ctx):
-        mock_ctx, mock_conn, mock_cursor = mock_connection_ctx
-
-        from backend.core.db import execute
-        execute("UPDATE factor_registry SET description = %s WHERE factor_id = %s", ("bob", 1))
-
-        mock_conn.commit.assert_called_once()
-
-    @pytest.mark.skip(reason="Mocking the cursor error path requires more complex setup")
-    def test_execute_raises_on_error(self, mock_connection_ctx):
-        mock_ctx, mock_conn, mock_cursor = mock_connection_ctx
-        mock_cursor.execute.side_effect = ValueError("constraint violation")
-
-        from backend.core.db import DBError, execute
-        with pytest.raises(DBError):
-            execute("INSERT INTO factor_registry (factor_id) VALUES ('test')")
+    assert execute_one("SELECT id FROM factor_filter_presets WHERE id = %s", ("preset-rollback",)) is None
 
 
-class TestClose:
-    def test_close_without_connection(self):
-        from backend.core import db
+def test_nested_execute_joins_transaction_and_does_not_commit_early():
+    from backend.core.db import execute, execute_one, transaction
 
-        db.close()  # Should not raise
+    with transaction():
+        execute(
+            "INSERT INTO factor_filter_presets (id, name, filters) VALUES (%s, %s, %s)",
+            ("preset-atomic", "x", {}),
+        )
+        # A separate connection would not see this row; the ContextVar reuses
+        # the transaction's connection.
+        assert execute_one("SELECT id FROM factor_filter_presets WHERE id = %s", ("preset-atomic",))
+
+    assert execute_one("SELECT id FROM factor_filter_presets WHERE id = %s", ("preset-atomic",))
+
+
+def test_execute_values_upsert():
+    from backend.core.db import execute_values, query, transaction
+
+    rows = [
+        ("f1", "all", date(2026, 1, 2), 0.01),
+        ("f1", "all", date(2026, 1, 3), 0.02),
+    ]
+    with transaction() as conn:
+        execute_values(
+            conn.cursor(),
+            "INSERT INTO factor_ic_timeseries (factor_name, stock_pool, date, ic_value) "
+            "VALUES %s ON CONFLICT (factor_name, stock_pool, date) DO UPDATE SET ic_value=EXCLUDED.ic_value",
+            rows,
+        )
+
+    rows2 = [("f1", "all", date(2026, 1, 2), 0.05)]
+    with transaction() as conn:
+        execute_values(
+            conn.cursor(),
+            "INSERT INTO factor_ic_timeseries (factor_name, stock_pool, date, ic_value) "
+            "VALUES %s ON CONFLICT (factor_name, stock_pool, date) DO UPDATE SET ic_value=EXCLUDED.ic_value",
+            rows2,
+        )
+
+    result = query(
+        "SELECT date, ic_value FROM factor_ic_timeseries WHERE factor_name = %s ORDER BY date",
+        ("f1",),
+    )
+    assert [r["ic_value"] for r in result] == [0.05, 0.02]
+
+
+def test_init_schema_is_idempotent():
+    from backend.core.db import init_schema
+
+    assert init_schema()
+    assert init_schema()
+
+
+def test_is_available():
+    from backend.core.db import is_available
+
+    assert is_available()

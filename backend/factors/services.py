@@ -4,8 +4,6 @@ from __future__ import annotations
 import logging
 import os
 
-from backend.core.db import execute, query
-
 logger = logging.getLogger(__name__)
 
 
@@ -160,40 +158,3 @@ def _safe_float(v) -> float:
         return float(v)
     except (TypeError, ValueError):
         return 0.0
-
-
-def _sanitize(obj) -> dict:
-    """Recursively convert an object to JSON-serializable format."""
-    import numpy as np
-    import pandas as pd
-    if isinstance(obj, dict):
-        return {k: _sanitize(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_sanitize(v) for v in obj]
-    if isinstance(obj, (np.integer,)):
-        return int(obj)
-    if isinstance(obj, (np.floating,)):
-        return float(obj)
-    if isinstance(obj, (np.ndarray,)):
-        return obj.tolist()
-    if isinstance(obj, pd.Timestamp):
-        return obj.isoformat()
-    if isinstance(obj, pd.Series):
-        return _sanitize(obj.to_dict())
-    if isinstance(obj, pd.DataFrame):
-        return _sanitize(obj.to_dict(orient="records"))
-    if isinstance(obj, float):
-        if np.isnan(obj) or np.isinf(obj):
-            return 0.0
-    return obj
-
-
-def _compute_factor_quality_score(ic_abs: float, ir: float, mono: float, t_stat: float, ic_pos: float) -> float:
-    """Compute a 0-100 quality score for a factor."""
-    score = 0.0
-    score += min(abs(ic_abs) / 0.1, 1.0) * 30
-    score += min(abs(ir) / 2.0, 1.0) * 30
-    score += min(mono, 1.0) * 15
-    score += min(abs(t_stat) / 2.0, 1.0) * 10
-    score += min(ic_pos, 1.0) * 15
-    return min(score, 100.0)

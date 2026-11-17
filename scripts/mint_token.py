@@ -6,14 +6,11 @@ Usage:
 The cleartext token is printed exactly once. Store it in your secret manager
 immediately; it cannot be recovered later (only the SHA-256 hash is persisted).
 
-Run inside the AlphaForge environment so it can talk to the same SQLite the
-app uses:
+Run inside the AlphaForge environment with DATABASE_URL set so it talks to the
+same PostgreSQL database the app uses:
 
-    # local
-    PYTHONPATH=. python scripts/mint_token.py research-bot
-
-    # cloud (inside the running container, with the data volume mounted)
-    docker exec alphaforge-cloud python scripts/mint_token.py research-bot
+    DATABASE_URL=postgresql://localhost:5432/alphaforge \
+        PYTHONPATH=. python scripts/mint_token.py research-bot
 
 To revoke a token, see scripts/revoke_token.py.
 """
@@ -27,7 +24,7 @@ import sys
 
 def main(argv: list[str]) -> int:
     from backend.auth_tokens import ALL_SCOPES, _get_store
-    from backend.core.db import init_schema
+    from backend.core.db import close, init_pool, init_schema
 
     p = argparse.ArgumentParser(description="Mint an AlphaForge API token")
     p.add_argument("project_name", help="Caller identity stored with the token")
@@ -45,24 +42,27 @@ def main(argv: list[str]) -> int:
         print(f"invalid scope(s): {invalid}; valid: {list(ALL_SCOPES)}", file=sys.stderr)
         return 2
 
-    if not init_schema():
-        print("error: SQLite not available; check DATA_ROOT and DB permissions", file=sys.stderr)
-        return 1
+    try:
+        init_pool()
+        if not init_schema():
+            print("error: PostgreSQL unavailable; check DATABASE_URL", file=sys.stderr)
+            return 1
 
-    created = _get_store().create(args.project_name, scopes, token_cleartext=args.token)
-
-    payload = {
-        "project_name": created["project_name"],
-        "scopes": created["scopes"],
-        "token": created["token"],
-        "created_at": created["created_at"],
-    }
-    print(json.dumps(payload, indent=2))
-    print(
-        "\n*** Save this token now. It cannot be recovered. ***",
-        file=sys.stderr,
-    )
-    return 0
+        created = _get_store().create(args.project_name, scopes, token_cleartext=args.token)
+        payload = {
+            "project_name": created["project_name"],
+            "scopes": created["scopes"],
+            "token": created["token"],
+            "created_at": created["created_at"],
+        }
+        print(json.dumps(payload, indent=2))
+        print(
+            "\n*** Save this token now. It cannot be recovered. ***",
+            file=sys.stderr,
+        )
+        return 0
+    finally:
+        close()
 
 
 if __name__ == "__main__":

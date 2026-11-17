@@ -3,7 +3,9 @@
 ## Setup
 
 ```bash
-make install          # installs into the Qlib project's venv (see CLAUDE.md)
+createdb alphaforge test  # dev + test databases
+make install             # creates .venv and installs dependencies
+make db-init             # creates the PostgreSQL schema
 pre-commit install
 ```
 
@@ -27,14 +29,17 @@ docs: update README with deployment steps
 ## Testing
 
 ```bash
-# Run all tests
+createdb alphaforge_test   # first time only
+
+# Run all tests (uses TEST_DATABASE_URL, default alphaforge_test)
 make test
 
 # Run with coverage
 make test-cov
 
 # Run a specific test file
-make test ARGS="backend/core/tests/test_db.py -v"
+DATABASE_URL=postgresql://localhost:5432/alphaforge_test \
+  .venv/bin/python -m pytest backend/core/tests/test_db.py -v
 ```
 
 ## Module Ownership
@@ -54,6 +59,6 @@ make test ARGS="backend/core/tests/test_db.py -v"
 
 ## Local Data
 
-- `data/` (the SQLite metadata database and, once merged, the Qlib binary store) is gitignored
-- The Qlib data set is read-only from this project's point of view — data maintenance lives in the Qlib project
-- Deleting `data/alphaforge.db` is safe: re-register factors (`make seed`) and re-compute
+- Metadata, IC summaries and monitoring history live in PostgreSQL (`DATABASE_URL`).
+- `data/` is gitignored and no longer used by the application.
+- Dropping and recreating the database is safe: re-run `make db-init`, `make seed`, and re-run ingest from the mining side.

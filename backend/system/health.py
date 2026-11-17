@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -32,7 +31,7 @@ def get_health() -> dict:
     """Return current cached health state."""
     return {
         "components": _component_health,
-        "last_refresh": datetime.fromtimestamp(_last_refresh, tz=timezone.utc).isoformat() if _last_refresh else None,
+        "last_refresh": datetime.fromtimestamp(_last_refresh, tz=UTC).isoformat() if _last_refresh else None,
     }
 
 
@@ -73,7 +72,8 @@ async def check_server() -> dict:
                     if key == "MemTotal":
                         mem_info["total_gb"] = round(kb / 1024**2, 1)
                     elif key == "MemAvailable":
-                        used_kb = kb - int([l for l in lines if l.startswith("MemTotal")][0].split(":")[1].strip().split()[0])
+                        total_line = [ln for ln in lines if ln.startswith("MemTotal")][0]
+                        used_kb = kb - int(total_line.split(":")[1].strip().split()[0])
                         mem_info["used_gb"] = round(used_kb / 1024**2, 1)
                         mem_info["used_pct"] = round(used_kb / kb * 100, 1) if kb else 0
 
@@ -100,21 +100,24 @@ async def check_server() -> dict:
         "disk_total_gb": round(disk.total / 1024**3, 1),
         "memory": mem_info,
         "cpu": cpu_info,
-        "last_seen": datetime.now(timezone.utc).isoformat(),
+        "last_seen": datetime.now(UTC).isoformat(),
     }
 
 
 async def check_database() -> dict:
-    """Check SQLite availability and key metrics."""
+    """Check PostgreSQL availability and key metrics."""
     from backend.core.db import aquery
 
     try:
         details = {}
 
-        rows = await aquery("SELECT sqlite_version() AS version")
-        details["version"] = f"SQLite {rows[0]['version']}" if rows else "unknown"
+        rows = await aquery("SELECT version() AS version")
+        details["version"] = rows[0]["version"] if rows else "unknown"
 
-        rows = await aquery("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table'")
+        rows = await aquery(
+            "SELECT COUNT(*) AS cnt FROM information_schema.tables "
+            "WHERE table_schema = current_schema()"
+        )
         details["tables"] = int(rows[0]["cnt"]) if rows else 0
 
         rows = await aquery("SELECT COUNT(*) AS cnt FROM factor_registry")
@@ -126,40 +129,17 @@ async def check_database() -> dict:
         return {
             "status": "ok",
             "component": "database",
-            "display_name": "SQLite",
+            "display_name": "PostgreSQL",
             "details": details,
-            "last_seen": datetime.now(timezone.utc).isoformat(),
+            "last_seen": datetime.now(UTC).isoformat(),
         }
     except Exception as e:
         return {
             "status": "error",
             "component": "database",
-            "display_name": "SQLite",
+            "display_name": "PostgreSQL",
             "error": str(e),
-            "last_seen": datetime.now(timezone.utc).isoformat(),
-        }
-
-
-async def check_qlib_store() -> dict:
-    """Report the Qlib data store this platform reads from."""
-    from backend.factors import market_data
-
-    try:
-        details = await asyncio.to_thread(market_data.stats)
-        return {
-            "status": "ok",
-            "component": "qlib_store",
-            "display_name": "Qlib data store",
-            "details": details,
-            "last_seen": datetime.now(timezone.utc).isoformat(),
-        }
-    except Exception as e:
-        return {
-            "status": "offline",
-            "component": "qlib_store",
-            "display_name": "Qlib data store",
-            "error": str(e),
-            "last_seen": None,
+            "last_seen": datetime.now(UTC).isoformat(),
         }
 
 
@@ -170,7 +150,6 @@ async def refresh_all() -> None:
 
     _component_health["server"] = await check_server()
     _component_health["database"] = await check_database()
-    _component_health["qlib_store"] = await check_qlib_store()
 
 
 # ---------------------------------------------------------------------------

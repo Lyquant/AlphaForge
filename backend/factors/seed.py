@@ -1,18 +1,13 @@
-"""Demo factor set — Qlib's Alpha158 expressions, registered on demand.
+"""Demo factor set — Alpha158-style expressions, registered on demand.
 
 Run via `make seed` or `python -m backend.factors.seed`. Not invoked at app
-startup. Each entry is a Qlib expression over the fields this store provides
-(open/high/low/close/volume/vwap); every one was verified to evaluate against
-it. Names keep their Alpha158 identifiers with an `a158_` prefix so provenance
-is obvious and user factors cannot collide.
-
-The expressions are extracted from `qlib.contrib.data.handler.Alpha158` rather than
-authored here — run `scripts/extract_alpha158.py` to regenerate.
+startup. The registry does not evaluate expressions; these are stored as
+metadata fixtures for trying the UI. Names keep their Alpha158 identifiers
+with an `a158_` prefix so provenance is obvious and user factors cannot collide.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 
@@ -203,9 +198,9 @@ def seed_alpha158(description_suffix: str = "Alpha158") -> dict:
                 CATEGORY,
                 f"{description_suffix} {name}",
                 SOURCE,
-                json.dumps({"origin": "qlib.contrib.data.handler.Alpha158"}),
+                {"origin": "alpha158-demo"},
                 expression,
-                json.dumps([]),
+                [],
             ),
         )
         created.append(factor_name)

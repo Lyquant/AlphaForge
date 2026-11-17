@@ -46,8 +46,12 @@ def hash_token(token: str) -> str:
 
 
 def generate_token() -> str:
-    """Generate a fresh API token. Returns the cleartext — caller must store it."""
-    return secrets.token_urlsafe(32)
+    """Generate a fresh API token. Returns the cleartext — caller must store it.
+
+    The `af_` prefix keeps the token from starting with `-`, which a shell
+    argument parser would otherwise treat as a flag.
+    """
+    return "af_" + secrets.token_urlsafe(32)
 
 
 def is_required() -> bool:
@@ -84,18 +88,18 @@ class TokenStore:
 
         cleartext = token_cleartext or generate_token()
         token_hash = hash_token(cleartext)
-        now = datetime.now(UTC).isoformat()
+        now = datetime.now(UTC)
         execute(
             "INSERT INTO api_tokens (token_hash, project_name, scopes, enabled, created_at) "
-            "VALUES (%s, %s, %s, 1, %s)",
-            (token_hash, project_name, json.dumps(scopes), now),
+            "VALUES (%s, %s, %s, TRUE, %s)",
+            (token_hash, project_name, scopes, now),
         )
         return {
             "token": cleartext,
             "token_hash": token_hash,
             "project_name": project_name,
             "scopes": scopes,
-            "created_at": now,
+            "created_at": now.isoformat(),
         }
 
     def lookup(self, token_cleartext: str) -> dict | None:
@@ -105,7 +109,7 @@ class TokenStore:
         token_hash = hash_token(token_cleartext)
         row = execute_one(
             "SELECT token_hash, project_name, scopes, enabled FROM api_tokens "
-            "WHERE token_hash = %s AND enabled = 1",
+            "WHERE token_hash = %s AND enabled = TRUE",
             (token_hash,),
         )
         if not row:
@@ -131,7 +135,7 @@ class TokenStore:
         try:
             execute(
                 "UPDATE api_tokens SET last_used_at = %s WHERE token_hash = %s",
-                (datetime.now(UTC).isoformat(), token_hash),
+                (datetime.now(UTC), token_hash),
             )
         except Exception as e:
             logger.debug("token touch skipped: %s", e)
@@ -140,10 +144,11 @@ class TokenStore:
         """Disable a token. Returns True if it existed and was enabled."""
         from backend.core.db import execute
 
-        return execute(
-            "UPDATE api_tokens SET enabled = 0 WHERE token_hash = %s",
+        changed = execute(
+            "UPDATE api_tokens SET enabled = FALSE WHERE token_hash = %s",
             (hash_token(token_cleartext),),
-        ) is not None
+        )
+        return changed > 0
 
 
 _store: TokenStore | None = None
@@ -201,7 +206,7 @@ def resolve_token(authorization: str | None) -> TokenIdentity:
 def request_identity(request: Request) -> TokenIdentity:
     """Pull the identity stashed by TokenAuthMiddleware, or resolve on the fly."""
     cached = getattr(request.state, "auth_identity", None)
-    if cached is not None:
+    if isinstance(cached, TokenIdentity):
         return cached
     ident = resolve_token(request.headers.get("authorization"))
     request.state.auth_identity = ident

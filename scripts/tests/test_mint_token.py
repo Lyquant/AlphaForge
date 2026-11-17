@@ -2,7 +2,7 @@
 
 Run via subprocess because the scripts are designed to be invoked from the
 shell with `python scripts/mint_token.py ...`. They share the project's
-SQLite, so we clean up tokens before and after to avoid leaking rows.
+PostgreSQL test database, so we clean up tokens before and after.
 """
 
 from __future__ import annotations
@@ -15,15 +15,15 @@ from pathlib import Path
 
 import pytest
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PYTHON = "/Users/lx/quant/Qlib/.venv/bin/python"
+PYTHON = sys.executable
 
 
 def _run_script(name: str, args: list[str]) -> subprocess.CompletedProcess:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "PYTHONPATH": ".",
+        "DATABASE_URL": os.environ["DATABASE_URL"],
     }
     return subprocess.run(
         [PYTHON, f"scripts/{name}", *args],
@@ -36,18 +36,9 @@ def _run_script(name: str, args: list[str]) -> subprocess.CompletedProcess:
 
 
 def _cleanup_tokens(prefix: str) -> None:
-    import sqlite3
-    db = REPO_ROOT / "data" / "alphaforge.db"
-    if not db.exists():
-        return
-    conn = sqlite3.connect(str(db))
-    cur = conn.cursor()
-    cur.execute(
-        "DELETE FROM api_tokens WHERE project_name LIKE ?",
-        (f"{prefix}%",),
-    )
-    conn.commit()
-    conn.close()
+    from backend.core.db import execute
+
+    execute("DELETE FROM api_tokens WHERE project_name LIKE %s", (f"{prefix}%",))
 
 
 @pytest.fixture(autouse=True)
@@ -96,9 +87,7 @@ class TestRevokeToken:
 
         # Verify lookup fails
         from backend.auth_tokens import _get_store
-        from backend.core.db import init_schema
 
-        init_schema()
         assert _get_store().lookup(token) is None
 
     def test_revoke_unknown_token_fails(self):
