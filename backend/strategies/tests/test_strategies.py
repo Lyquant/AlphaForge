@@ -1,0 +1,205 @@
+"""Tests for the strategies module — specification rules and target weights."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from backend.strategies import signals
+from backend.strategies.spec import StrategyError, StrategySpec
+
+
+def make_spec(**overrides) -> StrategySpec:
+    payload = {
+        "name": "test",
+        "expression": "Mean($close, 5)",
+        "market": "stocks",
+        "direction": "higher_is_long",
+        "rebalance": "weekly",
+        "selection": {"mode": "top_n", "top_n": 2},
+        "weighting": "equal",
+        "constraints": {"max_weight": 1.0, "max_holdings": 10},
+        "cost_model": {"commission_bps": 0, "min_commission": 0, "stamp_duty_bps": 0, "slippage_bps": 0},
+    }
+    payload.update(overrides)
+    return StrategySpec.from_dict(payload)
+
+
+@pytest.fixture
+def values() -> pd.DataFrame:
+    index = pd.date_range("2026-01-01", periods=4, freq="B")
+    columns = ["A", "B", "C", "D"]
+    frame = pd.DataFrame(
+        [
+            [1.0, 2.0, 3.0, 4.0],
+            [4.0, 3.0, 2.0, 1.0],
+            [1.0, np.nan, 3.0, 4.0],
+            [2.0, 2.0, 2.0, 2.0],
+        ],
+        index=index,
+        columns=columns,
+    )
+    return frame
+
+
+# ── specification ──────────────────────────────────────────────────────
+
+
+def test_spec_defaults_are_complete():
+    spec = StrategySpec.from_dict({"name": "s", "expression": "Mean($close, 5)"})
+    spec.validate()
+    assert spec.selection.mode == "top_n"
+    assert spec.weighting == "equal"
+    assert spec.rebalance == "weekly"
+    assert spec.cost_model.commission_bps == 2.5
+
+
+def test_spec_rejects_invalid_values():
+    with pytest.raises(StrategyError):
+        make_spec(direction="sideways").validate()
+    with pytest.raises(StrategyError):
+        make_spec(rebalance="hourly").validate()
+    with pytest.raises(StrategyError):
+        make_spec(weighting="magic").validate()
+    with pytest.raises(StrategyError):
+        make_spec(expression="Mean($close, 5").validate()
+    with pytest.raises(StrategyError):
+        make_spec(expression="").validate()
+    with pytest.raises(StrategyError):
+        make_spec(selection={"mode": "top_n", "top_n": 0}).validate()
+    with pytest.raises(StrategyError):
+        make_spec(constraints={"max_weight": 0}).validate()
+
+
+def test_spec_round_trips():
+    spec = make_spec()
+    payload = spec.to_dict()
+    again = StrategySpec.from_dict(payload)
+    assert again.to_dict() == payload
+
+
+def test_cost_model_costs():
+    spec = make_spec(
+        cost_model={
+            "commission_bps": 2.5,
+            "min_commission": 5.0,
+            "stamp_duty_bps": 5.0,
+            "slippage_bps": 0,
+        }
+    )
+    assert spec.cost_model.buy_cost(100_000) == pytest.approx(25.0)
+    assert spec.cost_model.sell_cost(100_000) == pytest.approx(75.0)
+    assert spec.cost_model.buy_cost(100) == pytest.approx(5.0)
+
+
+# ── signals ────────────────────────────────────────────────────────────
+
+
+def test_rebalance_dates_frequency():
+    index = pd.date_range("2026-01-01", periods=40, freq="B")
+    assert len(signals.rebalance_dates(index, "daily")) == 40
+    assert len(signals.rebalance_dates(index, "weekly")) == 8
+    monthly = sorted(signals.rebalance_dates(index, "monthly"))
+    assert len(monthly) == 2
+    # The first trading day of each month in the window.
+    assert monthly[0] == index[0]
+    assert monthly[1].month == 2
+
+
+def test_target_weights_pick_the_top_names(values):
+    spec = make_spec()
+    weights = signals.target_weights(spec, values)
+    first = weights.iloc[0]
+    assert set(first[first > 0].index) == {"C", "D"}
+    assert first["C"] == pytest.approx(0.5)
+    assert first["D"] == pytest.approx(0.5)
+    assert first["A"] == 0.0
+
+
+def test_target_weights_follow_the_direction(values):
+    spec = make_spec(direction="lower_is_long")
+    weights = signals.target_weights(spec, values)
+    first = weights.iloc[0]
+    assert set(first[first > 0].index) == {"A", "B"}
+
+
+def test_quantile_selection(values):
+    spec = make_spec(selection={"mode": "quantile", "quantile": 0.5})
+    weights = signals.target_weights(spec, values)
+    first = weights.iloc[0]
+    # 4 valid names, top half → the two best.
+    assert set(first[first > 0].index) == {"C", "D"}
+
+
+def test_max_weight_caps_the_exposure(values):
+    spec = make_spec(
+        selection={"mode": "top_n", "top_n": 2},
+        constraints={"max_weight": 0.3, "max_holdings": 10},
+    )
+    weights = signals.target_weights(spec, values)
+    assert weights.to_numpy().max() <= 0.3 + 1e-9
+    # Two names cannot absorb 100% under a 30% cap — the rest stays in cash.
+    assert weights.iloc[0].sum() == pytest.approx(0.6, abs=1e-6)
+
+
+def test_nan_values_are_not_selected(values):
+    spec = make_spec(selection={"mode": "top_n", "top_n": 4})
+    weights = signals.target_weights(spec, values)
+    third = weights.iloc[2]
+    assert third["B"] == 0.0
+    # Three valid names on that date (B is NaN).
+    assert third["A"] == pytest.approx(1 / 3)
+
+
+def test_liquidity_filter_removes_illiquid_names(values):
+    liquidity = pd.DataFrame(1e9, index=values.index, columns=values.columns)
+    liquidity["D"] = 1.0
+    spec = make_spec(
+        selection={"mode": "top_n", "top_n": 2},
+        constraints={"max_weight": 1.0, "max_holdings": 10, "min_amount": 1000},
+    )
+    weights = signals.target_weights(spec, values, liquidity=liquidity)
+    assert "D" not in weights.columns[weights.iloc[0] > 0]
+
+
+def test_limit_up_names_are_skipped(values):
+    limit_up = pd.DataFrame(0.0, index=values.index, columns=values.columns)
+    limit_up["D"] = 1.0
+    spec = make_spec(
+        selection={"mode": "top_n", "top_n": 2},
+        constraints={"max_weight": 1.0, "max_holdings": 10, "skip_limit_moved": True},
+    )
+    weights = signals.target_weights(spec, values, limit_up=limit_up)
+    assert "D" not in weights.columns[weights.iloc[0] > 0]
+
+
+def test_score_weighting_is_proportional(values):
+    spec = make_spec(
+        selection={"mode": "top_n", "top_n": 2},
+        weighting="score",
+        constraints={"max_weight": 1.0, "max_holdings": 10},
+    )
+    weights = signals.target_weights(spec, values)
+    first = weights.iloc[0]
+    # Scores 3 and 4 → shifted to 0 and 1 → all weight on the best name.
+    assert first["D"] == pytest.approx(1.0)
+    assert first["C"] == pytest.approx(0.0)
+
+
+def test_inverse_volatility_weighting_prefers_calmer_names():
+    index = pd.date_range("2026-01-01", periods=40, freq="B")
+    columns = ["A", "B"]
+    close = pd.DataFrame(10.0, index=index, columns=columns)
+    close["A"] = 10 + np.linspace(0, 1, 40) + np.random.default_rng(1).normal(0, 0.01, 40)
+    close["B"] = 10 + np.random.default_rng(2).normal(0, 0.4, 40).cumsum()
+    volatility = signals.inverse_volatility(close, window=20)
+    values = pd.DataFrame(1.0, index=index, columns=columns)
+    spec = make_spec(
+        selection={"mode": "top_n", "top_n": 2},
+        weighting="inverse_vol",
+        constraints={"max_weight": 1.0, "max_holdings": 10},
+    )
+    weights = signals.target_weights(spec, values, volatility=volatility)
+    last = weights.iloc[-1]
+    assert last["A"] > last["B"]

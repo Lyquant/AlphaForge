@@ -26,7 +26,9 @@ _TRUNCATE_TABLES = (
     "data_sync_state, data_sync_runs, "
     "factor_analysis_cache, factor_ic_timeseries, factor_ic_metrics, factor_change_log, factor_alerts, "
     "factor_monitoring_log, monitoring_schedules, factor_filter_presets, "
-    "factor_favorites, factor_registry, system_settings, api_tokens"
+    "factor_favorites, factor_registry, system_settings, api_tokens, "
+    "backtest_equity, backtest_trades, backtest_runs, "
+    "trade_orders, trade_positions, trade_audit, trade_accounts, strategies, broker_accounts"
 )
 
 

@@ -62,14 +62,15 @@ The first-level rail is the module list; the sidebar holds that module's pages
 | Factors | Factors, Factor Health | implemented | `backend/factors/` |
 | Data | Data | implemented | `backend/datafeed/` |
 | Indicators | Indicators | implemented | `backend/indicators/` |
-| Strategies | Strategies | planned (placeholder) | — |
-| Backtest | Backtest | planned (placeholder) | — |
-| Trading | Trading | planned (placeholder) | — |
-| Settings | Settings | implemented | `backend/system/` |
+| Strategies | Strategies | implemented | `backend/strategies/` |
+| Backtest | Backtest | implemented | `backend/backtest/` |
+| Trading | Trading | implemented (paper only) | `backend/trading/` |
+| Settings | Settings, Accounts | implemented | `backend/system/`, `backend/trading/brokers.py` |
 
 Strategies, Backtest and Trading follow QuantDinger's functional split
-(market data → indicators → strategy → backtest → live trading). Placeholder
-pages state the agreed scope honestly instead of pretending the module works.
+(market data → indicators → strategy → backtest → live trading). Trading is
+paper-only: no broker adapter exists, and a live one would have to be written
+explicitly rather than enabled by a flag.
 
 ## Commands
 
@@ -160,6 +161,20 @@ backend/
 │   ├── catalog.py         # indicator definitions (params, outputs, formula)
 │   ├── compute.py         # indicator math over one instrument's bars
 │   └── routes.py          # /api/indicator/*
+├── strategies/            # Strategies module: expression → position rule
+│   ├── spec.py            # StrategySpec, Selection, Constraints, CostModel
+│   ├── signals.py         # rebalance dates, selection, weighting, caps
+│   ├── service.py         # registry persistence + compute_signal()
+│   └── routes.py          # /api/strategy/*
+├── backtest/              # Backtest module: daily simulation
+│   ├── engine.py          # execution loop (T+1, lots, limits, costs)
+│   ├── metrics.py         # returns, Sharpe, drawdown, alpha/beta
+│   ├── runner.py          # job, persistence (runs/equity/trades)
+│   └── routes.py          # /api/backtest/*
+├── trading/               # Trading module: paper accounts and execution
+│   ├── service.py         # accounts, positions, orders, audit
+│   ├── runner.py          # one rebalance step against raw prices
+│   └── routes.py          # /api/trading/*
 ├── system/                # health, settings
 ├── dashboard/app.py       # FastAPI entry point (middleware assembly)
 └── scripts/               # operator scripts
@@ -263,6 +278,9 @@ takes the rest once the token allows it.
 - **`ALPHAFORGE_API_TOKEN` env var** — single token, all scopes, convenient for dev / CI.
 - **DB-backed tokens** (`api_tokens` table) — per-project with explicit scopes (`read`, `register`, `ingest`).
 
+Scopes: `read`, `register`, `ingest`, `data` (Data module writes), `trade`
+(account creation and order placement in the Trading module).
+
 `REQUIRE_API_TOKEN=false` (default) keeps auth permissive for local dev. Set `true` in production.
 
 ### Database layer — `core/db.py`
@@ -278,8 +296,20 @@ PostgreSQL only, via `psycopg` 3 + `psycopg_pool`. Public API: `query`, `execute
 
 ### Frontend — module-based nav
 
-The rail lists modules; the sidebar lists the active module's pages. Icons are
-declared once in `MainLayout.vue` (`ICONS`) and reused in both places.
+The rail lists modules. The sidebar shows the module's **content**, not a
+repeat of its name:
+
+- a page publishes its entity list to `stores/sidebar.ts` (strategies,
+  indicators, backtest runs, trading accounts) and the sidebar renders it,
+  grouped and with a hint per row (`+2.0%`, `csi300`, `paper`); selecting a
+  row drives the page's detail pane;
+- modules with real sub-pages (Factors → Factors / Factor Health) fall back to
+  page links;
+- a single-page module that publishes nothing (Data, Settings) gets no sidebar
+  at all, so the page uses the full width.
+
+Icons are declared once in `MainLayout.vue` (`ICONS`) and reused in both
+places.
 
 | Page | Purpose |
 |------|---------|
@@ -312,6 +342,70 @@ KDJ/PSY A-share definitions).
 - `GET /api/indicator/catalog`, `/symbols`, `/values` (all `read` scope).
   `/values` returns the bars it computed from, so the page can draw candles
   next to the indicator.
+
+### Strategies module — `backend/strategies/`
+
+A strategy turns one factor expression into a position rule; the same
+definition feeds the backtest engine and the paper trader.
+
+- `spec.py` — `StrategySpec` (expression, market, direction, rebalance),
+  `Selection` (top_n | quantile), `Constraints` (max_weight, max_holdings,
+  min_amount, skip_limit_moved), `CostModel` (commission, min commission,
+  stamp duty, slippage; all bps). Validation rejects bad enums and unparsable
+  expressions; explicit zeros are kept so validation can reject them.
+- `signals.py` — rebalance dates, cross-sectional ranking (`top_n`/`quantile`),
+  the three weightings (equal / score / inverse_vol) and a capped-simplex
+  projection for `max_weight` (whatever cannot fit under the cap stays in
+  cash). This is where cross-sectional work happens: the expression language
+  only produces a value per instrument per day.
+- `service.py` — registry persistence and `compute_signal()`, which loads the
+  panel with the expression's fields plus trading fields (`open`, `volume`,
+  `amount`, `is_limit_up`), evaluates the expression and returns
+  `SignalResult(panel, values, weights)`.
+- `routes.py` — `/api/strategy/schema`, CRUD, and `POST /{id}/preview`
+  (latest target holdings).
+
+### Backtest module — `backend/backtest/`
+
+- `engine.py` — a daily loop. The signal is read at the close of a rebalance
+  day; orders execute at the **next** day's open. Sells run before buys; lot
+  size 100; suspended and limit-moved names are refused and recorded as
+  `skipped` trades with a reason; quantities are trimmed to available cash.
+- `metrics.py` — total return, CAGR, volatility, Sharpe, max drawdown, Calmar,
+  win rate, turnover, average holdings, and benchmark comparison (excess
+  return, beta, annualised alpha, information ratio). Turnover and average
+  holdings come from the equity frame, not from the trade list.
+- `runner.py` — queues a job on `core/jobs.py` with `slot=2`, so a long
+  backtest never blocks a factor compute (each slot is its own active-job
+  lane). Persists `backtest_runs`, `backtest_equity`, `backtest_trades`.
+- Prices are back-adjusted: returns are correct, but the trade list shows
+  adjusted prices. Paper trading uses raw prices instead (below).
+
+### Trading module — `backend/trading/`
+
+Paper execution only — no broker adapter, and adding one is an explicit piece
+of work, not a configuration flag.
+
+- `service.py` — accounts, positions, orders and the audit trail. Account
+  names are unique; `update_account` writes only an allow-list of columns.
+- `runner.py` — one rebalance step: target weights from the account's
+  strategy, current positions, orders for the difference, fills at the latest
+  close. Fills use `COALESCE(raw_close, close)` — a broker quotes raw prices,
+  the adjusted series is research-only. Guardrails: paper mode only, account
+  must be `active`, `max_order_value` per order, `max_positions`, and every
+  decision (fill or skip, with reason) goes to `trade_audit`.
+- Requires the `trade` scope for account creation, status changes and steps;
+  reads use `read`.
+- There is no scheduler-driven trading yet: a step is an explicit operator
+  action.
+- `brokers.py` holds the broker/exchange connections configured from
+  **Settings → Accounts** (QuantDinger's Accounts concept). **Secrets are never
+  stored**: a connection records only the environment variable name that holds
+  its key (`credential_env`), so the database and git stay clean and rotating a
+  key needs no redeploy. `check()` reports configuration completeness and says
+  plainly that no live adapter is installed — a configured broker must never
+  look like a working one. A startup seed creates the internal `Paper`
+  connection.
 
 
 ### Route order (critical)

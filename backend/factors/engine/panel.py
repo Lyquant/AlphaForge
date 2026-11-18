@@ -35,6 +35,9 @@ _AVAILABLE_FIELDS = (
     "vwap",
     "turn",
     "pct_chg",
+    "is_limit_up",
+    "is_limit_down",
+    "is_suspended",
 )
 
 _CACHE_TTL = float(os.getenv("COMPUTE_PANEL_CACHE_TTL", "600"))

@@ -1,0 +1,224 @@
+"""Strategy specification: what a strategy is, and what is allowed.
+
+A strategy is the bridge between research and execution: it turns a factor
+expression into a position rule (which names to hold, how much, when to
+rebalance, what the costs are). The same specification is replayed by the
+backtest engine and consumed by the paper-trading runner, so it is stored
+once in the registry with its parameters versioned.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+from backend.factors.engine.errors import ExpressionError
+from backend.factors.engine.parser import compile_expression
+
+DIRECTIONS = ("higher_is_long", "lower_is_long")
+REBALANCES = ("daily", "weekly", "monthly")
+SELECTION_MODES = ("top_n", "quantile")
+WEIGHTINGS = ("equal", "score", "inverse_vol")
+
+LOT_SIZE = 100
+
+
+class StrategyError(ValueError):
+    """Raised when a strategy specification is invalid."""
+
+
+def _int_or(value, default: int) -> int:
+    """Coerce to int, keeping an explicit 0 so validation can reject it."""
+    if value is None or value == "":
+        return default
+    return int(value)
+
+
+def _float_or(value, default: float) -> float:
+    """Coerce to float, keeping an explicit 0 so validation can reject it."""
+    if value is None or value == "":
+        return default
+    return float(value)
+
+
+@dataclass
+class Selection:
+    """How names are picked from the cross-section."""
+
+    mode: str = "top_n"
+    top_n: int = 50
+    quantile: float = 0.2
+
+    def validate(self) -> None:
+        if self.mode not in SELECTION_MODES:
+            raise StrategyError(f"selection mode must be one of {list(SELECTION_MODES)}")
+        if self.mode == "top_n" and int(self.top_n) < 1:
+            raise StrategyError("selection.top_n must be at least 1")
+        if self.mode == "quantile" and not 0 < float(self.quantile) <= 1:
+            raise StrategyError("selection.quantile must be within (0, 1]")
+
+    @property
+    def count(self) -> int:
+        """Number of names selected when the mode is ``top_n``."""
+        return max(1, int(self.top_n))
+
+
+@dataclass
+class Constraints:
+    """Portfolio constraints applied to the target weights."""
+
+    max_weight: float = 0.1
+    max_holdings: int = 50
+    min_amount: float = 0.0
+    skip_limit_moved: bool = True
+
+    def validate(self) -> None:
+        if not 0 < float(self.max_weight) <= 1:
+            raise StrategyError("constraints.max_weight must be within (0, 1]")
+        if int(self.max_holdings) < 1:
+            raise StrategyError("constraints.max_holdings must be at least 1")
+        if float(self.min_amount) < 0:
+            raise StrategyError("constraints.min_amount must not be negative")
+
+
+@dataclass
+class CostModel:
+    """Trading costs in basis points."""
+
+    commission_bps: float = 2.5
+    min_commission: float = 5.0
+    stamp_duty_bps: float = 5.0
+    slippage_bps: float = 10.0
+
+    def validate(self) -> None:
+        for name in (
+            "commission_bps",
+            "min_commission",
+            "stamp_duty_bps",
+            "slippage_bps",
+        ):
+            if float(getattr(self, name)) < 0:
+                raise StrategyError(f"cost_model.{name} must not be negative")
+
+    def buy_cost(self, amount: float) -> float:
+        return max(self.min_commission, amount * self.commission_bps / 10_000.0)
+
+    def sell_cost(self, amount: float) -> float:
+        return max(self.min_commission, amount * self.commission_bps / 10_000.0) + (
+            amount * self.stamp_duty_bps / 10_000.0
+        )
+
+
+@dataclass
+class StrategySpec:
+    """A complete strategy definition."""
+
+    name: str
+    expression: str
+    description: str = ""
+    market: str = "stocks"
+    factor_name: str = ""
+    direction: str = "higher_is_long"
+    rebalance: str = "weekly"
+    selection: Selection = field(default_factory=Selection)
+    weighting: str = "equal"
+    constraints: Constraints = field(default_factory=Constraints)
+    cost_model: CostModel = field(default_factory=CostModel)
+
+    def validate(self) -> None:
+        if not self.name.strip():
+            raise StrategyError("strategy name must not be empty")
+        if not self.expression.strip():
+            raise StrategyError("strategy expression must not be empty")
+        try:
+            compile_expression(self.expression)
+        except ExpressionError as exc:
+            raise StrategyError(f"invalid expression: {exc}") from exc
+        if self.direction not in DIRECTIONS:
+            raise StrategyError(f"direction must be one of {list(DIRECTIONS)}")
+        if self.rebalance not in REBALANCES:
+            raise StrategyError(f"rebalance must be one of {list(REBALANCES)}")
+        if self.weighting not in WEIGHTINGS:
+            raise StrategyError(f"weighting must be one of {list(WEIGHTINGS)}")
+        self.selection.validate()
+        self.constraints.validate()
+        self.cost_model.validate()
+
+    # ── serialization ────────────────────────────────────────────────
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "market": self.market,
+            "expression": self.expression,
+            "factor_name": self.factor_name,
+            "direction": self.direction,
+            "rebalance": self.rebalance,
+            "selection": asdict(self.selection),
+            "weighting": self.weighting,
+            "constraints": asdict(self.constraints),
+            "cost_model": asdict(self.cost_model),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict) -> StrategySpec:
+        selection = payload.get("selection") or {}
+        constraints = payload.get("constraints") or {}
+        cost_model = payload.get("cost_model") or {}
+        return cls(
+            name=str(payload.get("name") or "").strip(),
+            expression=str(payload.get("expression") or "").strip(),
+            description=str(payload.get("description") or ""),
+            market=str(payload.get("market") or "stocks"),
+            factor_name=str(payload.get("factor_name") or ""),
+            direction=str(payload.get("direction") or "higher_is_long"),
+            rebalance=str(payload.get("rebalance") or "weekly"),
+            selection=Selection(
+                mode=str(selection.get("mode") or "top_n"),
+                top_n=_int_or(selection.get("top_n"), 50),
+                quantile=_float_or(selection.get("quantile"), 0.2),
+            ),
+            weighting=str(payload.get("weighting") or "equal"),
+            constraints=Constraints(
+                max_weight=_float_or(constraints.get("max_weight"), 0.1),
+                max_holdings=_int_or(constraints.get("max_holdings"), 50),
+                min_amount=_float_or(constraints.get("min_amount"), 0.0),
+                skip_limit_moved=bool(constraints.get("skip_limit_moved", True)),
+            ),
+            cost_model=CostModel(
+                commission_bps=_float_or(cost_model.get("commission_bps"), 2.5),
+                min_commission=_float_or(cost_model.get("min_commission"), 5.0),
+                stamp_duty_bps=_float_or(cost_model.get("stamp_duty_bps"), 5.0),
+                slippage_bps=_float_or(cost_model.get("slippage_bps"), 10.0),
+            ),
+        )
+
+
+SPEC_SCHEMA: dict = {
+    "directions": list(DIRECTIONS),
+    "rebalances": list(REBALANCES),
+    "selection_modes": list(SELECTION_MODES),
+    "weightings": list(WEIGHTINGS),
+    "defaults": StrategySpec(name="", expression="").to_dict(),
+    "cost_model": {
+        "commission_bps": 2.5,
+        "min_commission": 5.0,
+        "stamp_duty_bps": 5.0,
+        "slippage_bps": 10.0,
+    },
+}
+
+
+__all__ = [
+    "DIRECTIONS",
+    "LOT_SIZE",
+    "REBALANCES",
+    "SELECTION_MODES",
+    "SPEC_SCHEMA",
+    "WEIGHTINGS",
+    "Constraints",
+    "CostModel",
+    "Selection",
+    "StrategyError",
+    "StrategySpec",
+]

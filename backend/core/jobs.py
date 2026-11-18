@@ -50,25 +50,33 @@ def enqueue_job(
     end_date=None,
     with_analysis: bool = False,
     params: dict | None = None,
+    slot: int = 1,
 ) -> dict:
-    """Insert a queued job; raises JobConflict when one is already active."""
+    """Insert a queued job; raises JobConflict when one is already active.
+
+    ``slot`` gives each job kind its own lane: the partial unique index on
+    ``(slot)`` keeps one active job per lane, so a long backtest does not
+    block a factor compute (and vice versa).
+    """
     with transaction() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (advisory_lock,))
         existing = conn.execute(
-            "SELECT id FROM compute_jobs WHERE status IN ('queued','running') LIMIT 1"
+            "SELECT id FROM compute_jobs WHERE status IN ('queued','running') AND slot=%s LIMIT 1",
+            (int(slot),),
         ).fetchone()
         if existing:
-            raise JobConflict("Compute already running")
+            raise JobConflict("A job of this kind is already running")
         conn.execute(
             "INSERT INTO compute_jobs "
             "(id, job_type, factor_name, market, status, slot, total, with_analysis, "
             " start_date, end_date, params) "
-            "VALUES (%s, %s, %s, %s, 'queued', 1, %s, %s, %s, %s, %s)",
+            "VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s, %s)",
             (
                 job_id,
                 job_type,
                 factor_name,
                 market,
+                int(slot),
                 int(total),
                 with_analysis,
                 start_date,
@@ -174,11 +182,20 @@ def log_job(job_id: str, message: str, level: str = "info") -> None:
         logger.debug("job log insert failed", exc_info=True)
 
 
-def cancel_active_job() -> dict | None:
-    """Request cancellation of the active job; queued jobs are cancelled outright."""
+def cancel_active_job(slot: int | None = None) -> dict | None:
+    """Request cancellation of the active job; queued jobs are cancelled outright.
+
+    ``slot`` narrows the request to one lane, so cancelling a factor compute
+    does not stop a running backtest.
+    """
+    clauses = ["status IN ('queued','running')"]
+    params: list = []
+    if slot is not None:
+        clauses.append("slot=%s")
+        params.append(int(slot))
     rows = query(
-        "UPDATE compute_jobs SET cancel_requested=TRUE "
-        "WHERE status IN ('queued','running') RETURNING *"
+        f"UPDATE compute_jobs SET cancel_requested=TRUE WHERE {' AND '.join(clauses)} RETURNING *",
+        tuple(params),
     )
     if not rows:
         return None

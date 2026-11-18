@@ -54,7 +54,7 @@ class TestMintToken:
         assert r.returncode == 0, r.stderr
         payload = json.loads(r.stdout)
         assert payload["project_name"] == "mint_test_default"
-        assert set(payload["scopes"]) == {"read", "register", "ingest", "data"}
+        assert set(payload["scopes"]) == {"read", "register", "ingest", "data", "trade"}
         assert len(payload["token"]) >= 32
         assert "created_at" in payload
 

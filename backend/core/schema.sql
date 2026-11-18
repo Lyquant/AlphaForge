@@ -237,3 +237,148 @@ CREATE INDEX IF NOT EXISTS idx_market_membership_lookup   ON market_membership (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_active_job    ON compute_jobs (slot) WHERE status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS idx_compute_jobs_status        ON compute_jobs (status, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_compute_logs_job           ON compute_job_logs (job_id, id);
+
+-- ── Strategies module ────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS strategies (
+    strategy_id   TEXT PRIMARY KEY,
+    strategy_name TEXT NOT NULL UNIQUE,
+    description   TEXT NOT NULL DEFAULT '',
+    market        TEXT NOT NULL DEFAULT 'stocks',
+    expression    TEXT NOT NULL DEFAULT '',
+    factor_name   TEXT NOT NULL DEFAULT '',
+    direction     TEXT NOT NULL DEFAULT 'higher_is_long',
+    rebalance     TEXT NOT NULL DEFAULT 'weekly',
+    selection     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    weighting     TEXT NOT NULL DEFAULT 'equal',
+    constraints   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    cost_model    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status        TEXT NOT NULL DEFAULT 'active',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ── Backtest module ─────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS backtest_runs (
+    run_id     TEXT PRIMARY KEY,
+    strategy_id TEXT NOT NULL DEFAULT '',
+    name       TEXT NOT NULL DEFAULT '',
+    market     TEXT NOT NULL DEFAULT 'stocks',
+    start_date DATE,
+    end_date   DATE,
+    status     TEXT NOT NULL DEFAULT 'queued',
+    metrics    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    spec       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error      TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS backtest_equity (
+    run_id         TEXT NOT NULL REFERENCES backtest_runs (run_id) ON DELETE CASCADE,
+    trade_date     DATE NOT NULL,
+    equity         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cash           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    position_value DOUBLE PRECISION NOT NULL DEFAULT 0,
+    drawdown       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    benchmark      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    turnover       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    holdings       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, trade_date)
+);
+
+CREATE TABLE IF NOT EXISTS backtest_trades (
+    id         BIGSERIAL PRIMARY KEY,
+    run_id     TEXT NOT NULL REFERENCES backtest_runs (run_id) ON DELETE CASCADE,
+    trade_date DATE NOT NULL,
+    ts_code    TEXT NOT NULL,
+    side       TEXT NOT NULL,
+    shares     INTEGER NOT NULL DEFAULT 0,
+    price      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    amount     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cost       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    status     TEXT NOT NULL DEFAULT 'filled',
+    reason     TEXT NOT NULL DEFAULT ''
+);
+
+-- ── Trading module ──────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS trade_accounts (
+    account_id     TEXT PRIMARY KEY,
+    name           TEXT NOT NULL UNIQUE,
+    mode           TEXT NOT NULL DEFAULT 'paper',
+    broker         TEXT NOT NULL DEFAULT 'paper',
+    initial_cash   DOUBLE PRECISION NOT NULL DEFAULT 1000000,
+    cash           DOUBLE PRECISION NOT NULL DEFAULT 1000000,
+    status         TEXT NOT NULL DEFAULT 'active',
+    strategy_id    TEXT NOT NULL DEFAULT '',
+    max_order_value DOUBLE PRECISION NOT NULL DEFAULT 100000,
+    max_positions  INTEGER NOT NULL DEFAULT 20,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS trade_positions (
+    account_id TEXT NOT NULL REFERENCES trade_accounts (account_id) ON DELETE CASCADE,
+    ts_code    TEXT NOT NULL,
+    shares     INTEGER NOT NULL DEFAULT 0,
+    avg_cost   DOUBLE PRECISION NOT NULL DEFAULT 0,
+    last_price DOUBLE PRECISION,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (account_id, ts_code)
+);
+
+CREATE TABLE IF NOT EXISTS trade_orders (
+    order_id     TEXT PRIMARY KEY,
+    account_id   TEXT NOT NULL REFERENCES trade_accounts (account_id) ON DELETE CASCADE,
+    strategy_id  TEXT NOT NULL DEFAULT '',
+    trade_date   DATE NOT NULL,
+    ts_code      TEXT NOT NULL,
+    side         TEXT NOT NULL,
+    order_type   TEXT NOT NULL DEFAULT 'market',
+    shares       INTEGER NOT NULL DEFAULT 0,
+    price        DOUBLE PRECISION,
+    filled_price DOUBLE PRECISION,
+    status       TEXT NOT NULL DEFAULT 'filled',
+    cost         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    reason       TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS trade_audit (
+    id         BIGSERIAL PRIMARY KEY,
+    account_id TEXT NOT NULL DEFAULT '',
+    ts_code    TEXT NOT NULL DEFAULT '',
+    action     TEXT NOT NULL,
+    detail     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategies_status        ON strategies (status);
+CREATE INDEX IF NOT EXISTS idx_backtest_runs_created    ON backtest_runs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_backtest_trades_run      ON backtest_trades (run_id, trade_date);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_account     ON trade_orders (account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trade_audit_account      ON trade_audit (account_id, id DESC);
+
+-- ── Broker connections (configured from Settings → Accounts) ────────────────
+-- Secrets are never stored here: `credential_env` names the environment
+-- variable that holds the key, so the database and git stay free of them.
+
+CREATE TABLE IF NOT EXISTS broker_accounts (
+    broker_id      TEXT PRIMARY KEY,
+    name           TEXT NOT NULL UNIQUE,
+    broker         TEXT NOT NULL DEFAULT 'paper',
+    market         TEXT NOT NULL DEFAULT 'cn_a',
+    mode           TEXT NOT NULL DEFAULT 'paper',
+    credential_env TEXT NOT NULL DEFAULT '',
+    endpoint       TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'active',
+    note           TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_broker_accounts_status ON broker_accounts (status);
+
+ALTER TABLE trade_accounts ADD COLUMN IF NOT EXISTS broker_id TEXT NOT NULL DEFAULT '';

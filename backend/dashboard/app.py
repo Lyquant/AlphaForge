@@ -59,6 +59,14 @@ async def lifespan(app: FastAPI):
     start_health_monitor()
 
     try:
+        from backend.trading.brokers import seed_defaults
+
+        if seed_defaults():
+            logger.info("Seeded the default paper broker connection")
+    except Exception as e:
+        logger.warning("Broker seed skipped: %s", e)
+
+    try:
         from backend.datafeed.scheduler import SCHEDULER
 
         SCHEDULER.start()
@@ -328,6 +336,25 @@ try:
     app.include_router(indicator_router)
 except ImportError as e:
     logger.warning(f"Indicator routes not available: {e}")
+
+# Strategies, backtest and trading modules
+try:
+    from backend.strategies.routes import router as strategy_router
+    app.include_router(strategy_router)
+except ImportError as e:
+    logger.warning(f"Strategy routes not available: {e}")
+
+try:
+    from backend.backtest.routes import router as backtest_router
+    app.include_router(backtest_router)
+except ImportError as e:
+    logger.warning(f"Backtest routes not available: {e}")
+
+try:
+    from backend.trading.routes import router as trading_router
+    app.include_router(trading_router)
+except ImportError as e:
+    logger.warning(f"Trading routes not available: {e}")
 
 # System monitoring API
 try:

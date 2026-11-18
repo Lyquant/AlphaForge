@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import * as echarts from 'echarts'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { indicatorsApi } from '../services/indicators'
+import { useSidebarStore } from '../stores/sidebar'
 import { useToast } from '../stores/toast'
 import type { IndicatorDef, IndicatorSymbol } from '../types'
 
 const { addToast } = useToast()
+const sidebar = useSidebarStore()
+const OWNER = 'indicators'
 
 const PALETTE = ['#3b82f6', '#f59e0b', '#8b5cf6', '#10b981', '#ef4444', '#06b6d4']
 
@@ -13,7 +16,6 @@ const catalog = ref<IndicatorDef[]>([])
 const categories = ref<{ key: string; label: string }[]>([])
 const activeKey = ref('ma')
 const params = ref<Record<string, number>>({})
-const category = ref('')
 
 const symbolInput = ref('600000.SH')
 const symbolQuery = ref('')
@@ -28,20 +30,10 @@ const values = ref<any>(null)
 const loading = ref(false)
 const chartEl = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
+let observer: ResizeObserver | null = null
 
 const active = computed(() => catalog.value.find(i => i.key === activeKey.value) || null)
-const filteredIndicators = computed(() =>
-  category.value ? catalog.value.filter(i => i.category === category.value) : catalog.value,
-)
-const groupedIndicators = computed(() => {
-  const groups = new Map<string, IndicatorDef[]>()
-  for (const item of filteredIndicators.value) {
-    const list = groups.get(item.category) || []
-    list.push(item)
-    groups.set(item.category, list)
-  }
-  return [...groups.entries()]
-})
+const categoryLabel = (key: string) => categories.value.find(c => c.key === key)?.label || key
 const latestValues = computed(() => {
   if (!values.value?.series) return []
   return Object.entries(values.value.series).map(([name, series]) => {
@@ -119,6 +111,9 @@ function renderChart(data: any) {
   if (!chart || chart.getDom() !== chartEl.value) {
     chart?.dispose()
     chart = echarts.init(chartEl.value)
+    observer?.disconnect()
+    observer = new ResizeObserver(() => chart?.resize())
+    observer.observe(chartEl.value)
   }
   const def: IndicatorDef = data.indicator
   const dates: string[] = data.dates || []
@@ -274,6 +269,8 @@ function renderChart(data: any) {
     },
     true,
   )
+  // The card may still be laying out when the chart is created.
+  requestAnimationFrame(() => chart?.resize())
 }
 
 function onResize() {
@@ -286,6 +283,20 @@ watch(activeKey, key => {
   load()
 })
 
+watchEffect(() => {
+  sidebar.publish({
+    owner: OWNER,
+    title: 'Indicators',
+    active: activeKey.value,
+    onSelect: key => { activeKey.value = key },
+    items: catalog.value.map(item => ({
+      key: item.key,
+      label: item.label,
+      group: categoryLabel(item.category),
+    })),
+  })
+})
+
 onMounted(async () => {
   await loadCatalog()
   await load()
@@ -293,7 +304,10 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  sidebar.clear(OWNER)
   window.removeEventListener('resize', onResize)
+  observer?.disconnect()
+  observer = null
   chart?.dispose()
   chart = null
 })
@@ -315,29 +329,6 @@ onUnmounted(() => {
 
     <div class="indicator-layout">
       <div class="card indicator-side">
-        <div class="side-section">
-          <div class="side-title">Indicator</div>
-          <select v-model="category" class="select-sm side-select">
-            <option value="">All categories</option>
-            <option v-for="c in categories" :key="c.key" :value="c.key">{{ c.label }}</option>
-          </select>
-          <div class="indicator-list">
-            <template v-for="[cat, items] in groupedIndicators" :key="cat">
-              <div class="side-subtitle">{{ categories.find(c => c.key === cat)?.label || cat }}</div>
-              <button
-                v-for="item in items"
-                :key="item.key"
-                class="indicator-item"
-                :class="{ active: item.key === activeKey }"
-                :title="item.description"
-                @click="activeKey = item.key"
-              >
-                {{ item.label }}
-              </button>
-            </template>
-          </div>
-        </div>
-
         <div v-if="active" class="side-section">
           <div class="side-title">Parameters</div>
           <div v-for="p in active.params" :key="p.name" class="param-row">
@@ -425,7 +416,7 @@ onUnmounted(() => {
 <style scoped>
 .indicator-layout {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
@@ -441,34 +432,6 @@ onUnmounted(() => {
   color: var(--text2);
   margin-bottom: 6px;
 }
-.side-subtitle {
-  font-size: 9px;
-  color: var(--text2);
-  opacity: 0.8;
-  margin: 8px 0 4px;
-}
-.side-select { width: 100%; margin-bottom: 8px; }
-.indicator-list {
-  max-height: 260px;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px;
-}
-.indicator-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 4px 8px;
-  border: none;
-  background: transparent;
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  color: var(--text);
-}
-.indicator-item:hover { background: var(--hover); }
-.indicator-item.active { background: var(--selected-bg); color: var(--primary); font-weight: 600; }
 .param-row {
   display: flex;
   align-items: center;

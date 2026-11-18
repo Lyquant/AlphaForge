@@ -18,6 +18,7 @@ Scopes:
 - register: single register, batch register
 - ingest: IC summary push
 - data: trigger data syncs and backfills (Data module)
+- trade: create accounts and place orders (Trading module)
 """
 
 from __future__ import annotations
@@ -40,7 +41,8 @@ SCOPE_READ = "read"
 SCOPE_REGISTER = "register"
 SCOPE_INGEST = "ingest"
 SCOPE_DATA = "data"
-ALL_SCOPES = (SCOPE_READ, SCOPE_REGISTER, SCOPE_INGEST, SCOPE_DATA)
+SCOPE_TRADE = "trade"
+ALL_SCOPES = (SCOPE_READ, SCOPE_REGISTER, SCOPE_INGEST, SCOPE_DATA, SCOPE_TRADE)
 
 
 def hash_token(token: str) -> str:

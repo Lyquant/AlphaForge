@@ -251,6 +251,26 @@ body {
 .nav-label { opacity: 1; transition: opacity 0.2s; }
 .sidebar.collapsed .nav-label { display: none; }
 
+/* Entity lists published by pages (strategies, indicators, runs, accounts). */
+.nav-entity { justify-content: space-between; gap: 10px; padding: 6px 12px; font-size: 12px; }
+.nav-entity-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.nav-entity-hint {
+  font-size: 10px;
+  color: rgba(229, 231, 235, 0.55);
+  font-family: var(--mono);
+  flex-shrink: 0;
+}
+.nav-entity.active .nav-entity-hint { color: rgba(255, 255, 255, 0.8); }
+.nav-entity-hint.pos { color: #34d399; }
+.nav-entity-hint.neg { color: #f87171; }
+.sidebar.collapsed .nav-entity-label,
+.sidebar.collapsed .nav-entity-hint { display: none; }
+
 .sidebar-footer {
   padding: 6px 6px;
   border-top: 1px solid rgba(255,255,255,0.06);

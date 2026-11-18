@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useSidebarStore } from '../stores/sidebar'
 import ToastNotification from './ToastNotification.vue'
 
 const route = useRoute()
 const router = useRouter()
 const collapsed = ref(false)
 const mobileOpen = ref(false)
+const sidebar = useSidebarStore()
 
 interface Page {
   key: string
@@ -74,7 +76,10 @@ const modules: Module[] = [
     label: 'Settings',
     path: '/settings',
     icon: 'config',
-    pages: [{ key: 'Settings', label: 'Settings', path: '/settings', icon: 'config' }],
+    pages: [
+      { key: 'Settings', label: 'Settings', path: '/settings', icon: 'config' },
+      { key: 'Accounts', label: 'Accounts', path: '/accounts', icon: 'accounts' },
+    ],
   },
 ]
 
@@ -102,6 +107,7 @@ const ICONS: Record<string, string[]> = {
     'M9.8 4.2l1.4-1.4',
   ],
   pulse: ['M1 7h3l1.5-4 2.5 8 1.5-4H13'],
+  accounts: ['M7 1.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5', 'M2 12.5c0-2.2 2.2-3.5 5-3.5s5 1.3 5 3.5'],
 }
 
 const iconPaths = (icon: string) => ICONS[icon] || ICONS.config
@@ -112,6 +118,28 @@ const activeModule = computed(
   () => modules.find(m => m.pages.some(p => p.key === activeKey.value)) || modules[0],
 )
 const activePages = computed(() => activeModule.value.pages)
+const entityItems = computed(() => sidebar.items)
+// The sidebar shows the module's content when a page publishes it (strategy
+// list, indicator library, runs, accounts). Otherwise it falls back to the
+// module's page links, and a single-page module with nothing to list gets no
+// sidebar at all — repeating the module name as its only nav entry is noise.
+const showSidebar = computed(() => entityItems.value.length > 0 || activePages.value.length > 1)
+const sidebarTitle = computed(() =>
+  entityItems.value.length ? sidebar.title || activeModule.value.label : activeModule.value.label,
+)
+const groupedItems = computed(() => {
+  const groups: { name: string; items: typeof entityItems.value }[] = []
+  for (const item of entityItems.value) {
+    const name = item.group || ''
+    let bucket = groups.find(g => g.name === name)
+    if (!bucket) {
+      bucket = { name, items: [] }
+      groups.push(bucket)
+    }
+    bucket.items.push(item)
+  }
+  return groups
+})
 
 // ── Global Search (Cmd+K) ──
 const showGlobalSearch = ref(false)
@@ -158,7 +186,13 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
   <div class="app-layout">
     <aside class="rail">
       <button class="rail-logo" title="AlphaForge" @click="openModule(modules[0])">AF</button>
-      <button class="rail-menu" title="Menu" aria-label="Menu" @click="mobileOpen = !mobileOpen">
+      <button
+        v-if="showSidebar"
+        class="rail-menu"
+        title="Menu"
+        aria-label="Menu"
+        @click="mobileOpen = !mobileOpen"
+      >
         <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
           <path d="M2 4h10M2 7h10M2 10h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
         </svg>
@@ -199,9 +233,9 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
       </div>
     </aside>
 
-    <aside class="sidebar" :class="{ collapsed, 'mobile-open': mobileOpen }">
+    <aside v-if="showSidebar" class="sidebar" :class="{ collapsed, 'mobile-open': mobileOpen }">
       <div class="sidebar-header">
-        <span class="logo">{{ activeModule.label }}</span>
+        <span class="logo">{{ sidebarTitle }}</span>
         <button class="sidebar-toggle" @click="collapsed = !collapsed" :title="collapsed ? 'Expand' : 'Collapse'">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M2 4h10M2 7h10M2 10h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
@@ -209,7 +243,24 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
         </button>
       </div>
 
-      <nav class="sidebar-nav">
+      <nav v-if="entityItems.length" class="sidebar-nav">
+        <div v-for="group in groupedItems" :key="group.name">
+          <div v-if="group.name" class="nav-section-title">{{ group.name }}</div>
+          <div
+            v-for="item in group.items"
+            :key="item.key"
+            class="nav-item nav-entity"
+            :class="{ active: item.key === sidebar.active }"
+            :title="item.hint || item.label"
+            @click="sidebar.select(item.key); mobileOpen = false"
+          >
+            <span class="nav-entity-label">{{ item.label }}</span>
+            <span v-if="item.hint" class="nav-entity-hint" :class="item.tone">{{ item.hint }}</span>
+          </div>
+        </div>
+      </nav>
+
+      <nav v-else class="sidebar-nav">
         <div
           v-for="item in activePages"
           :key="item.key"

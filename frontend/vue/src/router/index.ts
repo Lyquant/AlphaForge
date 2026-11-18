@@ -8,6 +8,7 @@ const Indicators = () => import('../views/Indicators.vue')
 const Strategies = () => import('../views/Strategies.vue')
 const Backtest = () => import('../views/Backtest.vue')
 const Trading = () => import('../views/Trading.vue')
+const Accounts = () => import('../views/Accounts.vue')
 
 const routes = [
   { path: '/', redirect: '/factors' },
@@ -19,6 +20,7 @@ const routes = [
   { path: '/strategies', name: 'Strategies', component: Strategies },
   { path: '/backtest', name: 'Backtest', component: Backtest },
   { path: '/trading', name: 'Trading', component: Trading },
+  { path: '/accounts', name: 'Accounts', component: Accounts },
   { path: '/:pathMatch(.*)*', redirect: '/factors' },
 ]
 

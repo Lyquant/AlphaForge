@@ -7,7 +7,7 @@
 - **因子库 = 表达式字符串的注册中心**：所有挖掘侧产物最终落到一条表达式字符串；AlphaGen 等的树/算子先在源头翻译，再传进来
 - **不依赖 pyqlib**：表达式解析与求值在 `backend/factors/engine/` 内实现，行情直接读 PostgreSQL 的 `daily_bar`
 - **两种 IC 来源**：本地计算（Compute 按钮 / `POST /compute`）或挖掘侧推送（`PUT /{name}/ic`），两者写入同一张 IC 表
-- **跨项目身份**：每个调用方持一个 API token，scope 控制能 register / ingest / read
+- **跨项目身份**：每个调用方持一个 API token，scope 控制能 register / ingest / read / data / trade
 - **幂等**：批量注册和 IC 推送都带 `batch_id`，重试不重复入库
 
 ## 数据流
@@ -35,20 +35,24 @@
 
 ## 模块地图
 
-左侧一级菜单是模块，二级菜单是该模块的页面。划分参考 QuantDinger 的功能设计（行情 → 指标 → 策略 → 回测 → 实盘），加上 AlphaForge 自己的因子研究层：
+左侧一级菜单是模块；中间侧边栏显示该模块的**内容本身**（策略列表、指标库、回测记录、交易账户），不再重复模块名。划分参考 QuantDinger 的功能设计（行情 → 指标 → 策略 → 回测 → 实盘），加上 AlphaForge 自己的因子研究层：
 
 | 模块 | 页面 | 状态 | 后端 |
 |---|---|---|---|
 | Factors | Factors、因子健康 | 已实现 | `backend/factors/` |
 | Data | Data | 已实现 | `backend/datafeed/` |
 | Indicators | Indicators | 已实现 | `backend/indicators/` |
-| Strategies | Strategies | 已规划（占位页） | — |
-| Backtest | Backtest | 已规划（占位页） | — |
-| Trading | Trading | 已规划（占位页） | — |
-| Settings | Settings | 已实现 | `backend/system/` |
+| Strategies | Strategies | 已实现 | `backend/strategies/` |
+| Backtest | Backtest | 已实现 | `backend/backtest/` |
+| Trading | Trading | 已实现（模拟盘） | `backend/trading/` |
+| Settings | Settings、Accounts | 已实现 | `backend/system/`、`backend/trading/brokers.py` |
 
 - **Indicators**：技术指标库（MA/EMA/WMA/BOLL/MACD/RSI/KDJ/WR/CCI/ROC/PSY/MFI/BIAS/ATR/STD/OBV/量能均线），选指标 + 选标的 + 调参 → K 线与指标同图。指标定义在 `catalog.py` 里声明式维护，页面据此自动生成参数表单。
-- **Strategies / Backtest / Trading**：策略规则 → 历史回测 → 账户与委托。占位页写清已对齐的范围，未实现的部分不假装可用。完整地图与建设顺序见 [`docs/MODULES.md`](docs/MODULES.md)。
+- **Strategies**：把一条因子表达式变成持仓规则（跨截面 top-N/分位选股、等权/分数/逆波动加权、单票上限、流动性过滤、涨跌停不可买、佣金/印花税/滑点）。一份定义同时给回测与交易用。
+- **Backtest**：日频回放，信号在调仓日收盘读、次一交易日开盘成交；整手 100、T+1、±10% 涨跌停、停牌、现金约束全部执行；输出净值/回撤曲线、指标卡（Sharpe、最大回撤、CAGR、胜率、Alpha）与逐笔交易（含未成交及原因）。
+- **Trading**：模拟盘。按最新收盘价把账户调到策略目标权重，单笔金额与持仓数有上限，每个决策写审计日志；成交用不复权价，因为那才是券商报价。接真实券商前必须先积累模拟盘记录。
+
+完整地图、模块边界与尚未覆盖的部分见 [`docs/MODULES.md`](docs/MODULES.md)。
 
 ## 快速开始
 
@@ -153,6 +157,24 @@ DATABASE_URL=... PYTHONPATH=. .venv/bin/python scripts/mint_token.py research-bo
 | `/api/data/sources` | GET | 数据源状态 | read |
 | `/api/data/sync` | POST | 触发一次同步 | data |
 | `/api/data/health` | GET | 数据层体检 | read |
+| `/api/indicator/catalog` | GET | 指标目录（参数、输出、公式） | read |
+| `/api/indicator/symbols` | GET | 标的搜索 | read |
+| `/api/indicator/values` | GET | 单标的指标值与 K 线 | read |
+| `/api/strategy/schema` | GET | 策略词汇表（方向、调仓、加权、默认值） | read |
+| `/api/strategy/` | GET / POST | 策略列表 / 新建 | read / register |
+| `/api/strategy/{id}` | GET / PUT / DELETE | 策略详情 / 更新 / 删除 | read / register |
+| `/api/strategy/{id}/preview` | POST | 最近一次目标持仓 | read |
+| `/api/backtest/runs` | GET | 回测历史 | read |
+| `/api/backtest/run` | POST | 触发回测（后台作业） | register |
+| `/api/backtest/runs/{id}` | GET | 净值、交易与指标 | read |
+| `/api/backtest/cancel` | POST | 取消回测（只取消回测 lane） | register |
+| `/api/trading/accounts` | GET / POST | 账户列表 / 新建 | read / trade |
+| `/api/trading/accounts/{id}` | GET / PATCH / DELETE | 账户快照 / 改状态 / 删除 | read / trade |
+| `/api/trading/accounts/{id}/run` | POST | 执行一次调仓 | trade |
+| `/api/trading/brokers` | GET / POST | 券商/交易所连接（Settings → Accounts） | read / trade |
+| `/api/trading/brokers/{id}` | PATCH / DELETE | 改配置 / 删除 | trade |
+| `/api/trading/brokers/{id}/check` | POST | 配置完备性检查（不下单） | trade |
+| `/api/trading/orders` · `/audit` | GET | 委托与审计 | read |
 | `/api/system/health` | GET | 组件健康 | read |
 | `/api/system/settings` | GET / PUT | 平台设置 | read / register |
 
@@ -245,7 +267,7 @@ export DATA_WRITE_DATABASE_URL='postgresql://lx@/qlib_cn?host=/tmp'
 - **元数据可重建**：所有数据都在 PostgreSQL 里，可通过重跑 ingest 灌回
 - **Universe**：`all` / `stocks` / `csi300`（`csi300` 来自 `market_membership`）
 - **表达式上限**：窗口/滞后 ≤ 2500，表达式 ≤ 4096 字符；未知算子/processor 在注册时返回 400
-- **权限**：本地计算需要 `register` scope；进度和任务历史需要 `read`
+- **权限**：本地计算与回测需要 `register` scope；数据同步需要 `data`；建交易账户与下单需要 `trade`；读取一律 `read`
 - **日频**：A 股 T+1，整手 100，±10% 涨跌幅
 
 ## 目录
@@ -281,6 +303,20 @@ backend/
 │   ├── catalog.py       # 指标定义（参数、输出、公式）
 │   ├── compute.py       # 单标的指标计算
 │   └── routes.py        # /api/indicator/*
+├── strategies/          # 策略模块：表达式 → 持仓规则
+│   ├── spec.py          # 策略定义与校验
+│   ├── signals.py       # 调仓日、选股、加权、单票上限
+│   ├── service.py       # 注册表 + compute_signal()
+│   └── routes.py        # /api/strategy/*
+├── backtest/            # 回测模块：日频回放
+│   ├── engine.py        # 成交循环（T+1、整手、涨跌停、成本）
+│   ├── metrics.py       # 收益/回撤/Sharpe/Alpha
+│   ├── runner.py        # 作业与结果落库
+│   └── routes.py        # /api/backtest/*
+├── trading/             # 交易模块：模拟盘账户与委托
+│   ├── service.py       # 账户/持仓/委托/审计
+│   ├── runner.py        # 一次调仓
+│   └── routes.py        # /api/trading/*
 ├── system/              # 健康 / 设置
 └── dashboard/app.py     # FastAPI 入口
 
