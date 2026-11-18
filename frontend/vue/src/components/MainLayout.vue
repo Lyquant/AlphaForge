@@ -118,14 +118,38 @@ const activeModule = computed(
   () => modules.find(m => m.pages.some(p => p.key === activeKey.value)) || modules[0],
 )
 const activePages = computed(() => activeModule.value.pages)
-const entityItems = computed(() => sidebar.items)
+// Pages that put their entities in the sidebar, keyed by route name. The
+// sidebar only renders a store list that belongs to the current page, so a
+// late publish (or a stale owner) can never show another module's list.
+const PUBLISHERS: Record<string, string> = {
+  Indicators: 'indicators',
+  Strategies: 'strategies',
+  Backtest: 'backtest',
+  Trading: 'trading',
+}
+const hasEntityList = computed(() => PUBLISHERS[activeKey.value] !== undefined)
+const entityItems = computed(() =>
+  hasEntityList.value && sidebar.owner === PUBLISHERS[activeKey.value] ? sidebar.items : [],
+)
 // The sidebar shows the module's content when a page publishes it (strategy
-// list, indicator library, runs, accounts). Otherwise it falls back to the
-// module's page links, and a single-page module with nothing to list gets no
-// sidebar at all — repeating the module name as its only nav entry is noise.
-const showSidebar = computed(() => entityItems.value.length > 0 || activePages.value.length > 1)
+// list, indicator library, accounts). A module that publishes keeps the column
+// even while empty, so "nothing yet" is visible instead of the column vanishing.
+// Otherwise it falls back to the module's page links, and a single-page module
+// with nothing to list gets no sidebar at all.
+const showSidebar = computed(
+  () => hasEntityList.value || entityItems.value.length > 0 || activePages.value.length > 1,
+)
 const sidebarTitle = computed(() =>
   entityItems.value.length ? sidebar.title || activeModule.value.label : activeModule.value.label,
+)
+const sidebarEmptyHint = computed(
+  () =>
+    ({
+      Indicators: 'Loading the indicator library…',
+      Strategies: 'No strategies yet — create one from the Strategies page.',
+      Backtest: 'No strategies yet — create one in the Strategies module.',
+      Trading: 'No paper accounts yet.',
+    })[activeModule.value.label] || 'Nothing here yet.',
 )
 const groupedItems = computed(() => {
   const groups: { name: string; items: typeof entityItems.value }[] = []
@@ -258,6 +282,10 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
             <span v-if="item.hint" class="nav-entity-hint" :class="item.tone">{{ item.hint }}</span>
           </div>
         </div>
+      </nav>
+
+      <nav v-else-if="hasEntityList" class="sidebar-nav">
+        <div class="nav-empty">{{ sidebarEmptyHint }}</div>
       </nav>
 
       <nav v-else class="sidebar-nav">
