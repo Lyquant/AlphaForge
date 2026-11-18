@@ -8,6 +8,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import pandas as pd
 from psycopg.types.json import Jsonb
 
 from backend.backtest.engine import simulate
@@ -50,7 +51,7 @@ def enqueue(
         params={
             "run_id": run_id,
             "strategy_id": strategy_id,
-            "name": name or f"{strategy['strategy_name']} {start_date or ''}..{end_date or ''}".strip(),
+            "name": name or "",
             "initial_cash": float(initial_cash),
             "universe": strategy.get("universe") or "stocks",
             "interval": strategy.get("interval") or "1d",
@@ -126,7 +127,17 @@ def _run_job(job_id: str) -> None:
         jobs.finish_job(job_id, worker_id, status, error, time.time() - started)
 
 
+def _as_date(value) -> str:
+    return str(pd.Timestamp(value).date().isoformat())
+
+
 def _persist(run_id: str, job: dict, spec, result) -> None:
+    start = job.get("start_date")
+    end = job.get("end_date")
+    if not result.equity.empty:
+        start = start or _as_date(result.equity.index[0])
+        end = end or _as_date(result.equity.index[-1])
+    name = (job.get("params") or {}).get("name") or f"{spec.name} {start}..{end}"
     execute(
         "INSERT INTO backtest_runs (run_id, strategy_id, name, market, universe, interval, "
         "start_date, end_date, status, metrics, spec) "
@@ -136,12 +147,12 @@ def _persist(run_id: str, job: dict, spec, result) -> None:
         (
             run_id,
             job.get("factor_name") or "",
-            (job.get("params") or {}).get("name") or spec.name,
+            name,
             spec.market,
             spec.universe,
             spec.interval,
-            job.get("start_date"),
-            job.get("end_date"),
+            start,
+            end,
             Jsonb(result.metrics),
             Jsonb(spec.to_dict()),
         ),

@@ -15,6 +15,7 @@ const OWNER = 'backtest'
 const strategies = ref<StrategyRow[]>([])
 const runs = ref<BacktestRun[]>([])
 const strategyId = ref('')
+const openRunId = ref('')
 const startDate = ref('')
 const endDate = ref('')
 const initialCash = ref(1_000_000)
@@ -28,6 +29,15 @@ let pollTimer: number | undefined
 
 const activeJob = ref<any>(null)
 const metrics = computed<Record<string, number>>(() => detail.value?.run?.metrics || {})
+const strategy = computed(
+  () => strategies.value.find(s => s.strategy_id === strategyId.value) || null,
+)
+const strategyRuns = computed(() => runs.value.filter(r => r.strategy_id === strategyId.value))
+const runsByStrategy = computed(() => {
+  const map: Record<string, BacktestRun[]> = {}
+  for (const run of runs.value) (map[run.strategy_id] ||= []).push(run)
+  return map
+})
 
 async function load() {
   try {
@@ -37,7 +47,9 @@ async function load() {
     ])
     strategies.value = s.strategies || []
     runs.value = r.runs || []
-    if (!strategyId.value && strategies.value.length) strategyId.value = strategies.value[0].strategy_id
+    if (!strategyId.value && strategies.value.length) {
+      strategyId.value = strategies.value[0].strategy_id
+    }
   } catch (e: any) {
     addToast(e?.response?.data?.detail || 'Failed to load backtests', 'error')
   }
@@ -51,7 +63,7 @@ async function pollJob() {
     activeJob.value = job && (job.status === 'queued' || job.status === 'running') ? job : null
     if (wasActive && !activeJob.value) {
       await load()
-      if (runs.value.length) await openRun(runs.value[0].run_id)
+      if (strategyRuns.value.length) await openRun(strategyRuns.value[0].run_id)
     }
   } catch {
     /* transient */
@@ -80,7 +92,19 @@ async function startRun() {
   }
 }
 
+async function selectStrategy(id: string) {
+  strategyId.value = id
+  const latest = strategyRuns.value[0]
+  if (latest) {
+    await openRun(latest.run_id)
+  } else {
+    detail.value = null
+    openRunId.value = ''
+  }
+}
+
 async function openRun(runId: string) {
+  openRunId.value = runId
   loadingRun.value = true
   try {
     const res: any = await backtestApi.get(runId)
@@ -209,25 +233,32 @@ function onResize() {
 }
 
 watchEffect(() => {
+  const byStrategy = runsByStrategy.value
   sidebar.publish({
     owner: OWNER,
-    title: 'Backtests',
-    active: detail.value?.run?.run_id || '',
-    onSelect: (key: string) => { void openRun(key) },
-    items: runs.value.map(run => ({
-      key: run.run_id,
-      label: run.name || run.run_id,
-      hint: run.metrics?.total_return === undefined
-        ? run.status
-        : (run.metrics.total_return * 100).toFixed(1) + '%',
-      tone: (run.metrics?.total_return ?? 0) >= 0 ? 'pos' : 'neg',
-    })),
+    title: 'Strategies',
+    active: strategyId.value,
+    onSelect: (key: string) => { void selectStrategy(key) },
+    items: strategies.value.map(row => {
+      const list = byStrategy[row.strategy_id] || []
+      const latest = list[0]
+      const ret = latest?.metrics?.total_return
+      return {
+        key: row.strategy_id,
+        label: row.strategy_name,
+        hint: ret === undefined
+          ? (list.length ? `${list.length} run${list.length === 1 ? '' : 's'}` : 'no runs')
+          : (ret * 100).toFixed(1) + '%',
+        tone: ret === undefined ? undefined : ret >= 0 ? 'pos' : 'neg',
+        group: row.market,
+      }
+    }),
   })
 })
 
 onMounted(async () => {
   await load()
-  if (runs.value.length) await openRun(runs.value[0].run_id)
+  if (strategyRuns.value.length) await openRun(strategyRuns.value[0].run_id)
   await pollJob()
   pollTimer = window.setInterval(pollJob, 3000)
   window.addEventListener('resize', onResize)
@@ -253,17 +284,19 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="card run-bar">
-      <div class="run-fields">
-        <div class="field">
-          <label>Strategy</label>
-          <select v-model="strategyId" class="select-sm wide">
-            <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
-              {{ s.strategy_name }}
-            </option>
-            <option v-if="!strategies.length" value="">No strategies yet</option>
-          </select>
+    <div v-if="strategy" class="card run-bar">
+      <div class="strategy-line">
+        <div class="strategy-text">
+          <div class="strategy-name">{{ strategy.strategy_name }}</div>
+          <div class="sub mono">{{ strategy.expression }}</div>
         </div>
+        <div class="strategy-meta">
+          <span class="badge blue">{{ strategy.market }}</span>
+          <span class="badge gray">{{ strategy.universe }}</span>
+          <span class="badge gray">{{ strategy.interval }}</span>
+        </div>
+      </div>
+      <div class="run-fields">
         <div class="field">
           <label>Start</label>
           <input v-model="startDate" class="param-input" type="date" />
@@ -285,6 +318,55 @@ onUnmounted(() => {
         <div class="ic-bar-bg"><div class="ic-bar" :style="{ width: activeJob.progress + '%', background: 'var(--primary)' }"></div></div>
         <span class="sub">{{ activeJob.progress }}% · {{ activeJob.current_factor || '—' }}</span>
       </div>
+    </div>
+
+    <div v-if="strategy" class="card" style="margin-bottom:12px">
+      <div class="detail-head">
+        <div>
+          <h3>Runs</h3>
+          <span class="sub">{{ strategyRuns.length }} record(s) · newest first</span>
+        </div>
+      </div>
+      <div class="table-scroll">
+      <table class="af">
+        <thead>
+          <tr>
+            <th>Period</th><th>Status</th>
+            <th class="num">Return</th><th class="num">Sharpe</th>
+            <th class="num">Max DD</th><th class="num">Trades</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="run in strategyRuns"
+            :key="run.run_id"
+            class="row-click"
+            :class="{ selected: run.run_id === openRunId }"
+            @click="openRun(run.run_id)"
+          >
+            <td class="mono" :title="run.name">{{ run.start_date || '—' }} → {{ run.end_date || 'latest' }}</td>
+            <td>
+              <span class="badge" :class="run.status === 'completed' ? 'green' : run.status === 'failed' ? 'red' : 'amber'">
+                {{ run.status }}
+              </span>
+            </td>
+            <td class="num" :class="(run.metrics?.total_return ?? 0) >= 0 ? 'pos' : 'neg'">
+              {{ run.metrics?.total_return === undefined ? '—' : pct(run.metrics.total_return) }}
+            </td>
+            <td class="num">{{ num(run.metrics?.sharpe) }}</td>
+            <td class="num">{{ run.metrics?.max_drawdown === undefined ? '—' : pct(run.metrics.max_drawdown) }}</td>
+            <td class="num">{{ run.metrics?.trade_count ?? '—' }}</td>
+          </tr>
+          <tr v-if="!strategyRuns.length">
+            <td colspan="6" class="empty">No runs yet — start one above.</td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+    </div>
+
+    <div v-else class="card placeholder">
+      <p>No strategy selected. Add one in the Strategies module, then come back to run it.</p>
     </div>
 
     <div v-if="detail" class="metric-grid">
@@ -347,7 +429,7 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="(t, i) in (detail?.trades || []).slice(0, 60)" :key="i">
               <td class="mono">{{ String(t.trade_date).slice(0, 10) }}</td>
-              <td class="mono">{{ t.ts_code }}</td>
+              <td class="mono">{{ t.symbol }}</td>
               <td><span class="badge" :class="t.side === 'buy' ? 'green' : 'red'">{{ t.side }}</span></td>
               <td class="num">{{ t.shares }}</td>
               <td class="num">{{ num(t.price) }}</td>
@@ -368,6 +450,22 @@ onUnmounted(() => {
 
 <style scoped>
 .run-bar { padding: 12px; margin-bottom: 12px; }
+.strategy-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.strategy-name { font-size: 14px; font-weight: 600; }
+.strategy-text .mono { font-size: 11px; color: var(--text2); margin-top: 2px; }
+.strategy-meta { display: flex; gap: 6px; }
+table.af { min-width: 520px; }
+.table-scroll { overflow-x: auto; }
+tr.row-click { cursor: pointer; }
+tr.row-click:hover { background: var(--hover, rgba(0,0,0,0.03)); }
+tr.row-click.selected { background: var(--selected, rgba(59,130,246,0.08)); }
+tr.row-click.selected td { font-weight: 600; }
 .run-fields { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .field { min-width: 130px; }
 .field label { display: block; font-size: 10px; color: var(--text2); margin-bottom: 2px; }

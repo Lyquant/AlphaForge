@@ -29,7 +29,7 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 - **Factors** → 页面导航（Factors / Factor Health）
 - **Strategies** → 已有策略列表，点一条看详情
 - **Indicators** → 指标库（按趋势/动量/波动/量能分组），点一个看图表
-- **Backtest** → 回测记录列表（右侧带收益率），点一条看净值与成交
+- **Backtest** → 策略列表（右侧带最近一次收益率），选中策略后主区直接给出运行表单与回测记录
 - **Trading** → 账户列表，点一个看持仓/委托/审计
 - **Settings** → 页面导航（Settings / Accounts）
 - **Data** → 单页模块，内容本身足够，不显示侧边栏，页面占满宽度

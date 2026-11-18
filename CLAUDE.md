@@ -364,7 +364,7 @@ The rail lists modules. The sidebar shows the module's **content**, not a
 repeat of its name:
 
 - a page publishes its entity list to `stores/sidebar.ts` (strategies,
-  indicators, backtest runs, trading accounts) and the sidebar renders it,
+  indicators, trading accounts) and the sidebar renders it,
   grouped and with a hint per row (`+2.0%`, `csi300`, `paper`); selecting a
   row drives the page's detail pane;
 - modules with real sub-pages (Factors → Factors / Factor Health) fall back to
@@ -382,7 +382,7 @@ places.
 | **Data** | Dataset catalog, provider status, sync/backfill, run history |
 | **Indicators** | Technical indicator library: pick an indicator and instrument, chart K-line + indicator + volume |
 | **Strategies** | Planned module: factor/indicator → position rules |
-| **Backtest** | Planned module: historical simulation, metrics, trades |
+| **Backtest** | Strategy list in the sidebar; the body runs the selected strategy and lists its runs |
 | **Trading** | Planned module: paper/live accounts, orders, positions |
 | **Settings** | Factor/system settings, PostgreSQL and market-data status |
 
