@@ -37,8 +37,9 @@ It does **not** depend on pyqlib. It can evaluate factor expressions itself with
 
 ```
 ┌────────────────────────────────────┐
-│   Frontend (Vue 3 + TS + ECharts)   │  3 pages: Factors, Health, Settings
-│   localhost:3001 (dev)              │
+│   Frontend (Vue 3 + TS + ECharts)   │  module-based nav: Factors, Data,
+│   localhost:3001 (dev)              │  Indicators, Strategies, Backtest,
+│                                    │  Trading, Settings
 └────────────────┬───────────────────┘
                  │ REST /api/* (Bearer-token)
 ┌────────────────▼───────────────────┐
@@ -50,6 +51,25 @@ It does **not** depend on pyqlib. It can evaluate factor expressions itself with
 │   qlib_cn DB (MARKET_DATABASE_URL)  │  daily_bar, stock_basic
 └────────────────────────────────────┘
 ```
+
+### Module map
+
+The first-level rail is the module list; the sidebar holds that module's pages
+(`docs/MODULES.md` has the full map and the build order).
+
+| Module | Pages | Status | Backend |
+|--------|-------|--------|---------|
+| Factors | Factors, Factor Health | implemented | `backend/factors/` |
+| Data | Data | implemented | `backend/datafeed/` |
+| Indicators | Indicators | implemented | `backend/indicators/` |
+| Strategies | Strategies | planned (placeholder) | — |
+| Backtest | Backtest | planned (placeholder) | — |
+| Trading | Trading | planned (placeholder) | — |
+| Settings | Settings | implemented | `backend/system/` |
+
+Strategies, Backtest and Trading follow QuantDinger's functional split
+(market data → indicators → strategy → backtest → live trading). Placeholder
+pages state the agreed scope honestly instead of pretending the module works.
 
 ## Commands
 
@@ -136,12 +156,16 @@ backend/
 │   ├── scheduler.py       # the module's own daily scheduler
 │   ├── health.py          # coverage + source health + db_health_check()
 │   └── routes.py          # /api/data/*
+├── indicators/            # Indicators module: technical indicator library
+│   ├── catalog.py         # indicator definitions (params, outputs, formula)
+│   ├── compute.py         # indicator math over one instrument's bars
+│   └── routes.py          # /api/indicator/*
 ├── system/                # health, settings
 ├── dashboard/app.py       # FastAPI entry point (middleware assembly)
 └── scripts/               # operator scripts
 
 frontend/vue/src/
-├── views/                 # 3 pages: Factors, Health, Settings
+├── views/                 # one view per page (see the module map below)
 ├── services/              # API client layer
 ├── components/            # MainLayout, shared UI
 └── router/
@@ -252,16 +276,43 @@ PostgreSQL only, via `psycopg` 3 + `psycopg_pool`. Public API: `query`, `execute
 - `execute_values` accepts both `(cursor, sql, rows)` and `(sql, rows)`; `VALUES %s` is expanded explicitly and batched under PostgreSQL's 65535-parameter limit.
 - `init_schema()` executes `schema.sql` in one transaction under `pg_advisory_xact_lock`, so concurrent workers are safe. There are no runtime ALTER migrations.
 
-### Frontend — 3 pages
+### Frontend — module-based nav
+
+The rail lists modules; the sidebar lists the active module's pages. Icons are
+declared once in `MainLayout.vue` (`ICONS`) and reused in both places.
 
 | Page | Purpose |
 |------|---------|
 | **Factors** | Filterable factor list, per-factor detail (expression, IC/ICIR, IC curve, decay, long/short, health), create/edit expressions, compute buttons and progress |
-| **因子健康** | IC drift status per factor, alerts and acknowledgement |
+| **Factor Health** | IC drift status per factor, alerts and acknowledgement |
+| **Data** | Dataset catalog, provider status, sync/backfill, run history |
+| **Indicators** | Technical indicator library: pick an indicator and instrument, chart K-line + indicator + volume |
+| **Strategies** | Planned module: factor/indicator → position rules |
+| **Backtest** | Planned module: historical simulation, metrics, trades |
+| **Trading** | Planned module: paper/live accounts, orders, positions |
 | **Settings** | Factor/system settings, PostgreSQL and market-data status |
 
 The analysis panel caches reports for 10 minutes; `recompute=true` bypasses the
 cache. The market selector drives both analysis and compute.
+
+### Indicators module — `backend/indicators/`
+
+The technical-indicator library is deliberately **outside** the factor engine:
+the engine's operator set is pinned to Qlib semantics by the parity gate, while
+indicators follow TDX conventions (recursive `SMA(X,N,M)`, Wilder smoothing,
+KDJ/PSY A-share definitions).
+
+- `catalog.py` declares every indicator: key, category, parameters, outputs,
+  panel (overlay or subpanel) and formula. The UI builds its parameter form
+  from the catalog, so adding an indicator needs no frontend change.
+- `compute.py` computes over one instrument's adjusted bars: MA, EMA, WMA,
+  BOLL, MACD, RSI, KDJ, WR, CCI, ROC, PSY, MFI, BIAS, ATR, STD, OBV, Volume MA.
+  `STD` is a population standard deviation; `RSI`/`ATR` use Wilder smoothing;
+  `KDJ` uses TDX recursive smoothing.
+- `GET /api/indicator/catalog`, `/symbols`, `/values` (all `read` scope).
+  `/values` returns the bars it computed from, so the page can draw candles
+  next to the indicator.
+
 
 ### Route order (critical)
 

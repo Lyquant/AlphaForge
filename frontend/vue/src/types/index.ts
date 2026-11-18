@@ -268,3 +268,32 @@ export interface DataJob {
   started_at: string | null
   completed_at: string | null
 }
+
+// ── Indicators ─────────────────────────────────────────────────────────────
+
+export interface IndicatorParam {
+  name: string
+  label: string
+  default: number
+  minimum: number
+  maximum: number
+  step: number
+}
+
+export interface IndicatorDef {
+  key: string
+  label: string
+  category: string
+  description: string
+  params: IndicatorParam[]
+  outputs: string[]
+  panel: string
+  formula: string
+  defaults: Record<string, number>
+}
+
+export interface IndicatorSymbol {
+  ts_code: string
+  name: string
+  industry: string
+}

@@ -1,0 +1,164 @@
+"""Tests for the technical-indicator module — catalog shape and indicator math."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from backend.indicators import catalog, compute
+
+
+@pytest.fixture
+def bars() -> pd.DataFrame:
+    """A deterministic 120-day OHLCV frame."""
+    rng = np.random.default_rng(7)
+    n = 120
+    close = 10 + np.cumsum(rng.normal(0, 0.2, n))
+    close = np.maximum(close, 1.0)
+    frame = pd.DataFrame(
+        {
+            "open": close + rng.normal(0, 0.05, n),
+            "high": close + np.abs(rng.normal(0, 0.15, n)),
+            "low": close - np.abs(rng.normal(0, 0.15, n)),
+            "close": close,
+            "volume": rng.integers(1_000, 10_000, n).astype(float),
+            "amount": close * 5_000,
+        },
+        index=pd.date_range("2025-01-01", periods=n, freq="B"),
+    )
+    return frame
+
+
+# ── Catalog ───────────────────────────────────────────────────────────
+
+
+def test_every_indicator_is_implemented_and_well_formed():
+    for indicator in catalog.CATALOG:
+        assert indicator.key == indicator.key.lower()
+        assert indicator.label
+        assert indicator.description
+        assert indicator.outputs
+        assert indicator.category in {c for c, _ in catalog.CATEGORIES}
+        assert indicator.panel in (catalog.OVERLAY, catalog.SUBPANEL)
+        for param in indicator.params:
+            assert param.minimum <= param.default <= param.maximum
+        assert indicator.key in compute._COMPUTERS
+
+
+def test_lookup_by_key():
+    assert catalog.get("ma") is not None
+    assert catalog.get("nope") is None
+
+
+def test_resolve_params_clamps_to_range():
+    indicator = catalog.get("ma")
+    assert indicator is not None
+    resolved = compute.resolve_params(indicator, {"window": 5})
+    assert resolved["window"] == 5
+    clamped = compute.resolve_params(indicator, {"window": 9999})
+    assert clamped["window"] == indicator.params[0].maximum
+    with pytest.raises(compute.IndicatorError):
+        compute.resolve_params(indicator, {"window": "abc"})
+
+
+def test_unknown_indicator_raises():
+    with pytest.raises(compute.IndicatorError):
+        compute.compute("does-not-exist", pd.DataFrame())
+
+
+# ── Math ──────────────────────────────────────────────────────────────
+
+
+def test_ma_matches_rolling_mean(bars):
+    out = compute.compute("ma", bars, {"window": 20})
+    expected = bars["close"].rolling(20).mean()
+    assert out["ma"].iloc[-1] == pytest.approx(expected.iloc[-1])
+    assert out["ma"].iloc[:19].isna().all()
+
+
+def test_ema_matches_exponential_mean(bars):
+    out = compute.compute("ema", bars, {"window": 12})
+    expected = bars["close"].ewm(span=12, adjust=False).mean()
+    assert out["ema"].iloc[-1] == pytest.approx(expected.iloc[-1])
+
+
+def test_boll_bands_bracket_the_mean(bars):
+    out = compute.compute("boll", bars, {"window": 20, "k": 2})
+    upper, middle, lower = out["upper"], out["middle"], out["lower"]
+    assert (upper.dropna() >= middle.dropna()).all()
+    assert (middle.dropna() >= lower.dropna()).all()
+    spread = (upper - lower).dropna()
+    assert (spread > 0).all()
+
+
+def test_macd_relationships(bars):
+    out = compute.compute("macd", bars, {"fast": 12, "slow": 26, "signal": 9})
+    close = bars["close"]
+    dif = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    assert out["dif"].iloc[-1] == pytest.approx(dif.iloc[-1])
+    assert out["macd"].iloc[-1] == pytest.approx(2 * (out["dif"].iloc[-1] - out["dea"].iloc[-1]))
+
+
+def test_rsi_is_bounded_and_follows_wilder_smoothing(bars):
+    out = compute.compute("rsi", bars, {"window": 14})
+    rsi = out["rsi"].dropna()
+    assert not rsi.empty
+    assert rsi.between(0, 100).all()
+
+    delta = bars["close"].diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-delta).clip(lower=0.0).ewm(alpha=1 / 14, adjust=False).mean()
+    expected = 100 - 100 / (1 + gain / loss)
+    assert rsi.iloc[-1] == pytest.approx(expected.iloc[-1], rel=1e-6)
+
+
+def test_kdj_relationship(bars):
+    out = compute.compute("kdj", bars, {"n": 9, "k_period": 3, "d_period": 3})
+    assert out["j"].iloc[-1] == pytest.approx(3 * out["k"].iloc[-1] - 2 * out["d"].iloc[-1])
+    assert out["k"].dropna().between(-50, 150).all()
+
+
+def test_cci_and_wr_ranges(bars):
+    cci = compute.compute("cci", bars, {"window": 14})["cci"].dropna()
+    assert not cci.empty
+    wr = compute.compute("wr", bars, {"window": 14})["wr"].dropna()
+    assert wr.between(-100, 0).all()
+
+
+def test_psy_counts_up_days(bars):
+    out = compute.compute("psy", bars, {"window": 12})
+    up = (bars["close"].diff() > 0).astype(float)
+    expected = up.rolling(12).sum() / 12 * 100
+    assert out["psy"].iloc[-1] == pytest.approx(expected.iloc[-1])
+
+
+def test_obv_accumulates_signed_volume(bars):
+    out = compute.compute("obv", bars)
+    direction = np.sign(bars["close"].diff().fillna(0.0))
+    expected = (direction * bars["volume"].fillna(0.0)).cumsum()
+    assert out["obv"].iloc[-1] == pytest.approx(expected.iloc[-1])
+
+
+def test_atr_is_positive(bars):
+    out = compute.compute("atr", bars, {"window": 14})["atr"].dropna()
+    assert not out.empty
+    assert (out > 0).all()
+
+
+def test_bias_matches_definition(bars):
+    out = compute.compute("bias", bars, {"window": 6})
+    ma = bars["close"].rolling(6).mean()
+    expected = (bars["close"] - ma) / ma * 100
+    assert out["bias"].iloc[-1] == pytest.approx(expected.iloc[-1])
+
+
+def test_mfi_between_zero_and_hundred(bars):
+    out = compute.compute("mfi", bars, {"window": 14})["mfi"].dropna()
+    assert not out.empty
+    assert out.between(0, 100).all()
+
+
+def test_empty_frame_returns_empty_series():
+    out = compute.compute("ma", pd.DataFrame())
+    assert len(out["ma"]) == 0

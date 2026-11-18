@@ -114,7 +114,10 @@ body {
   align-items: center;
   gap: 6px;
   margin-top: 14px;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
+.rail-modules::-webkit-scrollbar { display: none; }
 .rail-module {
   width: 36px;
   height: 36px;

@@ -42,6 +42,34 @@ const modules: Module[] = [
     pages: [{ key: 'Data', label: 'Data', path: '/data', icon: 'data' }],
   },
   {
+    key: 'Indicators',
+    label: 'Indicators',
+    path: '/indicators',
+    icon: 'indicators',
+    pages: [{ key: 'Indicators', label: 'Indicators', path: '/indicators', icon: 'indicators' }],
+  },
+  {
+    key: 'Strategies',
+    label: 'Strategies',
+    path: '/strategies',
+    icon: 'strategies',
+    pages: [{ key: 'Strategies', label: 'Strategies', path: '/strategies', icon: 'strategies' }],
+  },
+  {
+    key: 'Backtest',
+    label: 'Backtest',
+    path: '/backtest',
+    icon: 'backtest',
+    pages: [{ key: 'Backtest', label: 'Backtest', path: '/backtest', icon: 'backtest' }],
+  },
+  {
+    key: 'Trading',
+    label: 'Trading',
+    path: '/trading',
+    icon: 'trading',
+    pages: [{ key: 'Trading', label: 'Trading', path: '/trading', icon: 'trading' }],
+  },
+  {
     key: 'Settings',
     label: 'Settings',
     path: '/settings',
@@ -49,6 +77,34 @@ const modules: Module[] = [
     pages: [{ key: 'Settings', label: 'Settings', path: '/settings', icon: 'config' }],
   },
 ]
+
+/** Icon geometry: each entry is a list of SVG path definitions. */
+const ICONS: Record<string, string[]> = {
+  factors: ['M7 1v5l3 4H4l3-4V1z', 'M3 11h8'],
+  data: [
+    'M2 3.5a5 2 0 0 0 10 0a5 2 0 0 0-10 0',
+    'M2 3.5v7a5 2 0 0 0 10 0v-7',
+    'M2 7a5 2 0 0 0 10 0',
+  ],
+  indicators: ['M1 10l2.5-4 2 6 2.5-9 2 7 3-3'],
+  strategies: ['M1 3h12l-4.5 5.5v4L6 14V8.5z'],
+  backtest: ['M7 2a5 5 0 1 1-4.7 3.3', 'M2 2v3.6h3.6', 'M7 4.5V7l2 1.4'],
+  trading: ['M3 11V6', 'M7 11V3', 'M11 11V8', 'M1 12.5h12'],
+  config: [
+    'M7 5a2 2 0 1 0 0 4a2 2 0 0 0 0-4',
+    'M7 1v2',
+    'M7 11v2',
+    'M1 7h2',
+    'M11 7h2',
+    'M2.8 2.8l1.4 1.4',
+    'M9.8 9.8l1.4 1.4',
+    'M2.8 11.2l1.4-1.4',
+    'M9.8 4.2l1.4-1.4',
+  ],
+  pulse: ['M1 7h3l1.5-4 2.5 8 1.5-4H13'],
+}
+
+const iconPaths = (icon: string) => ICONS[icon] || ICONS.config
 
 const pages = computed(() => modules.flatMap(m => m.pages))
 const activeKey = computed(() => (route.name as string) || 'Factors')
@@ -117,18 +173,16 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
           :aria-label="m.label"
           @click="openModule(m)"
         >
-          <svg v-if="m.icon === 'factors'" width="16" height="16" viewBox="0 0 14 14" fill="none">
-            <path d="M7 1v5l3 4H4l3-4V1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-            <path d="M3 11h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-          </svg>
-          <svg v-else-if="m.icon === 'data'" width="16" height="16" viewBox="0 0 14 14" fill="none">
-            <ellipse cx="7" cy="3.5" rx="5" ry="2" stroke="currentColor" stroke-width="1.2"/>
-            <path d="M2 3.5v7c0 1.1 2.2 2 5 2s5-.9 5-2v-7" stroke="currentColor" stroke-width="1.2"/>
-            <path d="M2 7c0 1.1 2.2 2 5 2s5-.9 5-2" stroke="currentColor" stroke-width="1.2"/>
-          </svg>
-          <svg v-else width="16" height="16" viewBox="0 0 14 14" fill="none">
-            <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
-            <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          <svg width="16" height="16" viewBox="0 0 14 14" fill="none">
+            <path
+              v-for="(d, i) in iconPaths(m.icon)"
+              :key="i"
+              :d="d"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
           </svg>
         </button>
       </nav>
@@ -164,21 +218,16 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
           @click="router.push(item.path)"
         >
           <span class="nav-icon">
-            <svg v-if="item.icon === 'factors'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 1v5l3 4H4l3-4V1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M3 11h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'data'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <ellipse cx="7" cy="3.5" rx="5" ry="2" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M2 3.5v7c0 1.1 2.2 2 5 2s5-.9 5-2v-7" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M2 7c0 1.1 2.2 2 5 2s5-.9 5-2" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'pulse'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M1 7h3l1.5-4 2.5 8 1.5-4H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <svg v-else width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path
+                v-for="(d, i) in iconPaths(item.icon)"
+                :key="i"
+                :d="d"
+                stroke="currentColor"
+                stroke-width="1.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
             </svg>
           </span>
           <span class="nav-label">{{ item.label }}</span>

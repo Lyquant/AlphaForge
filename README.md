@@ -33,6 +33,23 @@
 └──────────────────────────┘   └──────────────────────────┘
 ```
 
+## 模块地图
+
+左侧一级菜单是模块，二级菜单是该模块的页面。划分参考 QuantDinger 的功能设计（行情 → 指标 → 策略 → 回测 → 实盘），加上 AlphaForge 自己的因子研究层：
+
+| 模块 | 页面 | 状态 | 后端 |
+|---|---|---|---|
+| Factors | Factors、因子健康 | 已实现 | `backend/factors/` |
+| Data | Data | 已实现 | `backend/datafeed/` |
+| Indicators | Indicators | 已实现 | `backend/indicators/` |
+| Strategies | Strategies | 已规划（占位页） | — |
+| Backtest | Backtest | 已规划（占位页） | — |
+| Trading | Trading | 已规划（占位页） | — |
+| Settings | Settings | 已实现 | `backend/system/` |
+
+- **Indicators**：技术指标库（MA/EMA/WMA/BOLL/MACD/RSI/KDJ/WR/CCI/ROC/PSY/MFI/BIAS/ATR/STD/OBV/量能均线），选指标 + 选标的 + 调参 → K 线与指标同图。指标定义在 `catalog.py` 里声明式维护，页面据此自动生成参数表单。
+- **Strategies / Backtest / Trading**：策略规则 → 历史回测 → 账户与委托。占位页写清已对齐的范围，未实现的部分不假装可用。完整地图与建设顺序见 [`docs/MODULES.md`](docs/MODULES.md)。
+
 ## 快速开始
 
 ### 本地
@@ -260,10 +277,14 @@ backend/
 │   ├── routes_monitoring.py # 漂移监控 / 告警 / 调度
 │   ├── routes_management.py # 预设 / 收藏 / 变更日志
 │   └── routes_notifications.py
+├── indicators/          # 指标模块：技术指标库
+│   ├── catalog.py       # 指标定义（参数、输出、公式）
+│   ├── compute.py       # 单标的指标计算
+│   └── routes.py        # /api/indicator/*
 ├── system/              # 健康 / 设置
 └── dashboard/app.py     # FastAPI 入口
 
-frontend/vue/src/views/   # 3 个页面：Factors / 因子健康 / Settings
+frontend/vue/src/views/   # 页面：Factors / 因子健康 / Data / Indicators / Strategies / Backtest / Trading / Settings
 
 examples/alphagpt_client.py   # 参考客户端
 scripts/mint_token.py         # 发放 API token

@@ -322,6 +322,13 @@ try:
 except ImportError as e:
     logger.warning(f"Data routes not available: {e}")
 
+# Indicators module API (technical indicator library)
+try:
+    from backend.indicators.routes import router as indicator_router
+    app.include_router(indicator_router)
+except ImportError as e:
+    logger.warning(f"Indicator routes not available: {e}")
+
 # System monitoring API
 try:
     from backend.system.routes import router as system_router
