@@ -5,9 +5,9 @@ export type Market = (typeof MARKETS)[number]
 
 /** Adoption tiers, in the order they should be shown. Mirrors `TIERS` in core/db.py. */
 export const TIERS = [
-  { value: 'inventory', label: '库存' },
-  { value: 'candidate', label: '候选' },
-  { value: 'live', label: '实盘' },
+  { value: 'inventory', label: 'Inventory' },
+  { value: 'candidate', label: 'Candidate' },
+  { value: 'live', label: 'Live' },
 ] as const
 
 export const PROCESSORS = [
@@ -80,6 +80,17 @@ export const factorsApi = {
   submit: (factorName: string) => api.post(`/factor/${encodeURIComponent(factorName)}/submit`),
   review: (factorName: string, decision: 'approve' | 'reject', notes = '') =>
     api.post(`/factor/${encodeURIComponent(factorName)}/review`, null, { params: { decision, notes } }),
+
+  analysis: (factorName: string, market = 'all', forwardPeriod = 1) =>
+    api.get('/factor/analysis', { params: { factor_name: factorName, market, forward_period: forwardPeriod }, timeout: 120000 }),
+  decayHistory: (factorName: string, market = 'all') =>
+    api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, { params: { market }, timeout: 120000 }),
+
+  computeAll: (market = 'all') => api.post('/factor/compute', null, { params: { market } }),
+  computeSingle: (factorName: string, market = 'all') =>
+    api.post('/factor/compute/single', null, { params: { factor_name: factorName, market } }),
+  computeProgress: () => api.get('/factor/compute/progress'),
+  cancelCompute: () => api.post('/factor/compute/cancel'),
 
   monitoring: (market = '', limit = 100) => api.get('/factor/monitoring', { params: { stock_pool: market, limit } }),
   monitoringOverview: (market = '', windows = '20,60,120') =>

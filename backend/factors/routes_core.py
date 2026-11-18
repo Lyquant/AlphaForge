@@ -10,6 +10,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from backend.auth_tokens import SCOPE_REGISTER, current_project, require_scope
+from backend.factors.engine.errors import ExpressionError
+from backend.factors.engine.parser import compile_expression
+from backend.factors.engine.processors import SUPPORTED_PROCESSORS
 from backend.factors.services import (
     COMPUTATION_COSTS,
     EXPECTED_DIRECTIONS,
@@ -195,6 +198,16 @@ def register_factor(
 
     proc_list = [p.strip() for p in processors.split(",") if p.strip()]
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    try:
+        compile_expression(expression)
+    except ExpressionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    unknown = [p for p in proc_list if p not in SUPPORTED_PROCESSORS]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown processor(s): {unknown}; supported: {list(SUPPORTED_PROCESSORS)}",
+        )
     factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
     registered_by = current_project(request) or current_user()
     source_detail = {
@@ -259,7 +272,12 @@ def delete_factor(factor_name: str, hard: bool = False):
         # Permanent deletion — wrapped in transaction for atomicity
         from backend.core.db import transaction
         with transaction() as conn:
-            for table in ['factor_ic_timeseries', 'factor_ic_metrics', 'factor_registry']:
+            for table in [
+                'factor_analysis_cache',
+                'factor_ic_timeseries',
+                'factor_ic_metrics',
+                'factor_registry',
+            ]:
                 conn.execute(f"DELETE FROM {table} WHERE factor_name = %s", (factor_name,))
         return {"deleted": factor_name, "status": "ok", "hard": True}
     else:

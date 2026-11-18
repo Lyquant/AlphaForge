@@ -28,8 +28,9 @@ Data-center style dashboard for a cross-project factor registry. Clean and infor
 
 ## Layout
 
-- **Sidebar**: 220px fixed left nav, collapsible to 56px, dark background
-- **Topbar**: 48px height, breadcrumb + search + status badge + project context
+- **Rail (first layer)**: 56px fixed left column, darkest background; brand mark, global search (⌘K), and the current page as a vertical label
+- **Sidebar (second layer)**: 200px left nav, collapsible to 56px, dark background; page navigation only
+- **No topbar**: the former header menu has moved into the rail; content starts at the top
 - **Content**: Scrollable main area, 20px padding
 - **Grid**: CSS Grid with `grid-4` (4 columns) and `grid-2` (2 columns), auto-fit responsive
 - **Cards**: White background, 10px radius, subtle shadow, 18px padding
@@ -79,11 +80,12 @@ Data-center style dashboard for a cross-project factor registry. Clean and infor
 
 | Page | Route | Description |
 |------|-------|-------------|
-| Factors | `/factors` | 因子列表与筛选、因子详情（表达式、已推送的 IC/ICIR/覆盖度、IC 时序、健康）、新建/编辑表达式 |
+| Factors | `/factors` | 因子列表与筛选、因子详情（表达式、IC/ICIR/IC 时序、衰减、多空、健康）、新建/编辑表达式、本地计算与进度 |
 | 因子健康 | `/health` | 各因子 IC 漂移状态、告警与确认（数据来自挖掘侧推送的 IC 时序） |
 | Settings | `/settings` | 因子与系统设置、PostgreSQL 状态、组件健康 |
+| Data | `/data` | 数据集目录（TuShare 镜像）、数据源状态、同步运行历史 |
 
-The registry never evaluates expressions locally: IC summaries and series arrive through the ingest API, and every page reads from PostgreSQL.
+The backend evaluates expressions locally with a Qlib-free engine over PostgreSQL market data; it also accepts IC pushed through the ingest API. Every page reads from PostgreSQL.
 
 ## API Endpoints
 
@@ -96,12 +98,14 @@ Auth is via `Authorization: Bearer <token>`. The full list is `GET /openapi.json
 | `GET /api/factor/` | 列表 + 筛选 + 搜索 | read |
 | `GET /api/factor/{name}` | 详情 + IC 摘要 | read |
 | `PUT /api/factor/{name}/ic` | IC 摘要推送（幂等） | ingest |
+| `/api/factor/compute/...` | 本地表达式计算与任务进度 | register / read |
+| `/api/factor/analysis` | IC、衰减、多空、分组、风险 | read |
 | `PATCH/DELETE /api/factor/{name}/...` | 状态 / tier / 软删 | register |
 | `/api/factor/monitoring/...` | IC 漂移监控（读已推送的 IC 时序） | read / register |
 | `/api/system/health` | 健康 | read |
 | `/api/system/settings` | 平台设置 | read / register |
 
-Notable shapes: factor registration takes **query parameters** (`factor_name`, `expression`, `category`, `description`, `processors`) rather than a JSON body; the universe is a **market group** (`all` / `stocks` / `csi300`) supplied by the mining side when it pushes IC.
+Notable shapes: factor registration takes **query parameters** (`factor_name`, `expression`, `category`, `description`, `processors`) rather than a JSON body; the universe is a **market group** (`all` / `stocks` / `csi300`); `csi300` comes from `market_membership`.
 
 ## Technical Constraints
 

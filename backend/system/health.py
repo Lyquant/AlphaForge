@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,10 @@ from fastapi import APIRouter
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 
 logger = logging.getLogger(__name__)
+
+_market_probe_lock = threading.Lock()
+_market_probe_cache: tuple[float, dict] | None = None
+_MARKET_PROBE_TTL = 60.0
 
 router = APIRouter(prefix="/api/system/health", tags=["system-health"])
 
@@ -143,6 +148,64 @@ async def check_database() -> dict:
         }
 
 
+async def check_market_database() -> dict:
+    """Report the read-only market-data database used by the compute engine."""
+
+    def _probe() -> dict:
+        from backend.core.market_db import check_permissions, market_query
+
+        info = check_permissions()
+        if not info.get("reachable"):
+            raise RuntimeError(info.get("error", "market database unreachable"))
+        if not info.get("can_select"):
+            raise PermissionError(
+                "the application role cannot SELECT public.daily_bar; run "
+                "GRANT SELECT ON public.daily_bar, public.stock_basic, public.index_bar TO <role>"
+            )
+
+        dates = market_query(
+            "SELECT min(trade_date) AS min_date, max(trade_date) AS max_date "
+            "FROM public.daily_bar"
+        )
+        stocks = market_query("SELECT count(*) AS n FROM public.stock_basic")
+        return {
+            "database": info.get("database"),
+            "user": info.get("user_name"),
+            "min_date": str(dates[0]["min_date"]) if dates and dates[0]["min_date"] else None,
+            "max_date": str(dates[0]["max_date"]) if dates and dates[0]["max_date"] else None,
+            "stocks": int(stocks[0]["n"]) if stocks else 0,
+        }
+
+    def _cached_probe() -> dict:
+        global _market_probe_cache
+        now = time.time()
+        with _market_probe_lock:
+            if _market_probe_cache and now - _market_probe_cache[0] < _MARKET_PROBE_TTL:
+                return _market_probe_cache[1]
+        details = _probe()
+        with _market_probe_lock:
+            _market_probe_cache = (now, details)
+        return details
+
+    try:
+        details = await asyncio.to_thread(_cached_probe)
+        return {
+            "status": "ok",
+            "component": "market_data",
+            "display_name": "Market data (PostgreSQL)",
+            "details": details,
+            "last_seen": datetime.now(UTC).isoformat(),
+        }
+    except Exception as e:
+        return {
+            "status": "offline",
+            "component": "market_data",
+            "display_name": "Market data (PostgreSQL)",
+            "error": str(e),
+            "last_seen": datetime.now(UTC).isoformat(),
+        }
+
+
 async def refresh_all() -> None:
     """Run all health checks and cache results."""
     global _last_refresh
@@ -150,6 +213,7 @@ async def refresh_all() -> None:
 
     _component_health["server"] = await check_server()
     _component_health["database"] = await check_database()
+    _component_health["market_data"] = await check_market_database()
 
 
 # ---------------------------------------------------------------------------

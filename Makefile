@@ -7,6 +7,7 @@
 #   make db-init         Create the PostgreSQL schema (idempotent)
 #   make dev-backend     Start the backend on :8200
 #   make seed            Register the Alpha158 demo factor set
+#   make seed-membership Seed csi300 membership from a Qlib instruments file
 #   make lint            Run ruff check
 #   make format          Run ruff format + fix
 #   make typecheck       Run mypy
@@ -18,7 +19,7 @@
 PY ?= .venv/bin/python
 DATABASE_URL ?= postgresql://localhost:5432/alphaforge
 
-.PHONY: install db-init dev-backend seed lint format typecheck check test test-cov clean
+.PHONY: install db-init dev-backend seed seed-membership lint format typecheck check test test-cov test-parity clean
 
 # ── Install ──
 
@@ -40,6 +41,12 @@ dev-backend:
 
 seed:
 	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m backend.factors.seed
+
+CSI300_FILE ?= /Users/lx/quant/Qlib/data/qlib_cn/instruments/csi300.txt
+
+seed-membership:
+	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) scripts/seed_market_membership.py \
+		--csi300 "$(CSI300_FILE)"
 
 # ── Code Quality ──
 
@@ -63,6 +70,16 @@ test:
 test-cov:
 	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
 		$(PY) -m pytest --cov=backend --cov-report=term-missing
+
+# Numeric parity against a pyqlib oracle (pyqlib is not a service dependency).
+PARITY_FACTORS ?= a158_KMID a158_SUMD5 a158_RESI5 a158_RANK5 a158_CORR5
+
+test-parity:
+	@for f in $(PARITY_FACTORS); do \
+		DATABASE_URL="$(DATABASE_URL)" MARKET_DATABASE_URL="$(MARKET_DATABASE_URL)" \
+		PYTHONPATH=. $(PY) scripts/parity/compare_engine.py --factor-name $$f \
+			--market csi300 --start 2026-01-01 --end 2026-06-30 --limit 30 || exit 1; \
+	done
 
 # ── Cleanup ──
 

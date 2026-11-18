@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.auth_tokens import SCOPE_INGEST, SCOPE_REGISTER, current_project, require_scope
+from backend.factors.engine.parser import compile_expression
 from backend.factors.services import current_user
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,7 @@ def batch_register(body: BatchRegisterRequest, request: Request, _=Depends(requi
             "miner_config_hash": item.miner_config_hash,
         }
         try:
+            compile_expression(item.expression)
             execute(
                 "INSERT INTO factor_registry ("
                 "factor_id, factor_name, category, description, source, source_detail, "

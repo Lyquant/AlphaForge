@@ -4,10 +4,14 @@ import * as echarts from 'echarts'
 import { MARKETS, PROCESSORS, TIERS, factorsApi } from '../services/factors'
 import { useFactorStore } from '../stores/factors'
 import { useToast } from '../stores/toast'
+import { usePolling } from '../composables'
 import AfModal from '../components/AfModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import type {
   AlertRow,
+  AnalysisResult,
+  ComputeState,
+  DecayPoint,
   FactorRow,
   HealthOverviewRow,
   IcSeriesPoint,
@@ -150,40 +154,12 @@ async function submitForm() {
 }
 
 // ── Detail ──────────────────────────────────────────────────────────
-interface IcLibrary {
-  stock_pool: string
-  ic_mean: number
-  ic_ir: number
-  ic_positive_ratio: number
-  symbol_count: number
-  date_count: number
-  computed_at: string | null
-}
-
-interface DetailPayload {
-  factor: FactorRow
-  libraries?: IcLibrary[]
-  ic_summary?: {
-    ic_mean: number
-    ic_ir: number
-    hit_rate: number
-    n_libraries: number
-    best_ic: number
-  } | null
-  coverage?: {
-    instruments: number
-    dates: number
-    completeness: number
-    sparsity: number
-  } | null
-  rank?: number | null
-}
-
 const selected = ref<string | null>(null)
+const analysis = ref<AnalysisResult | null>(null)
+const decay = ref<DecayPoint[]>([])
 const detailLoading = ref(false)
 const detailError = ref('')
 const detailMeta = ref<FactorRow | null>(null)
-const detailPayload = ref<DetailPayload | null>(null)
 
 interface ChangeLogEntry {
   id: number
@@ -203,68 +179,85 @@ const healthAlerts = ref<AlertRow[]>([])
 const healthLoading = ref(false)
 const healthChecking = ref(false)
 
+let icChart: echarts.ECharts | null = null
+let decayChart: echarts.ECharts | null = null
+let lsChart: echarts.ECharts | null = null
 let healthChart: echarts.ECharts | null = null
 
 async function openDetail(name: string) {
   selected.value = name
+  analysis.value = null
+  decay.value = []
   healthRow.value = null
   healthIcSeries.value = []
   healthHistory.value = []
   healthAlerts.value = []
   detailMeta.value = null
-  detailPayload.value = null
   changeLog.value = []
   detailError.value = ''
   detailLoading.value = true
   healthLoading.value = true
   disposeCharts()
 
+  // Load factor metadata, health data and change log. A monitoring failure
+  // must not blank the metadata pane.
+  let metaLoaded = false
   try {
-    const meta = (await factorsApi.detail(name)) as unknown as DetailPayload
-    detailPayload.value = meta
-    detailMeta.value = meta.factor
-  } catch (e: unknown) {
-    detailError.value = (e as any)?.response?.data?.detail || 'Failed to load factor'
-  } finally {
-    detailLoading.value = false
-  }
-
-  // Monitoring is a separate request group: its failure must not blank the
-  // metadata pane above.
-  try {
-    const [h, ic, hist, al, cl] = await Promise.all([
+    const [meta, h, ic, hist, al, cl] = await Promise.all([
+      factorsApi.detail(name) as unknown as Promise<{ factor: FactorRow }>,
       factorsApi.monitoringOverview(market.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
       factorsApi.icSeries(name, market.value, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
       factorsApi.monitoringHistory(name, market.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
       factorsApi.listAlerts({ stock_pool: market.value, status: 'all', limit: 50 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
       factorsApi.changeLog(name, 50) as unknown as Promise<{ changes?: ChangeLogEntry[] }>,
     ])
+    if (selected.value !== name) return
+    detailMeta.value = meta.factor
     healthRow.value = h.factors?.find(r => r.factor_name === name) ?? null
     healthIcSeries.value = ic.series || []
     healthHistory.value = hist.history || []
     healthAlerts.value = (al.alerts || []).filter(a => a.factor_name === name)
     changeLog.value = cl.changes || []
-  } catch {
-    /* health data is optional */
-  } finally {
-    healthLoading.value = false
+    metaLoaded = true
     await nextTick()
     renderHealthChart()
+  } catch (e: unknown) {
+    if (selected.value === name) {
+      detailError.value = (e as any)?.response?.data?.detail || 'Failed to load factor'
+    }
+  } finally {
+    healthLoading.value = false
+  }
+
+  if (!metaLoaded || selected.value !== name) {
+    detailLoading.value = false
+    return
+  }
+
+  try {
+    const a = (await factorsApi.analysis(name, market.value)) as unknown as AnalysisResult
+    if (selected.value !== name) return
+    analysis.value = a
+    decay.value = (a.decay || []).map(d => ({
+      period: d.lag,
+      ic_mean: d.ic ?? 0,
+      rank_ic_mean: 0,
+      n_dates: 0,
+    }))
+  } catch (e: unknown) {
+    if (selected.value === name) {
+      detailError.value = (e as any)?.response?.data?.detail || 'Analysis failed'
+    }
+  } finally {
+    detailLoading.value = false
+    await nextTick()
+    renderDetailCharts()
   }
 }
 
-const currentLibrary = computed<IcLibrary | null>(() => {
-  const libs = detailPayload.value?.libraries || []
-  return libs.find(l => l.stock_pool === market.value) || libs[0] || null
-})
-
-const coveragePct = computed(() => {
-  const c = detailPayload.value?.coverage
-  return c ? `${(c.completeness * 100).toFixed(1)}%` : '—'
-})
-
 function closeDetail() {
   selected.value = null
+  analysis.value = null
   healthRow.value = null
   disposeCharts()
 }
@@ -287,7 +280,70 @@ async function checkHealth() {
   }
 }
 
+function renderDetailCharts() {
+  const a = analysis.value
+  if (!a) return
+
+  const icEl = document.getElementById('factor-ic-chart')
+  if (icEl && a.ic_series?.length) {
+    icChart?.dispose()
+    icChart = echarts.init(icEl)
+    const series = a.ic_series.slice(-120)
+    icChart.setOption({
+      grid: { left: 44, right: 12, top: 16, bottom: 24 },
+      tooltip: { trigger: 'axis' },
+      xAxis: { type: 'category', data: series.map(d => d.date), axisLabel: { fontSize: 9, hideOverlap: true } },
+      yAxis: { type: 'value', axisLabel: { fontSize: 9 } },
+      series: [{
+        type: 'bar',
+        data: series.map(d => ({ value: +(d.ic * 100).toFixed(3), itemStyle: { color: d.ic >= 0 ? '#059669' : '#dc2626' } })),
+        barMaxWidth: 4,
+      }],
+    })
+  }
+
+  const decayEl = document.getElementById('factor-decay-chart')
+  if (decayEl && decay.value.length) {
+    decayChart?.dispose()
+    decayChart = echarts.init(decayEl)
+    decayChart.setOption({
+      grid: { left: 44, right: 12, top: 16, bottom: 24 },
+      tooltip: { trigger: 'axis' },
+      xAxis: { type: 'category', data: decay.value.map(d => `${d.period}D`), axisLabel: { fontSize: 9 } },
+      yAxis: { type: 'value', axisLabel: { fontSize: 9, formatter: '{value}%' } },
+      series: [{
+        type: 'bar',
+        data: decay.value.map(d => ({ value: +((d.ic_mean ?? 0) * 100).toFixed(3), itemStyle: { color: (d.ic_mean ?? 0) >= 0 ? '#059669' : '#dc2626' } })),
+        barMaxWidth: 26,
+      }],
+    })
+  }
+
+  const lsEl = document.getElementById('factor-ls-chart')
+  if (lsEl && a.ls_cumulative?.length) {
+    lsChart?.dispose()
+    lsChart = echarts.init(lsEl)
+    const ls = a.ls_cumulative
+    lsChart.setOption({
+      grid: { left: 52, right: 12, top: 16, bottom: 24 },
+      tooltip: { trigger: 'axis' },
+      xAxis: { type: 'category', data: ls.map(d => d.date), axisLabel: { fontSize: 9, hideOverlap: true } },
+      yAxis: { type: 'value', axisLabel: { fontSize: 9, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
+      series: [{
+        type: 'line',
+        showSymbol: false,
+        data: ls.map(d => d.cumulative),
+        lineStyle: { color: '#3b82f6', width: 1.6 },
+        areaStyle: { color: 'rgba(59,130,246,0.08)' },
+      }],
+    })
+  }
+}
+
 function disposeCharts() {
+  icChart?.dispose(); icChart = null
+  decayChart?.dispose(); decayChart = null
+  lsChart?.dispose(); lsChart = null
   healthChart?.dispose(); healthChart = null
 }
 
@@ -310,13 +366,66 @@ function renderHealthChart() {
 }
 
 function resizeCharts() {
-  healthChart?.resize()
+  icChart?.resize(); decayChart?.resize(); lsChart?.resize(); healthChart?.resize()
 }
 
 function fmtIC(v: number | null | undefined) { return v == null ? '—' : v.toFixed(4) }
 function fmtDrift(v: number | null | undefined) { return v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(4) }
 function fmtDate(d: string | null | undefined) { return d ? d.slice(0, 19).replace('T', ' ') : '—' }
 function statusBadge(s: string) { return { healthy: 'green', warning: 'amber', critical: 'red', unknown: 'gray' }[s] || 'gray' }
+
+// ── Compute ─────────────────────────────────────────────────────────
+const progress = ref<ComputeState | null>(null)
+const computeBusy = ref(false)
+
+const computeRunning = computed(() => progress.value?.status === 'running' || progress.value?.status === 'queued')
+
+const { start: startPolling, stop: stopPolling } = usePolling(async () => {
+  try {
+    const p = (await factorsApi.computeProgress()) as unknown as ComputeState
+    progress.value = p
+    if (p.status !== 'running' && p.status !== 'queued') {
+      stopPolling()
+      computeBusy.value = false
+      await store.refresh()
+      if (selected.value) await checkHealth()
+    }
+  } catch {
+    stopPolling()
+    computeBusy.value = false
+  }
+}, 2000)
+
+async function refreshProgress() {
+  try {
+    progress.value = (await factorsApi.computeProgress()) as unknown as ComputeState
+  } catch { /* idle */ }
+}
+
+async function startCompute(factorName?: string) {
+  computeBusy.value = true
+  try {
+    const resp = (factorName
+      ? await factorsApi.computeSingle(factorName, market.value)
+      : await factorsApi.computeAll(market.value)) as unknown as { status: string }
+    if (resp.status === 'started' || resp.status === 'already_running') {
+      await refreshProgress()
+      startPolling()
+    }
+  } catch (e: unknown) {
+    computeBusy.value = false
+    addToast((e as any)?.response?.data?.detail || 'Failed to start compute', 'error')
+  }
+}
+
+async function cancelCompute() {
+  try {
+    await factorsApi.cancelCompute()
+    await refreshProgress()
+  } catch (e: unknown) {
+    addToast((e as any)?.response?.data?.detail || 'Nothing to cancel', 'warning')
+  }
+}
 
 // ── Row actions ─────────────────────────────────────────────────────
 const deleteTarget = ref<string | null>(null)
@@ -409,6 +518,10 @@ function icClass(v: number | null) {
 
 onMounted(async () => {
   await store.refresh()
+  await refreshProgress()
+  if (progress.value?.status === 'running' || progress.value?.status === 'queued') {
+    startPolling()
+  }
   window.addEventListener('resize', resizeCharts)
 })
 
@@ -426,11 +539,24 @@ onUnmounted(() => {
         <span class="sub">{{ store.factors.length }} registered · expressions</span>
       </div>
       <div class="header-actions">
-        <select v-model="market" class="select-sm">
+        <select v-model="market" class="select-sm" :disabled="computeRunning">
           <option v-for="m in MARKETS" :key="m" :value="m">market: {{ m }}</option>
         </select>
+        <button class="btn btn-sm" :disabled="computeBusy" @click="startCompute()">Compute All</button>
         <button class="btn btn-primary btn-sm" @click="openCreate">+ New Factor</button>
       </div>
+    </div>
+
+    <!-- Compute progress -->
+    <div v-if="progress && (computeRunning || computeBusy)" class="card compute-bar">
+      <div class="compute-head">
+        <span class="compute-title">Computing — {{ progress.status }}</span>
+        <span class="compute-pct">{{ progress.progress }}%</span>
+        <button class="btn btn-xs" @click="cancelCompute">Cancel</button>
+      </div>
+      <div class="ic-bar-bg"><div class="ic-bar" :style="{ width: progress.progress + '%', background: 'var(--primary)' }"></div></div>
+      <div v-if="progress.logs?.length" class="compute-log">{{ progress.logs[progress.logs.length - 1].msg }}</div>
+      <div v-if="progress.error" class="compute-err">{{ progress.error }}</div>
     </div>
 
     <!-- ═══ Detail ═══ -->
@@ -439,7 +565,7 @@ onUnmounted(() => {
         <div class="detail-head">
           <button class="btn btn-sm" @click="closeDetail">← Back to list</button>
           <span class="detail-name">{{ selected }}</span>
-          <span class="badge gray">{{ detailMeta?.category || '—' }}</span>
+          <span class="badge gray">{{ analysis?.category || detailMeta?.category || '—' }}</span>
           <span class="badge" :class="submissionBadge(detailMeta?.submission_status)">
             {{ detailMeta?.submission_status || 'pending' }}
           </span>
@@ -449,8 +575,9 @@ onUnmounted(() => {
                   class="btn btn-sm btn-primary" @click="reviewFactor(selected!, 'approve')">Approve</button>
           <button v-if="detailMeta?.submission_status === 'pending'"
                   class="btn btn-xs btn-danger" @click="reviewFactor(selected!, 'reject')">Reject</button>
+          <button class="btn btn-sm" :disabled="computeBusy" @click="startCompute(selected)">Compute</button>
         </div>
-        <div class="expr">{{ detailMeta?.expression || detailMeta?.formula || '—' }}</div>
+        <div class="expr">{{ analysis?.formula || '—' }}</div>
         <div v-if="detailMeta" class="meta-strip">
           <span><b>author:</b> {{ detailMeta.author || '—' }}</span>
           <span><b>direction:</b> {{ detailMeta.expected_direction || 'higher_is_long' }}</span>
@@ -482,51 +609,68 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="detailLoading" class="placeholder"><p>Loading factor…</p></div>
+      <div v-if="detailLoading" class="placeholder"><p>Running analysis…</p></div>
       <div v-else-if="detailError" class="placeholder"><p class="neg">{{ detailError }}</p></div>
 
-      <template v-else>
+      <template v-else-if="analysis">
         <div class="grid grid-4">
-          <div class="card stat-card">
-            <div class="stat-value" :class="icClass(detailPayload?.ic_summary?.ic_mean ?? null)">
-              {{ detailPayload?.ic_summary ? fmtPct(detailPayload.ic_summary.ic_mean) : '—' }}
-            </div>
-            <div class="stat-label">IC Mean</div>
+          <div class="card stat-card"><div class="stat-value" :class="icClass(analysis.ic_stats.ic_mean)">{{ fmtPct(analysis.ic_stats.ic_mean) }}</div><div class="stat-label">IC Mean</div></div>
+          <div class="card stat-card"><div class="stat-value">{{ fmtNum(analysis.ic_stats.ic_ir) }}</div><div class="stat-label">ICIR</div></div>
+          <div class="card stat-card"><div class="stat-value">{{ fmtPct(analysis.ic_stats.ic_positive_ratio, 1) }}</div><div class="stat-label">Positive Ratio</div></div>
+          <div class="card stat-card"><div class="stat-value">{{ fmtNum(analysis.ic_stats.quality_score, 1) }}</div><div class="stat-label">Quality Score</div></div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <h3>IC over time</h3>
+            <div id="factor-ic-chart" class="chart"></div>
           </div>
-          <div class="card stat-card">
-            <div class="stat-value">{{ detailPayload?.ic_summary ? fmtNum(detailPayload.ic_summary.ic_ir) : '—' }}</div>
-            <div class="stat-label">ICIR</div>
-          </div>
-          <div class="card stat-card">
-            <div class="stat-value">{{ detailPayload?.ic_summary ? fmtPct(detailPayload.ic_summary.hit_rate, 1) : '—' }}</div>
-            <div class="stat-label">Positive Ratio</div>
-          </div>
-          <div class="card stat-card">
-            <div class="stat-value">{{ coveragePct }}</div>
-            <div class="stat-label">Coverage</div>
+          <div class="card">
+            <h3>IC decay by horizon</h3>
+            <div id="factor-decay-chart" class="chart"></div>
           </div>
         </div>
 
-        <div class="card">
-          <h3>IC summary · {{ market }}</h3>
-          <table v-if="currentLibrary" class="af">
+        <div class="grid grid-2">
+          <div class="card">
+            <h3>Long / short cumulative</h3>
+            <div id="factor-ls-chart" class="chart"></div>
+          </div>
+          <div class="card">
+            <h3>Summary</h3>
+            <table class="af">
+              <tbody>
+                <tr><td class="lbl">IC Std</td><td>{{ fmtPct(analysis.ic_stats.ic_std) }}</td></tr>
+                <tr><td class="lbl">IC Range</td><td>{{ fmtPct(analysis.ic_stats.ic_min) }} ~ {{ fmtPct(analysis.ic_stats.ic_max) }}</td></tr>
+                <tr><td class="lbl">t-stat</td><td>{{ fmtNum(analysis.ic_stats.t_stat) }}</td></tr>
+                <tr><td class="lbl">Trading Days</td><td>{{ analysis.stats.total_dates }}</td></tr>
+                <tr><td class="lbl">Universe</td><td>{{ analysis.symbol_count }} symbols</td></tr>
+                <tr><td class="lbl">LS Sharpe</td><td>{{ fmtNum(analysis.stats.ls_sharpe) }}</td></tr>
+                <tr><td class="lbl">Max Drawdown</td><td class="neg">{{ fmtPct(analysis.stats.max_drawdown) }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="analysis.group_summary?.length" class="card">
+          <h3>Leg performance</h3>
+          <table class="af">
+            <thead><tr><th>Leg</th><th>Mean</th><th>Annualized</th><th>Sharpe</th></tr></thead>
             <tbody>
-              <tr><td class="lbl">IC Mean</td><td :class="icClass(currentLibrary.ic_mean)">{{ fmtPct(currentLibrary.ic_mean) }}</td></tr>
-              <tr><td class="lbl">ICIR</td><td>{{ fmtNum(currentLibrary.ic_ir) }}</td></tr>
-              <tr><td class="lbl">Positive Ratio</td><td>{{ fmtPct(currentLibrary.ic_positive_ratio, 1) }}</td></tr>
-              <tr><td class="lbl">Symbols</td><td>{{ currentLibrary.symbol_count.toLocaleString() }}</td></tr>
-              <tr><td class="lbl">Dates</td><td>{{ currentLibrary.date_count.toLocaleString() }}</td></tr>
-              <tr><td class="lbl">Computed</td><td>{{ fmtDate(currentLibrary.computed_at) }}</td></tr>
-              <tr v-if="detailPayload?.rank"><td class="lbl">Rank</td><td>#{{ detailPayload.rank }}</td></tr>
+              <tr v-for="g in analysis.group_summary" :key="g.group">
+                <td>{{ g.group }}</td>
+                <td :class="icClass(g.mean_return)">{{ fmtPct(g.mean_return) }}</td>
+                <td :class="icClass(g.annualized)">{{ fmtPct(g.annualized) }}</td>
+                <td>{{ fmtNum(g.sharpe) }}</td>
+              </tr>
             </tbody>
           </table>
-          <div v-else class="placeholder"><p>No IC summary pushed for this market yet.</p></div>
         </div>
 
         <!-- ═══ Health ═══ -->
         <div class="card">
           <div class="detail-head">
-            <h3>因子健康</h3>
+            <h3>Factor health</h3>
             <button class="btn btn-sm" :disabled="healthChecking" @click="checkHealth">
               {{ healthChecking ? 'Checking…' : 'Check' }}
             </button>
@@ -578,14 +722,14 @@ onUnmounted(() => {
                 </table>
               </div>
               <div>
-                <div class="sub-label">IC 趋势 · daily IC series ({{ healthIcSeries.length }})</div>
+                <div class="sub-label">IC trend · daily series ({{ healthIcSeries.length }})</div>
                 <div id="factor-health-chart" style="height:160px"></div>
               </div>
             </div>
 
             <div class="grid grid-2">
               <div>
-                <div class="sub-label">检查历史 ({{ healthHistory.length }})</div>
+                <div class="sub-label">Check history ({{ healthHistory.length }})</div>
                 <table v-if="healthHistory.length" class="af sub-table">
                   <thead><tr><th>Checked</th><th class="num">Recent IC</th><th class="num">Historical</th><th class="num">Drift</th><th>Status</th><th>Alerts</th></tr></thead>
                   <tbody>
@@ -618,7 +762,7 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <div v-else class="placeholder"><p>No health data — push an IC series via the ingest API first.</p></div>
+          <div v-else class="placeholder"><p>No health data for this market — compute this factor or push an IC series first.</p></div>
         </div>
       </template>
     </template>
@@ -711,6 +855,7 @@ onUnmounted(() => {
                 </select>
               </td>
               <td class="actions" @click.stop>
+                <button class="btn btn-xs" :disabled="computeBusy" @click="startCompute(row.factor)">Compute</button>
                 <button class="btn btn-xs" @click="toggleStatus(row)">{{ row.status === 'active' ? 'Disable' : 'Enable' }}</button>
                 <button class="btn btn-xs btn-danger" @click="deleteTarget = row.factor">Delete</button>
               </td>
@@ -797,6 +942,12 @@ onUnmounted(() => {
   flex: 1; padding: 6px 10px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--card); color: var(--text); font-size: 12px;
 }
+.compute-bar { padding: 10px 12px; margin-bottom: 12px; }
+.compute-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.compute-title { font-size: 12px; font-weight: 600; }
+.compute-pct { font-size: 12px; color: var(--text2); margin-left: auto; }
+.compute-log { margin-top: 6px; font-size: 11px; color: var(--text2); font-family: var(--mono); }
+.compute-err { margin-top: 6px; font-size: 11px; color: var(--red); }
 .detail-head { display: flex; align-items: center; gap: 10px; }
 .detail-name { font-size: 14px; font-weight: 600; }
 .expr {

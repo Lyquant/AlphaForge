@@ -218,7 +218,7 @@ onMounted(load)
   <div>
     <div class="page-header">
       <div>
-        <h2>因子健康 Factor Health</h2>
+        <h2>Factor Health</h2>
         <span class="sub">IC decay over time — windowed IC, drift vs history, sign flips</span>
       </div>
       <div class="header-actions">
@@ -247,14 +247,14 @@ onMounted(load)
       <table class="af">
         <thead>
           <tr>
-            <th class="sortable" @click="setSort('factor_name')">因子{{ sortArrow('factor_name') }}</th>
-            <th class="num sortable" @click="setSort('ic20')">近20日 IC{{ sortArrow('ic20') }}</th>
-            <th class="num sortable" @click="setSort('ic60')">近60日 IC{{ sortArrow('ic60') }}</th>
-            <th class="num sortable" @click="setSort('ic120')">近120日 IC{{ sortArrow('ic120') }}</th>
-            <th class="num sortable" @click="setSort('ic_mean')">历史 IC{{ sortArrow('ic_mean') }}</th>
-            <th class="num sortable" title="60-day window mean − full-history mean" @click="setSort('drift')">漂移{{ sortArrow('drift') }}</th>
-            <th class="sortable" @click="setSort('status')">状态{{ sortArrow('status') }}</th>
-            <th class="sortable" @click="setSort('last_check')">最近检查{{ sortArrow('last_check') }}</th>
+            <th class="sortable" @click="setSort('factor_name')">Factor{{ sortArrow('factor_name') }}</th>
+            <th class="num sortable" @click="setSort('ic20')">IC · 20d{{ sortArrow('ic20') }}</th>
+            <th class="num sortable" @click="setSort('ic60')">IC · 60d{{ sortArrow('ic60') }}</th>
+            <th class="num sortable" @click="setSort('ic120')">IC · 120d{{ sortArrow('ic120') }}</th>
+            <th class="num sortable" @click="setSort('ic_mean')">Historical IC{{ sortArrow('ic_mean') }}</th>
+            <th class="num sortable" title="60-day window mean − full-history mean" @click="setSort('drift')">Drift{{ sortArrow('drift') }}</th>
+            <th class="sortable" @click="setSort('status')">Status{{ sortArrow('status') }}</th>
+            <th class="sortable" @click="setSort('last_check')">Last check{{ sortArrow('last_check') }}</th>
             <th></th>
           </tr>
         </thead>
@@ -263,7 +263,7 @@ onMounted(load)
           <tr v-else-if="!filtered.length"><td colspan="9" class="empty">
             <div class="empty-state">
               <p class="empty-title">No factor health data</p>
-              <p>IC 时序由挖掘侧通过 ingest API 推送 — push an IC series with PUT /api/factor/&lt;name&gt;/ic and its drift windows and check history appear here.</p>
+              <p>No factor health data yet — push an IC series with PUT /api/factor/&lt;name&gt;/ic and its drift windows and check history will appear here.</p>
               <p v-if="rows.length" class="muted">No factor matches the current search / status filter.</p>
             </div>
           </td></tr>
@@ -294,13 +294,13 @@ onMounted(load)
                 <div v-if="detailLoading" class="empty">Loading detail…</div>
                 <div v-else class="detail">
                   <div class="detail-block">
-                    <div class="detail-title">IC 趋势 · stored daily IC ({{ icSeries.length }})</div>
+                    <div class="detail-title">IC trend · stored daily IC ({{ icSeries.length }})</div>
                     <div v-if="icSeries.length" :id="`fh-chart-${r.factor_name}`" class="ic-chart"></div>
                     <div v-else class="empty-inline">No stored IC series for this factor.</div>
                   </div>
 
                   <div class="detail-block">
-                    <div class="detail-title">检查历史 · check history ({{ history.length }})</div>
+                    <div class="detail-title">Check history ({{ history.length }})</div>
                     <table v-if="history.length" class="af sub-table">
                       <thead>
                         <tr><th>Checked</th><th class="num">Recent IC</th><th class="num">Historical IC</th><th class="num">Drift</th><th>Status</th><th>Alerts</th></tr>

@@ -1,31 +1,36 @@
 # AlphaForge
 
-**A 股因子注册与管理平台** — 多个 in-house 挖掘项目（Qlib / AlphaGPT / AlphaGen 等）的统一登记点。本项目不计算行情、不评估因子：它只存因子元数据与挖掘侧推送的 IC 结果，并提供一个管理界面。
+**A 股因子注册与管理平台** — 多个 in-house 挖掘项目（Qlib / AlphaGPT / AlphaGen 等）的统一登记点。它存储因子元数据，既能接收挖掘侧推送的 IC，也能用**自研轻量表达式引擎**直接读 PostgreSQL 行情计算因子。
 
 ## 定位
 
 - **因子库 = 表达式字符串的注册中心**：所有挖掘侧产物最终落到一条表达式字符串；AlphaGen 等的树/算子先在源头翻译，再传进来
-- **独立部署**：只依赖 PostgreSQL。没有 Qlib、没有本地计算引擎、没有大盘数据
+- **不依赖 pyqlib**：表达式解析与求值在 `backend/factors/engine/` 内实现，行情直接读 PostgreSQL 的 `daily_bar`
+- **两种 IC 来源**：本地计算（Compute 按钮 / `POST /compute`）或挖掘侧推送（`PUT /{name}/ic`），两者写入同一张 IC 表
 - **跨项目身份**：每个调用方持一个 API token，scope 控制能 register / ingest / read
 - **幂等**：批量注册和 IC 推送都带 `batch_id`，重试不重复入库
-- **推送式 IC**：IC 汇总与时序由挖掘侧算好后推入，健康监控基于这些数据做漂移判定
 
 ## 数据流
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│   挖掘侧:  Qlib · AlphaGPT · AlphaGen · ...             │
-│   输出: 表达式字符串 + 预计算的 IC                        │
+│   挖掘侧: Qlib · AlphaGPT · AlphaGen · ...              │
+│   expressions (+ optional pushed IC)                     │
 └─────────────────────────┬───────────────────────────────┘
                           │ POST /api/factor/batch
                           │ PUT  /api/factor/{name}/ic
-                          │ Authorization: Bearer <token>
                           ▼
 ┌─────────────────────────────────────────────────────────┐
 │   AlphaForge                                             │
-│   FastAPI :8200  ·  Vue 3 :3001                          │
-│   PostgreSQL: 元数据 + IC 摘要/时序 + 监控历史            │
-└─────────────────────────────────────────────────────────┘
+│   FastAPI :8200 · Vue 3 :3001                            │
+│   engine/ (lexer → parser → evaluator, pandas panel)     │
+└───────────────┬─────────────────────────┬───────────────┘
+                │ metadata + IC            │ read-only bars
+                ▼                          ▼
+┌──────────────────────────┐   ┌──────────────────────────┐
+│ alphaforge (PostgreSQL)  │   │ qlib_cn (PostgreSQL)     │
+│ factors, IC, jobs        │   │ daily_bar, stock_basic   │
+└──────────────────────────┘   └──────────────────────────┘
 ```
 
 ## 快速开始
@@ -37,11 +42,17 @@ createdb alphaforge
 make install                       # 创建 .venv 并安装依赖
 make db-init                       # 建表（幂等）
 make seed                          # 注册 Alpha158 demo 表达式（幂等）
+
+# 行情库：应用角色只读
+psql qlib_cn -c 'GRANT SELECT ON public.daily_bar, public.stock_basic, public.index_bar TO alphaforge;'
+export MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/qlib_cn
+make seed-membership               # 导入 csi300 篮子（一次性，幂等）
+
 make dev-backend                   # :8200
 cd frontend/vue && npm install && npm run dev   # :3001
 ```
 
-`DATABASE_URL` 默认 `postgresql://localhost:5432/alphaforge`，可在环境变量或 `.env` 中覆盖。
+`DATABASE_URL` 默认 `postgresql://localhost:5432/alphaforge`，`MARKET_DATABASE_URL` 指向行情库，可在环境变量或 `.env` 中覆盖。
 
 ### 服务器直接部署
 
@@ -55,9 +66,17 @@ python3.11 -m venv .venv
 
 createdb alphaforge
 export DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/alphaforge
+export MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/qlib_cn
 PYTHONPATH=. .venv/bin/python -c "from backend.core.db import init_schema; raise SystemExit(0 if init_schema() else 1)"
+PYTHONPATH=. .venv/bin/python scripts/seed_market_membership.py --csi300 /path/to/csi300.txt
 
 cd frontend/vue && npm ci && npm run build && cd ../..
+```
+
+行情库需要给应用角色只读权限：
+
+```sql
+GRANT SELECT ON public.daily_bar, public.stock_basic, public.index_bar TO alphaforge;
 ```
 
 用 systemd 托管（示例，按实际路径与用户调整）：
@@ -71,6 +90,7 @@ After=network.target postgresql.service
 [Service]
 WorkingDirectory=/opt/alphaforge
 Environment=DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/alphaforge
+Environment=MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/qlib_cn
 Environment=REQUIRE_API_TOKEN=true
 Environment=LOG_FORMAT=json
 ExecStart=/opt/alphaforge/.venv/bin/uvicorn backend.dashboard.app:app \
@@ -104,8 +124,18 @@ DATABASE_URL=... PYTHONPATH=. .venv/bin/python scripts/mint_token.py research-bo
 | `/api/factor/batch` | POST | 批量注册，幂等键 `batch_id` | register |
 | `/api/factor/{name}` | GET | 因子详情（表达式、IC 摘要、coverage） | read |
 | `/api/factor/{name}/ic` | PUT | 推送预计算的 IC 摘要 + 时序 | ingest |
+| `/api/factor/compute` | POST | 后台计算全部因子（`market`、`start_date`、`end_date`） | register |
+| `/api/factor/compute/single` | POST | 计算单个因子 | register |
+| `/api/factor/compute/progress` | GET | 计算进度、日志、阶段 | read |
+| `/api/factor/compute/jobs` | GET | 计算任务历史 | read |
+| `/api/factor/analysis` | GET | 因子分析（IC、衰减、多空、分组、风险） | read |
+| `/api/factor/{name}/decay-history` | GET | IC 衰减 | read |
 | `/api/factor/monitoring/*` | GET / POST | 漂移概览、检查、告警、调度 | read / register |
 | `/api/factor/{name}/...` | PATCH / DELETE | 状态 / tier / 删除 / 撤销 | register |
+| `/api/data/datasets` | GET | 数据集目录（覆盖范围、同步状态） | read |
+| `/api/data/sources` | GET | 数据源状态 | read |
+| `/api/data/sync` | POST | 触发一次同步 | data |
+| `/api/data/health` | GET | 数据层体检 | read |
 | `/api/system/health` | GET | 组件健康 | read |
 | `/api/system/settings` | GET / PUT | 平台设置 | read / register |
 
@@ -157,12 +187,48 @@ curl -X PUT localhost:8200/api/factor/alphagpt_mom_001/ic \
 
 参考实现见 `examples/alphagpt_client.py`。
 
+### 本地计算
+
+```bash
+# 计算单个因子（默认最近 2 年）；with_analysis=true 会顺带把分析报告落库
+curl -X POST 'localhost:8200/api/factor/compute/single?factor_name=a158_KMID&market=csi300&with_analysis=true'
+curl 'localhost:8200/api/factor/compute/progress'
+
+# 分析：IC / RankIC、衰减、多空、分组、风险
+curl 'localhost:8200/api/factor/analysis?factor_name=a158_KMID&market=csi300'
+curl 'localhost:8200/api/factor/a158_KMID/decay-history?market=csi300'
+```
+
+分析报告写入 `factor_analysis_cache`（JSONB），详情页再次打开直接读库：全市场首次约 9s，之后约 10ms，进程重启后依然命中。
+
+## Data 模块（行情 / 财务取数）
+
+左侧导航的 **Data** 页面对应 `backend/datafeed/`，负责把行情、参考表与财务数据维护进 PostgreSQL。
+
+- **目录即 TuShare 镜像**：每个 dataset 对应一个 TuShare 接口（表名、字段名一致），按 2000 积分档设计；现在由 BaoStock 供数，日后切 TuShare 只换 provider、不改表结构。目录里标出 `ready / pending / blocked`，没有等价数据源的（如 PIT 指数成分）一律 blocked，不用静态文件冒充。
+- **口径唯一**：`datafeed/fields.py` 是 17 个后复权字段与复权链的唯一实现（从 Qlib 项目逐字移植）。
+- **两条链路**：镜像层（TuShare 形状的原始表）→ 派生层（`qlib_cn.daily_bar` 的 17 字段后复权价，供因子引擎与 `.bin` 导出器消费）。
+- **自带调度**：AlphaForge 的调度线程每日跑一次（默认 18:20），主源 BaoStock、失败回退 TuShare；任务状态与 compute 共用同一套作业机制。
+- **写身份分离**：应用对行情库保持只读，同步作业可用 `DATA_WRITE_DATABASE_URL` 指向有写权限的账号。
+
+```bash
+# 只读连接（应用）
+export MARKET_DATABASE_URL=postgresql://alphaforge:...@localhost:5432/qlib_cn
+# 写连接（同步作业，可选；不给就用应用账号）
+export DATA_WRITE_DATABASE_URL='postgresql://lx@/qlib_cn?host=/tmp'
+```
+
+页面上 **Bootstrap schema** 建镜像表（需要目标库 CREATE 权限），**Sync now** 立即跑一次。
+
 ## 架构要点
 
-- **因子 = 表达式字符串**：平台不解析、不求值，只存储与检索
-- **因子值从不落库**：只有挖掘侧推送的 IC 汇总与时序
+- **因子 = 表达式字符串**：平台用自研引擎解析并在本地求值，也接受挖掘侧推送的 IC
+- **因子值从不落库**：只存 IC 汇总/时序；行情只读自 `MARKET_DATABASE_URL`
+- **分析结果落库**：详情页的完整分析（IC、衰减、多空、分组、风险）缓存在 `factor_analysis_cache`，按 (因子, 市场, 远期, 窗口) 命中，表达式变更自动失效
 - **元数据可重建**：所有数据都在 PostgreSQL 里，可通过重跑 ingest 灌回
-- **Universe**：`all` / `stocks` / `csi300`，由挖掘侧在推送时标注
+- **Universe**：`all` / `stocks` / `csi300`（`csi300` 来自 `market_membership`）
+- **表达式上限**：窗口/滞后 ≤ 2500，表达式 ≤ 4096 字符；未知算子/processor 在注册时返回 400
+- **权限**：本地计算需要 `register` scope；进度和任务历史需要 `read`
 - **日频**：A 股 T+1，整手 100，±10% 涨跌幅
 
 ## 目录
@@ -171,13 +237,26 @@ curl -X PUT localhost:8200/api/factor/alphagpt_mom_001/ic \
 backend/
 ├── core/
 │   ├── db.py            # psycopg3 连接池 + 事务/查询
+│   ├── market_db.py     # 行情库只读连接池
 │   └── schema.sql       # PostgreSQL schema（启动时幂等建表）
 ├── auth_tokens.py       # Bearer-token auth
 ├── factors/
+│   ├── engine/          # 自研表达式引擎
+│   │   ├── parser.py    # lexer + Pratt parser
+│   │   ├── ast.py       # AST + lookback/fields
+│   │   ├── ops.py       # 18 个算子（pandas 宽表）
+│   │   ├── evaluator.py # AST 求值
+│   │   ├── panel.py     # 行情面板加载 + LRU
+│   │   ├── universe.py  # all/stocks/csi300
+│   │   ├── processors.py
+│   │   ├── evaluation.py # IC/多空/衰减/风险
+│   │   └── compute.py   # 后台任务 + 进度
 │   ├── seed.py          # Alpha158 demo 表达式
 │   ├── routes.py        # 路由装配
 │   ├── routes_core.py   # CRUD / 注册 / workflow / 详情
 │   ├── routes_ingest.py # /batch 和 /ic 推送
+│   ├── routes_compute.py # 计算任务
+│   ├── routes_analysis.py # 分析 / 衰减
 │   ├── routes_monitoring.py # 漂移监控 / 告警 / 调度
 │   ├── routes_management.py # 预设 / 收藏 / 变更日志
 │   └── routes_notifications.py
@@ -189,6 +268,8 @@ frontend/vue/src/views/   # 3 个页面：Factors / 因子健康 / Settings
 examples/alphagpt_client.py   # 参考客户端
 scripts/mint_token.py         # 发放 API token
 scripts/revoke_token.py       # 吊销 API token
+scripts/seed_market_membership.py
+scripts/parity/               # 与 pyqlib 的数值对拍（开发工具）
 ```
 
 ## 命令清单
@@ -198,11 +279,13 @@ make install         # 创建 .venv 并安装依赖
 make db-init         # 幂等建表
 make dev-backend     # 本地后端 :8200
 make seed            # 注册 Alpha158 demo
+make seed-membership # 导入 csi300 篮子
 make lint            # ruff（backend + scripts）
 make format          # ruff format + fix
 make typecheck       # mypy
 make check           # lint + typecheck
 make test            # pytest（需要 alphaforge_test 库）
+make test-parity     # 与 pyqlib 对拍（需要 Qlib venv）
 make clean
 ```
 
@@ -214,6 +297,8 @@ make clean
 createdb alphaforge_test
 make test
 ```
+
+数值对拍（开发时使用，不进入服务依赖）：`make test-parity` 会在 Qlib venv 下逐只股票调用 pyqlib，比较因子值与 IC，要求最大误差 ≤ 1e-3。需要设置 `MARKET_DATABASE_URL` 和可用的 Qlib venv。
 
 ## License
 

@@ -57,6 +57,42 @@ CREATE TABLE IF NOT EXISTS factor_ic_timeseries (
     PRIMARY KEY (factor_name, stock_pool, date)
 );
 
+CREATE TABLE IF NOT EXISTS factor_analysis_cache (
+    factor_name       TEXT NOT NULL,
+    stock_pool        TEXT NOT NULL,
+    forward_period    INTEGER NOT NULL DEFAULT 1,
+    window_start      DATE NOT NULL,
+    window_end        DATE NOT NULL,
+    expression_hash   TEXT NOT NULL,
+    processors_hash   TEXT NOT NULL DEFAULT '',
+    payload           JSONB NOT NULL,
+    computed_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (factor_name, stock_pool, forward_period, window_start, window_end)
+);
+
+CREATE TABLE IF NOT EXISTS data_sync_state (
+    dataset      TEXT PRIMARY KEY,
+    source       TEXT NOT NULL DEFAULT '',
+    watermark    TEXT,
+    last_run_at  TIMESTAMPTZ,
+    last_status  TEXT NOT NULL DEFAULT 'never',
+    last_error   TEXT,
+    rows_loaded  BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS data_sync_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    dataset     TEXT NOT NULL,
+    source      TEXT NOT NULL DEFAULT '',
+    mode        TEXT NOT NULL DEFAULT 'incremental',
+    status      TEXT NOT NULL DEFAULT 'running',
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ,
+    rows_loaded BIGINT NOT NULL DEFAULT 0,
+    error       TEXT,
+    note        TEXT
+);
+
 CREATE TABLE IF NOT EXISTS factor_change_log (
     id          BIGSERIAL PRIMARY KEY,
     factor_name TEXT NOT NULL,
@@ -127,10 +163,58 @@ CREATE TABLE IF NOT EXISTS system_settings (
 CREATE TABLE IF NOT EXISTS api_tokens (
     token_hash   TEXT PRIMARY KEY,
     project_name TEXT NOT NULL,
-    scopes       JSONB NOT NULL DEFAULT '["read","register","ingest"]'::jsonb,
+    scopes       JSONB NOT NULL DEFAULT '["read","register","ingest","data"]'::jsonb,
     enabled      BOOLEAN NOT NULL DEFAULT TRUE,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_used_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS market_membership (
+    market   TEXT NOT NULL,
+    ts_code  TEXT NOT NULL,
+    in_date  DATE NOT NULL,
+    out_date DATE,
+    source   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (market, ts_code, in_date)
+);
+
+CREATE TABLE IF NOT EXISTS compute_jobs (
+    id                TEXT PRIMARY KEY,
+    job_type          TEXT NOT NULL DEFAULT 'all',
+    factor_name       TEXT NOT NULL DEFAULT '',
+    market            TEXT NOT NULL DEFAULT 'all',
+    status            TEXT NOT NULL DEFAULT 'queued',
+    progress          INTEGER NOT NULL DEFAULT 0,
+    total             INTEGER NOT NULL DEFAULT 0,
+    computed          INTEGER NOT NULL DEFAULT 0,
+    skipped           INTEGER NOT NULL DEFAULT 0,
+    error             TEXT,
+    cancel_requested  BOOLEAN NOT NULL DEFAULT FALSE,
+    current_factor    TEXT NOT NULL DEFAULT '',
+    worker_id         TEXT NOT NULL DEFAULT '',
+    heartbeat_at      TIMESTAMPTZ,
+    started_at        TIMESTAMPTZ,
+    completed_at      TIMESTAMPTZ,
+    duration_seconds  DOUBLE PRECISION,
+    slot              SMALLINT NOT NULL DEFAULT 1,
+    with_analysis     BOOLEAN NOT NULL DEFAULT FALSE,
+    params            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    start_date        DATE,
+    end_date          DATE,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE compute_jobs ADD COLUMN IF NOT EXISTS with_analysis BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE compute_jobs ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE compute_jobs ADD COLUMN IF NOT EXISTS start_date DATE;
+ALTER TABLE compute_jobs ADD COLUMN IF NOT EXISTS end_date DATE;
+
+CREATE TABLE IF NOT EXISTS compute_job_logs (
+    id      BIGSERIAL PRIMARY KEY,
+    job_id  TEXT NOT NULL REFERENCES compute_jobs(id) ON DELETE CASCADE,
+    ts      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    level   TEXT NOT NULL DEFAULT 'info',
+    message TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_factor_registry_status     ON factor_registry (status);
@@ -143,6 +227,13 @@ CREATE INDEX IF NOT EXISTS idx_ic_metrics_abs_ic          ON factor_ic_metrics (
 CREATE INDEX IF NOT EXISTS idx_ic_metrics_batch           ON factor_ic_metrics (ingest_batch_id) WHERE ingest_batch_id <> '';
 CREATE INDEX IF NOT EXISTS idx_ic_timeseries_lookup       ON factor_ic_timeseries (factor_name, stock_pool, date);
 CREATE INDEX IF NOT EXISTS idx_change_log_factor          ON factor_change_log (factor_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_analysis_cache_lookup      ON factor_analysis_cache (factor_name, stock_pool, computed_at DESC);
+DELETE FROM factor_analysis_cache WHERE computed_at < NOW() - INTERVAL '30 days';
 CREATE INDEX IF NOT EXISTS idx_monitoring_log_factor      ON factor_monitoring_log (factor_name, stock_pool, check_date DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_active              ON factor_alerts (factor_name, created_at DESC) WHERE acknowledged = FALSE;
 CREATE INDEX IF NOT EXISTS idx_api_tokens_project         ON api_tokens (project_name);
+CREATE INDEX IF NOT EXISTS idx_data_sync_runs_dataset     ON data_sync_runs (dataset, id DESC);
+CREATE INDEX IF NOT EXISTS idx_market_membership_lookup   ON market_membership (market, ts_code, in_date);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_active_job    ON compute_jobs (slot) WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS idx_compute_jobs_status        ON compute_jobs (status, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compute_logs_job           ON compute_job_logs (job_id, id);

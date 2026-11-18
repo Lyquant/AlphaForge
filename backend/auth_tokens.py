@@ -17,6 +17,7 @@ Scopes:
 - read: list, detail, change-log, health
 - register: single register, batch register
 - ingest: IC summary push
+- data: trigger data syncs and backfills (Data module)
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ logger = logging.getLogger(__name__)
 SCOPE_READ = "read"
 SCOPE_REGISTER = "register"
 SCOPE_INGEST = "ingest"
-ALL_SCOPES = (SCOPE_READ, SCOPE_REGISTER, SCOPE_INGEST)
+SCOPE_DATA = "data"
+ALL_SCOPES = (SCOPE_READ, SCOPE_REGISTER, SCOPE_INGEST, SCOPE_DATA)
 
 
 def hash_token(token: str) -> str:

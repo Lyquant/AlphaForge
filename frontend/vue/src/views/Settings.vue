@@ -67,6 +67,7 @@ const refreshing = ref(false)
 
 const server = computed(() => health.value.components.server)
 const database = computed(() => health.value.components.database)
+const marketData = computed(() => health.value.components.market_data)
 
 const overall = computed(() => {
   const comps = Object.values(health.value.components)
@@ -128,7 +129,7 @@ onMounted(async () => {
       <button class="btn btn-sm" :disabled="refreshing" @click="refreshHealth">{{ refreshing ? 'Refreshing…' : 'Refresh' }}</button>
     </div>
 
-    <div class="grid grid-2">
+    <div class="grid grid-3">
       <div class="card">
         <h3>Server <span class="badge" :class="statusBadge(server?.status || 'offline')">{{ server?.status || 'unknown' }}</span></h3>
         <table class="af">
@@ -156,7 +157,21 @@ onMounted(async () => {
             <tr><td class="lbl">IC summaries</td><td>{{ (database?.details?.ic_metrics ?? 0).toLocaleString() }}</td></tr>
           </tbody>
         </table>
-        <p class="note">PostgreSQL holds factor metadata, IC summaries and monitoring history. Factor values are never stored — IC results arrive through the ingest API.</p>
+        <p class="note">PostgreSQL holds factor metadata, IC summaries and monitoring history. Factor values are never stored — IC results arrive through ingest or local computation.</p>
+      </div>
+
+      <div class="card">
+        <h3>Market data <span class="badge" :class="statusBadge(marketData?.status || 'offline')">{{ marketData?.status || 'unknown' }}</span></h3>
+        <div v-if="marketData?.error" class="err">{{ marketData.error }}</div>
+        <table class="af" v-else>
+          <tbody>
+            <tr><td class="lbl">Backend</td><td>PostgreSQL (read-only)</td></tr>
+            <tr><td class="lbl">Database</td><td class="mono">{{ marketData?.details?.database || '—' }}</td></tr>
+            <tr><td class="lbl">Coverage</td><td>{{ marketData?.details?.min_date || '—' }} → {{ marketData?.details?.max_date || '—' }}</td></tr>
+            <tr><td class="lbl">Stocks</td><td>{{ (marketData?.details?.stocks ?? 0).toLocaleString() }}</td></tr>
+          </tbody>
+        </table>
+        <p class="note">The compute engine reads daily bars from this PostgreSQL database. Adjusted prices are already backward-adjusted.</p>
       </div>
     </div>
 

@@ -22,7 +22,9 @@ if not _db_name.endswith("_test"):
     )
 
 _TRUNCATE_TABLES = (
-    "factor_ic_timeseries, factor_ic_metrics, factor_change_log, factor_alerts, "
+    "compute_job_logs, compute_jobs, market_membership, "
+    "data_sync_state, data_sync_runs, "
+    "factor_analysis_cache, factor_ic_timeseries, factor_ic_metrics, factor_change_log, factor_alerts, "
     "factor_monitoring_log, monitoring_schedules, factor_filter_presets, "
     "factor_favorites, factor_registry, system_settings, api_tokens"
 )

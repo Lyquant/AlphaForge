@@ -45,6 +45,73 @@ export interface FactorMetrics {
   computed_at: string | null
 }
 
+// ── Analysis ───────────────────────────────────────────────────────────────
+
+export interface ICStats {
+  ic_mean: number
+  ic_ir: number
+  ic_std: number
+  ic_positive_ratio: number
+  ic_abs_mean: number
+  t_stat: number
+  monotonicity: number
+  quality_score: number
+  ic_min: number
+  ic_max: number
+}
+
+export interface AnalysisResult {
+  factor_name: string
+  market: string
+  category: string
+  formula: string
+  symbol_count: number
+  date_count: number
+  ic_stats: ICStats
+  ic_series: Array<{ date: string; ic: number }>
+  rank_ic_series: Array<{ date: string; ic: number }>
+  ic_histogram: Array<{ bin: string; count: number }>
+  decay: Array<{ lag: number; ic: number | null }>
+  period_stats: Array<{ period: string; ic: number; ir: number; rankIC: number }>
+  nav: Array<{ date: string; LS: number }>
+  ls_cumulative: Array<{ date: string; ls_return: number; cumulative: number }>
+  group_summary: Array<{ group: string; mean_return: number; annualized: number; sharpe: number }>
+  stats: {
+    total_dates: number
+    mean_ls_return: number
+    ls_annualized: number
+    ls_sharpe: number
+    max_drawdown: number
+  }
+  computed_at: string | null
+}
+
+export interface DecayPoint {
+  period: number
+  ic_mean: number
+  rank_ic_mean: number
+  n_dates: number
+}
+
+// ── Compute ────────────────────────────────────────────────────────────────
+
+export interface ComputeLog {
+  ts: string
+  msg: string
+}
+
+export interface ComputeState {
+  status: string
+  progress: number
+  total: number
+  computed: number
+  error: string | null
+  task_id?: string
+  logs: ComputeLog[]
+  phases?: Record<string, { current: number; done: boolean }>
+  last_computed_at?: string | null
+}
+
 // ── Monitoring ─────────────────────────────────────────────────────────────
 
 export interface MonitoringRow {
@@ -130,4 +197,74 @@ export interface ResourceUsage {
   disk_total_gb: number
   disk_percent: number
   timestamp: string
+}
+
+// ── Data ────────────────────────────────────────────────────────────────────
+
+export interface DataDatasetState {
+  dataset: string
+  source: string
+  watermark: string | null
+  last_run_at: string | null
+  last_status: string
+  last_error: string | null
+  rows_loaded: number
+}
+
+export interface DataDataset {
+  name: string
+  tushare_api: string | null
+  table: string
+  fields: string[]
+  primary_key: string[]
+  cursor: string
+  providers: string[]
+  status: 'ready' | 'pending' | 'blocked'
+  tushare_points: number
+  description: string
+  note: string
+  tags: string[]
+  rows: number
+  symbols: number
+  min_date: string | null
+  max_date: string | null
+  state: DataDatasetState
+}
+
+export interface DataSource {
+  name: string
+  label: string
+  installed: boolean
+  configured: boolean
+  detail: string
+  last_error: string
+  capabilities: string[]
+}
+
+export interface DataRun {
+  id: number
+  dataset: string
+  source: string
+  mode: string
+  status: string
+  started_at: string | null
+  finished_at: string | null
+  rows_loaded: number
+  error: string | null
+  note: string
+}
+
+export interface DataJob {
+  id: string
+  status: string
+  progress: number
+  total: number
+  computed: number
+  skipped: number
+  current_factor: string
+  params: Record<string, unknown>
+  error: string | null
+  created_at: string | null
+  started_at: string | null
+  completed_at: string | null
 }

@@ -38,6 +38,7 @@ PORT = int(os.getenv("DASHBOARD_PORT", "8200"))
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from backend.core.db import close, init_pool, init_schema
+    from backend.core.market_db import close_market_pool, init_market_pool
 
     try:
         init_pool()
@@ -48,13 +49,39 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("PostgreSQL unavailable: %s", e)
 
+    try:
+        init_market_pool()
+        logger.info("Market database pool ready")
+    except Exception as e:
+        logger.warning("Market database unavailable: %s", e)
+
     from backend.system.health import start_health_monitor
     start_health_monitor()
+
+    try:
+        from backend.datafeed.scheduler import SCHEDULER
+
+        SCHEDULER.start()
+    except Exception as e:
+        logger.warning("Data scheduler unavailable: %s", e)
 
     logger.info("AlphaForge Dashboard started")
     yield
     logger.info("AlphaForge Dashboard shutdown")
+    try:
+        from backend.datafeed.scheduler import SCHEDULER
+
+        SCHEDULER.stop()
+    except Exception:
+        pass
+    try:
+        from backend.datafeed.store import close_pools
+
+        close_pools()
+    except Exception:
+        pass
     close()
+    close_market_pool()
 
 
 app = FastAPI(
@@ -239,6 +266,7 @@ def ready():
     out of the load balancer until the underlying issue clears.
     """
     from backend.core.db import is_available, query
+    from backend.core.market_db import check_permissions
 
     checks: dict = {}
 
@@ -257,13 +285,21 @@ def ready():
         except Exception as e:
             checks["database"] = {"status": "down", "error": str(e)}
 
-    all_ok = all(c.get("status") == "ok" for c in checks.values())
+    # Market data is reported for operators but does not gate readiness: the
+    # registry still serves metadata and pushed IC when bars are unreachable.
+    market = check_permissions()
+    checks["market_data"] = {
+        "status": "ok" if market.get("reachable") and market.get("can_select") else "down",
+        **({"error": market["error"]} if market.get("error") else {}),
+    }
+
+    ready_ok = checks["database"].get("status") == "ok"
     payload = {
-        "status": "ok" if all_ok else "degraded",
+        "status": "ok" if ready_ok else "degraded",
         "version": "2.0.0",
         "checks": checks,
     }
-    if all_ok:
+    if ready_ok:
         return payload
     return JSONResponse(status_code=503, content=payload)
 
@@ -278,6 +314,13 @@ try:
     app.include_router(factor_router)
 except ImportError as e:
     logger.warning(f"Factor routes not available: {e}")
+
+# Data module API (market + reference data acquisition)
+try:
+    from backend.datafeed.routes import router as data_router
+    app.include_router(data_router)
+except ImportError as e:
+    logger.warning(f"Data routes not available: {e}")
 
 # System monitoring API
 try:

@@ -6,14 +6,56 @@ import ToastNotification from './ToastNotification.vue'
 const route = useRoute()
 const router = useRouter()
 const collapsed = ref(false)
+const mobileOpen = ref(false)
 
-const items = [
-  { key: 'Factors', label: 'Factors', path: '/factors', icon: 'factors' },
-  { key: 'Health', label: '因子健康', path: '/health', icon: 'pulse' },
-  { key: 'Settings', label: 'Settings', path: '/settings', icon: 'config' },
+interface Page {
+  key: string
+  label: string
+  path: string
+  icon: string
+}
+
+interface Module {
+  key: string
+  label: string
+  path: string
+  icon: string
+  pages: Page[]
+}
+
+const modules: Module[] = [
+  {
+    key: 'Factors',
+    label: 'Factors',
+    path: '/factors',
+    icon: 'factors',
+    pages: [
+      { key: 'Factors', label: 'Factors', path: '/factors', icon: 'factors' },
+      { key: 'Health', label: 'Factor Health', path: '/health', icon: 'pulse' },
+    ],
+  },
+  {
+    key: 'Data',
+    label: 'Data',
+    path: '/data',
+    icon: 'data',
+    pages: [{ key: 'Data', label: 'Data', path: '/data', icon: 'data' }],
+  },
+  {
+    key: 'Settings',
+    label: 'Settings',
+    path: '/settings',
+    icon: 'config',
+    pages: [{ key: 'Settings', label: 'Settings', path: '/settings', icon: 'config' }],
+  },
 ]
 
+const pages = computed(() => modules.flatMap(m => m.pages))
 const activeKey = computed(() => (route.name as string) || 'Factors')
+const activeModule = computed(
+  () => modules.find(m => m.pages.some(p => p.key === activeKey.value)) || modules[0],
+)
+const activePages = computed(() => activeModule.value.pages)
 
 // ── Global Search (Cmd+K) ──
 const showGlobalSearch = ref(false)
@@ -21,8 +63,8 @@ const globalSearchQuery = ref('')
 
 const results = computed(() => {
   const q = globalSearchQuery.value.toLowerCase().trim()
-  if (!q) return items
-  return items.filter(i => i.label.toLowerCase().includes(q) || i.path.includes(q))
+  if (!q) return pages.value
+  return pages.value.filter(i => i.label.toLowerCase().includes(q) || i.path.includes(q))
 })
 
 function openGlobalSearch() {
@@ -34,7 +76,14 @@ function closeGlobalSearch() {
 }
 function selectResult(path: string) {
   router.push(path)
+  mobileOpen.value = false
   closeGlobalSearch()
+}
+
+function openModule(module: Module) {
+  const current = module.pages.find(p => p.key === activeKey.value)
+  router.push(current ? current.path : module.path)
+  mobileOpen.value = false
 }
 
 function handleKeyDown(e: KeyboardEvent) {
@@ -51,9 +100,54 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
 
 <template>
   <div class="app-layout">
-    <aside class="sidebar" :class="{ collapsed }">
+    <aside class="rail">
+      <button class="rail-logo" title="AlphaForge" @click="openModule(modules[0])">AF</button>
+      <button class="rail-menu" title="Menu" aria-label="Menu" @click="mobileOpen = !mobileOpen">
+        <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
+          <path d="M2 4h10M2 7h10M2 10h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <nav class="rail-modules">
+        <button
+          v-for="m in modules"
+          :key="m.key"
+          class="rail-module"
+          :class="{ active: m.key === activeModule.key }"
+          :title="m.label"
+          :aria-label="m.label"
+          @click="openModule(m)"
+        >
+          <svg v-if="m.icon === 'factors'" width="16" height="16" viewBox="0 0 14 14" fill="none">
+            <path d="M7 1v5l3 4H4l3-4V1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+            <path d="M3 11h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+          <svg v-else-if="m.icon === 'data'" width="16" height="16" viewBox="0 0 14 14" fill="none">
+            <ellipse cx="7" cy="3.5" rx="5" ry="2" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M2 3.5v7c0 1.1 2.2 2 5 2s5-.9 5-2v-7" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M2 7c0 1.1 2.2 2 5 2s5-.9 5-2" stroke="currentColor" stroke-width="1.2"/>
+          </svg>
+          <svg v-else width="16" height="16" viewBox="0 0 14 14" fill="none">
+            <circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </nav>
+      <button class="rail-action" title="Search (⌘K)" aria-label="Search" @click="openGlobalSearch">
+        <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
+          <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
+          <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <div class="rail-spacer"></div>
+      <div class="rail-current" :title="activeModule.label">
+        <span class="rail-dot"></span>
+        <span class="rail-current-label">{{ activeModule.label }}</span>
+      </div>
+    </aside>
+
+    <aside class="sidebar" :class="{ collapsed, 'mobile-open': mobileOpen }">
       <div class="sidebar-header">
-        <span class="logo">AlphaForge</span>
+        <span class="logo">{{ activeModule.label }}</span>
         <button class="sidebar-toggle" @click="collapsed = !collapsed" :title="collapsed ? 'Expand' : 'Collapse'">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M2 4h10M2 7h10M2 10h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
@@ -63,7 +157,7 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
 
       <nav class="sidebar-nav">
         <div
-          v-for="item in items"
+          v-for="item in activePages"
           :key="item.key"
           class="nav-item"
           :class="{ active: item.key === activeKey }"
@@ -74,18 +168,10 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
               <path d="M7 1v5l3 4H4l3-4V1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
               <path d="M3 11h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
             </svg>
-            <svg v-else-if="item.icon === 'kanban'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="1" width="3.5" height="12" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="5.25" y="3" width="3.5" height="10" rx="1" stroke="currentColor" stroke-width="1.2"/>
-              <rect x="9.5" y="5" width="3.5" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/>
-            </svg>
-            <svg v-else-if="item.icon === 'backtest'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M1 10l4-4 3 2 5-6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M10 2h3v3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <svg v-else-if="item.icon === 'health'" width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path d="M7 12S2 8.5 2 5.5C2 3 4 1 7 3c3-2 5 0 5 2.5C12 8.5 7 12 7 12z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M5 5.5h4M7 3.5v4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <svg v-else-if="item.icon === 'data'" width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <ellipse cx="7" cy="3.5" rx="5" ry="2" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M2 3.5v7c0 1.1 2.2 2 5 2s5-.9 5-2v-7" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M2 7c0 1.1 2.2 2 5 2s5-.9 5-2" stroke="currentColor" stroke-width="1.2"/>
             </svg>
             <svg v-else-if="item.icon === 'pulse'" width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M1 7h3l1.5-4 2.5 8 1.5-4H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -103,20 +189,6 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
     </aside>
 
     <div class="main-area">
-      <header class="topbar">
-        <nav class="top-menu">
-          <span class="top-menu-item active">{{ items.find(i => i.key === activeKey)?.label || 'Factors' }}</span>
-        </nav>
-
-        <div class="topbar-search" @click="openGlobalSearch">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" class="search-icon">
-            <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
-            <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-          </svg>
-          <input type="text" placeholder="Search… ⌘K" class="topbar-search-input" readonly tabindex="-1" />
-        </div>
-      </header>
-
       <main class="content">
         <slot />
       </main>
@@ -147,35 +219,6 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeyDown))
 </template>
 
 <style scoped>
-.topbar-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  cursor: pointer;
-}
-.topbar-search .search-icon {
-  color: var(--text2);
-  flex-shrink: 0;
-  opacity: 0.6;
-}
-.topbar-search-input {
-  width: 100%;
-  padding: 5px 0;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 12px;
-  outline: none;
-  cursor: pointer;
-}
-.topbar-search-input::placeholder {
-  color: var(--text2);
-  opacity: 0.6;
-}
-
 .global-search-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.6);
   display: flex; align-items: flex-start; justify-content: center;

@@ -20,6 +20,8 @@ import logging
 from fastapi import APIRouter
 
 from backend.factors import (
+    routes_analysis,
+    routes_compute,
     routes_core,
     routes_ingest,
     routes_management,
@@ -35,6 +37,8 @@ _sub_routers = [
     routes_monitoring,    # /monitoring, /monitoring/*
     routes_management,    # /filter-presets, /favorites, /{factor_name}/change-log
     routes_notifications, # /notifications
+    routes_analysis,      # /analysis, /{factor_name}/decay-history
+    routes_compute,       # /compute, /compute/single, /compute/progress
     routes_core,          # CRUD and the /{factor_name} catch-all — must be last
 ]
 

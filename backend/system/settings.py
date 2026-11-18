@@ -63,9 +63,21 @@ _DEFAULT_SYSTEM: dict[str, Any] = {
     },
 }
 
+_DEFAULT_DATA: dict[str, Any] = {
+    "providers": {"primary": "baostock", "fallback": "tushare"},
+    "schedule": {"enabled": True, "time": "18:20"},
+    "sync": {
+        "datasets": ["daily", "adj_factor", "daily_basic", "trade_cal", "stock_basic",
+                     "namechange", "index_daily"],
+        "overlap_days": 30,
+    },
+    "market": {"benchmark": "000300.SH"},
+}
+
 _DEFAULTS = {
     "factor": _DEFAULT_FACTOR,
     "system": _DEFAULT_SYSTEM,
+    "data": _DEFAULT_DATA,
 }
 
 # ---------------------------------------------------------------------------
@@ -97,11 +109,13 @@ class SystemSettings(BaseModel):
 class AllSettings(BaseModel):
     factor: FactorSettings
     system: SystemSettings
+    data: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_DATA))
 
 
 class SettingsUpdate(BaseModel):
     factor: FactorSettings | None = None
     system: SystemSettings | None = None
+    data: dict[str, Any] | None = None
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -155,6 +169,7 @@ async def get_settings():
     return AllSettings(
         factor=FactorSettings(**_get_section("factor")),
         system=SystemSettings(**_get_section("system")),
+        data=_get_section("data"),
     )
 
 
@@ -177,12 +192,15 @@ async def update_settings(body: SettingsUpdate):
         _save_section("factor", body.factor.model_dump())
     if body.system is not None:
         _save_section("system", body.system.model_dump())
+    if body.data is not None:
+        _save_section("data", body.data)
 
     logger.info("System settings updated: %s", {k: v for k, v in updated.items() if v})
 
     return AllSettings(
         factor=FactorSettings(**_get_section("factor")),
         system=SystemSettings(**_get_section("system")),
+        data=_get_section("data"),
     )
 
 
