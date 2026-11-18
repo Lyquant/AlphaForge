@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-AlphaForge is a **standalone cross-project factor registry and management UI** for A-share equities. It is the **shared registration point** for factors mined by Qlib, AlphaGPT, AlphaGen and other in-house projects.
+AlphaForge is a **standalone cross-project factor registry and management UI**. A-share equities are the default and deepest market, but the data layer is multi-asset — US equities, FX and futures/metals are ingestible today, crypto and HK are declared and waiting on a provider. It is the **shared registration point** for factors mined by Qlib, AlphaGPT, AlphaGen and other in-house projects.
 
 It does **not** depend on pyqlib. It can evaluate factor expressions itself with a lightweight engine (`backend/factors/engine/`) against daily bars stored in PostgreSQL, and it can also accept pre-computed IC pushed by miners. Factor values are never persisted.
 
@@ -31,7 +31,13 @@ It does **not** depend on pyqlib. It can evaluate factor expressions itself with
 3. **IC has two sources.** Local compute writes `factor_ic_metrics` / `factor_ic_timeseries`; ingest can push the same rows. Health monitoring reads only the stored series.
 4. **Factor values are never stored.** Only metadata, IC summaries/series and monitoring history.
 5. **Metadata is portable.** Everything lives in PostgreSQL; the registry can be rebuilt by re-running ingest or compute.
-6. **Universe = market group** (`all` / `stocks` / `csi300`). Daily frequency only. A-share: T+1, lot 100, ±10% limit.
+6. **`market` is the asset class, `universe` is the stock pool.** `market` ∈
+   `cn_a / us / hk / crypto / forex / futures`; `universe` ∈ `all / stocks /
+   csi300 / us_large_cap / …`. The pair plus `interval` (`1d` today, models
+   allow minutes) identifies every panel. Trading rules (T+1, lot size, price
+   limits, costs, bars per year) come from `MarketSpec`, never from hardcoded
+   constants: A-share is T+1 with lot 100 and ±10% limits, US has lot 1 and no
+   limits, crypto is fractional and 24/7.
 
 ## Architecture
 
@@ -44,13 +50,19 @@ It does **not** depend on pyqlib. It can evaluate factor expressions itself with
                  │ REST /api/* (Bearer-token)
 ┌────────────────▼───────────────────┐
 │   backend/ (FastAPI, :8200)         │  registry API + engine + monitoring
-│   alphaforge DB (DATABASE_URL)      │  metadata, IC, compute jobs
+│   alphaforge DB (DATABASE_URL)      │  metadata, IC, compute jobs,
+│                                    │  market_bars + market_instruments
 └────────────────┬───────────────────┘
-                 │ read-only
+                 │ read-only (cn_a daily bars)
 ┌────────────────▼───────────────────┐
 │   qlib_cn DB (MARKET_DATABASE_URL)  │  daily_bar, stock_basic
 └────────────────────────────────────┘
 ```
+
+Bar reads dispatch on the market: `cn_a` + `1d` reads the external
+`qlib_cn.daily_bar` (17 back-adjusted fields); every other market/interval
+reads `market_bars` in AlphaForge's own database. Writes to `qlib_cn` never
+happen.
 
 ### Module map
 
@@ -84,6 +96,10 @@ make seed                                        # register the Alpha158 demo se
 # read-only market data
 export MARKET_DATABASE_URL=postgresql://user:<password>@localhost:5432/qlib_cn
 make seed-membership                             # import the csi300 basket (idempotent)
+
+# non-A-share bars (US / forex / futures) into the app database
+.venv/bin/python scripts/sync_market_bars.py --market us --list --limit 200
+.venv/bin/python scripts/sync_market_bars.py --market us --symbols AAPL,MSFT --start 2023-01-01
 
 cd frontend/vue && npm install && npm run dev     # frontend on :3001
 ```
@@ -148,6 +164,14 @@ backend/
 │   ├── routes_management.py # filter presets, favorites, change log
 │   ├── routes_notifications.py
 │   └── services.py, config.py, models.py
+├── markets/               # multi-asset core: spec, instruments, bars, universes
+│   ├── spec.py            # MarketSpec registry (rules, fields, intervals)
+│   ├── instruments.py     # market_instruments, instrument_id
+│   ├── bars.py            # source dispatch, wide panels, raw execution bars
+│   ├── store.py           # the only writer for market_bars
+│   ├── universes.py       # named pools + membership
+│   ├── providers/         # eastmoney (us/forex/futures)
+│   └── routes.py          # /api/markets/*
 ├── datafeed/              # Data module: TuShare-shaped mirror + providers
 │   ├── catalog.py         # dataset catalog (TuShare api, fields, pk, cursor, providers)
 │   ├── fields.py          # the 17 adjusted fields + factor chain (single口径)
@@ -206,7 +230,7 @@ A factor row is a name + an expression (+ optional processors). The single-regis
 Two endpoints form the ingest contract:
 
 - `POST /api/factor/batch` — bulk-register a batch of factors. Carries a `batch_id` for idempotency; same `batch_id` + same factor set returns the prior result, while same `batch_id` + different factor set returns 409.
-- `PUT /api/factor/{factor_name}/ic` — push a pre-computed IC summary (and optional `ic_series`). The factor must already exist (call `/batch` first). Same `(factor_name, stock_pool, batch_id)` is a no-op.
+- `PUT /api/factor/{factor_name}/ic` — push a pre-computed IC summary (and optional `ic_series`). The factor must already exist (call `/batch` first). Same `(factor_name, market, universe, batch_id)` is a no-op.
 
 Both accept cross-project miner metadata (`source`, `mined_by`, `miner_config_hash`, `tags`) that surfaces on the factor list and detail pages.
 
@@ -246,6 +270,46 @@ returns and risk (`evaluation.py`).
 - `zscore`, `robust_zscore` and `minmax` fit on the analysis window (there is no
   separate fit window). `process_inf` matches pyqlib: inf → cross-sectional
   finite mean, NaNs untouched.
+
+### Markets — `backend/markets/`
+
+The multi-asset core: everything that decides *which* bars to read and *how*
+to trade them lives here, so the factor engine, backtest and paper trading
+share one definition.
+
+- `spec.py` — `MarketSpec` per market: label, currency, timezone, intervals,
+  fields, symbol regex, lot size, fractional flag, price limits, T+1, bars per
+  year, default cost model, universes, providers, and a status
+  (`live` = readable now, `ingestible` = a provider can fill it, `planned` =
+  no provider on this machine). `get_market` rejects a universe name passed as
+  a market with a message that says so.
+- `instruments.py` — `market_instruments`; `instrument_id = "market:SYMBOL"`
+  (e.g. `us:AAPL`, `forex:EURUSD`). Upsert, search, per-market counts.
+- `bars.py` — `load_frame` (COPY from either source into a long frame),
+  `wide_panel` (float32 `date × symbol` panels), `raw_bars` (unadjusted prices
+  plus tradability flags for execution), `coverage`, `latest_bar_date`. A
+  cache keyed by (market, interval) holds the latest date; clear it after a
+  backfill in the same process.
+- `store.py` — the only writer for `market_bars` (`upsert_bars`,
+  `write_frame`, `apply_retention`). `factor` defaults to 1.0, and intraday
+  intervals expire per `RETENTION_DAYS`; daily bars are kept forever.
+- `universes.py` — `market_universes` / `universe_membership`; `resolve`
+  returns the symbol list for (market, universe, interval, window). `all`
+  means "every symbol with bars in the window" and is never stored.
+- `providers/eastmoney.py` — US, FX and futures/metals daily bars. `fqt=2`
+  comes back backed-adjusted to inception, so the provider rebases it onto the
+  latest raw close (front-adjusted): returns are unchanged and quotes read in
+  today's money. Venue ids: 105 NASDAQ, 106 NYSE, 107 AMEX, 119 FX, 101 COMEX,
+  102 NYMEX, 103 CBOT. The endpoint is unofficial — failures are isolated per
+  symbol and reported, never written as partial data.
+- `routes.py` — `GET /api/markets/catalog` (markets, universes, intervals,
+  coverage, instrument counts), `/{market}/instruments`, `/{market}/coverage`,
+  `/{market}/universes`. The frontend builds every market selector from this.
+
+`scripts/sync_market_bars.py --market us|forex|futures [--list] [--symbols …]
+[--universe …] [--start …]` seeds instruments and syncs bars into
+`market_bars`. Crypto (Binance/OKX) is unreachable from this machine, which is
+why the catalog reports it as planned rather than faking data.
 
 ### Data module — `backend/datafeed/`
 
@@ -422,7 +486,11 @@ routes_analysis → routes_compute → routes_core`.
 - **Formatter**: ruff, 100-char lines, double quotes, space indent
 - **Type hints**: mypy permissive (`disallow_untyped_defs = false`)
 - **Commits**: conventional commits (`feat:`, `fix:`, `docs:`)
-- **A-share**: T+1, lot size 100, price limits 10%
+- **Market rules** come from `MarketSpec` (`backend/markets/spec.py`) — T+1,
+  lot size, price limits, costs and bars per year are never hardcoded in
+  strategies, backtest or trading.
+- **`market` means asset class.** Never use it for a stock pool; that is
+  `universe`.
 - **No comments** unless the WHY is non-obvious
 - **No pyqlib in this service.** The engine uses pandas/numpy directly; do not add Qlib imports or a Qlib venv dependency.
 - **Market data is read-only.** Never write to the `qlib_cn` database; use `core/market_db.py`.

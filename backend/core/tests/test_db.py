@@ -61,23 +61,25 @@ def test_execute_values_upsert():
     from backend.core.db import execute_values, query, transaction
 
     rows = [
-        ("f1", "all", date(2026, 1, 2), 0.01),
-        ("f1", "all", date(2026, 1, 3), 0.02),
+        ("f1", "cn_a", "all", date(2026, 1, 2), 0.01),
+        ("f1", "cn_a", "all", date(2026, 1, 3), 0.02),
     ]
     with transaction() as conn:
         execute_values(
             conn.cursor(),
-            "INSERT INTO factor_ic_timeseries (factor_name, stock_pool, date, ic_value) "
-            "VALUES %s ON CONFLICT (factor_name, stock_pool, date) DO UPDATE SET ic_value=EXCLUDED.ic_value",
+            "INSERT INTO factor_ic_timeseries (factor_name, market, universe, date, ic_value) "
+            "VALUES %s ON CONFLICT (factor_name, market, universe, date) "
+            "DO UPDATE SET ic_value=EXCLUDED.ic_value",
             rows,
         )
 
-    rows2 = [("f1", "all", date(2026, 1, 2), 0.05)]
+    rows2 = [("f1", "cn_a", "all", date(2026, 1, 2), 0.05)]
     with transaction() as conn:
         execute_values(
             conn.cursor(),
-            "INSERT INTO factor_ic_timeseries (factor_name, stock_pool, date, ic_value) "
-            "VALUES %s ON CONFLICT (factor_name, stock_pool, date) DO UPDATE SET ic_value=EXCLUDED.ic_value",
+            "INSERT INTO factor_ic_timeseries (factor_name, market, universe, date, ic_value) "
+            "VALUES %s ON CONFLICT (factor_name, market, universe, date) "
+            "DO UPDATE SET ic_value=EXCLUDED.ic_value",
             rows2,
         )
 

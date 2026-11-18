@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import * as echarts from 'echarts'
-import { MARKETS, PROCESSORS, TIERS, factorsApi } from '../services/factors'
+import MarketPicker from '../components/MarketPicker.vue'
+import { PROCESSORS, TIERS, factorsApi } from '../services/factors'
 import { useFactorStore } from '../stores/factors'
 import { useToast } from '../stores/toast'
 import { usePolling } from '../composables'
@@ -21,7 +22,9 @@ import type {
 const store = useFactorStore()
 const { addToast } = useToast()
 
-const market = ref<string>('all')
+const market = ref<string>('cn_a')
+const universe = ref<string>('all')
+const interval = ref<string>('1d')
 const sortKey = ref<'ic_mean' | 'ic_ir' | 'ic_positive_ratio' | 'factor' | 'category'>('ic_mean')
 const sortDir = ref<'asc' | 'desc'>('desc')
 
@@ -205,10 +208,10 @@ async function openDetail(name: string) {
   try {
     const [meta, h, ic, hist, al, cl] = await Promise.all([
       factorsApi.detail(name) as unknown as Promise<{ factor: FactorRow }>,
-      factorsApi.monitoringOverview(market.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
-      factorsApi.icSeries(name, market.value, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
-      factorsApi.monitoringHistory(name, market.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
-      factorsApi.listAlerts({ stock_pool: market.value, status: 'all', limit: 50 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
+      factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
+      factorsApi.icSeries(name, market.value, universe.value, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
+      factorsApi.monitoringHistory(name, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
+      factorsApi.listAlerts({ market: market.value, universe: universe.value, status: 'all', limit: 50 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
       factorsApi.changeLog(name, 50) as unknown as Promise<{ changes?: ChangeLogEntry[] }>,
     ])
     if (selected.value !== name) return
@@ -235,7 +238,7 @@ async function openDetail(name: string) {
   }
 
   try {
-    const a = (await factorsApi.analysis(name, market.value)) as unknown as AnalysisResult
+    const a = (await factorsApi.analysis(name, market.value, universe.value, interval.value)) as unknown as AnalysisResult
     if (selected.value !== name) return
     analysis.value = a
     decay.value = (a.decay || []).map(d => ({
@@ -266,10 +269,10 @@ async function checkHealth() {
   if (!selected.value) return
   healthChecking.value = true
   try {
-    await factorsApi.checkMonitoring(selected.value, market.value)
+    await factorsApi.checkMonitoring(selected.value, market.value, universe.value)
     const [h, hist] = await Promise.all([
-      factorsApi.monitoringOverview(market.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
-      factorsApi.monitoringHistory(selected.value, market.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
+      factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
+      factorsApi.monitoringHistory(selected.value, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
     ])
     healthRow.value = h.factors?.find(r => r.factor_name === selected.value) ?? null
     healthHistory.value = hist.history || []
@@ -406,8 +409,8 @@ async function startCompute(factorName?: string) {
   computeBusy.value = true
   try {
     const resp = (factorName
-      ? await factorsApi.computeSingle(factorName, market.value)
-      : await factorsApi.computeAll(market.value)) as unknown as { status: string }
+      ? await factorsApi.computeSingle(factorName, market.value, universe.value, interval.value)
+      : await factorsApi.computeAll(market.value, universe.value, interval.value)) as unknown as { status: string }
     if (resp.status === 'started' || resp.status === 'already_running') {
       await refreshProgress()
       startPolling()
@@ -539,9 +542,13 @@ onUnmounted(() => {
         <span class="sub">{{ store.factors.length }} registered · expressions</span>
       </div>
       <div class="header-actions">
-        <select v-model="market" class="select-sm" :disabled="computeRunning">
-          <option v-for="m in MARKETS" :key="m" :value="m">market: {{ m }}</option>
-        </select>
+        <MarketPicker
+          v-model:market="market"
+          v-model:universe="universe"
+          v-model:interval="interval"
+          compact
+          :disabled="computeRunning"
+        />
         <button class="btn btn-sm" :disabled="computeBusy" @click="startCompute()">Compute All</button>
         <button class="btn btn-primary btn-sm" @click="openCreate">+ New Factor</button>
       </div>
@@ -762,7 +769,7 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <div v-else class="placeholder"><p>No health data for this market — compute this factor or push an IC series first.</p></div>
+          <div v-else class="placeholder"><p>No health data for this universe — compute this factor or push an IC series first.</p></div>
         </div>
       </template>
     </template>

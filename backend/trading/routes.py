@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api/trading", tags=["trading"])
 
 class AccountBody(BaseModel):
     name: str
+    market: str = "cn_a"
     initial_cash: float = 1_000_000.0
     strategy_id: str = ""
     max_order_value: float = 100_000.0
@@ -27,6 +28,7 @@ class AccountBody(BaseModel):
 class AccountUpdate(BaseModel):
     name: str | None = None
     status: str | None = None
+    market: str | None = None
     strategy_id: str | None = None
     max_order_value: float | None = None
     max_positions: int | None = None
@@ -49,6 +51,7 @@ def create_account(body: AccountBody):
         account = service.create_account(
             body.name,
             initial_cash=body.initial_cash,
+            market=body.market,
             strategy_id=body.strategy_id,
             max_order_value=body.max_order_value,
             max_positions=body.max_positions,
@@ -81,6 +84,7 @@ def update_account(account_id: str, body: AccountUpdate):
         account_id,
         name=body.name,
         status=body.status,
+        market=body.market,
         strategy_id=body.strategy_id,
         max_order_value=body.max_order_value,
         max_positions=body.max_positions,

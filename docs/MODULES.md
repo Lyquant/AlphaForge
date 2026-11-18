@@ -17,7 +17,7 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 | 模块 | 页面 | 状态 | 后端 | API 前缀 |
 |---|---|---|---|---|
 | Factors | Factors、Factor Health | 已实现 | `backend/factors/` | `/api/factor` |
-| Data | Data | 已实现 | `backend/datafeed/` | `/api/data` |
+| Data | Data | 已实现 | `backend/datafeed/`、`backend/markets/` | `/api/data`、`/api/markets` |
 | Indicators | Indicators | 已实现 | `backend/indicators/` | `/api/indicator` |
 | Strategies | Strategies | 已实现 | `backend/strategies/` | `/api/strategy` |
 | Backtest | Backtest | 已实现 | `backend/backtest/` | `/api/backtest` |
@@ -36,6 +36,25 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 
 实现：页面通过 `stores/sidebar.ts` 发布条目（`publish`/`clear`），布局负责渲染；没有发布内容的单页模块自动隐藏侧边栏。
 
+## 市场（market）与标的
+
+按 QuantDinger 的词汇，**`market` 是资产类别**，`universe` 才是股票池；旧的「market = 股票池」用法已彻底改名为 `universe`。
+
+| market | 显示名 | universe | 数据来源 | 状态 |
+|---|---|---|---|---|
+| `cn_a` | CNStock | `all` / `stocks` / `csi300` | 外部只读 `qlib_cn.daily_bar` | 已接入 |
+| `us` | USStock | `all` | `market_bars`（Eastmoney） | 可同步 |
+| `hk` | HKStock | `all` | `market_bars` | 待接入 |
+| `crypto` | Crypto | `all` | `market_bars`（Binance/OKX，本机不可达） | 待接入 |
+| `forex` | Forex | `all` | `market_bars`（Eastmoney） | 可同步 |
+| `futures` | Futures | `all` | `market_bars`（Eastmoney，COMEX/NYMEX/CBOT） | 可同步 |
+
+- 标的标识：`instrument_id = "market:SYMBOL"`（`us:AAPL`、`forex:EURUSD`、`cn_a:600000.SH`）。
+- 周期：模型支持 `1m…1w`，当前只装日线；A 股只开放 `1d`。
+- 交易规则集中在 `backend/markets/spec.py` 的 `MarketSpec`：手数、T+1、涨跌停、成本默认值、年化天数。策略/回测/交易只读它，不写死 A 股规则。
+- 前端所有市场/股票池/周期下拉来自 `GET /api/markets/catalog`，新增市场不需要改页面。
+- 非 A 股数据用 `scripts/sync_market_bars.py` 写入 AlphaForge 自己的库；A 股永远只读外部库。
+
 ## 各模块边界
 
 ### Factors（因子）
@@ -52,7 +71,7 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 
 - 因子引擎的算子集被 Qlib 对拍闸门锁死，技术指标是另一套语言与惯例（TDX 递推 SMA、Wilder 平滑、KDJ/PSY 的 A 股口径），混在一起会让对拍失效。
 - 每个指标在 `backend/indicators/catalog.py` 里有声明式定义：分类、参数、输出、公式，页面据此自动生成参数表单。
-- 计算走 `daily_bar` 的后复权价；图表 = K 线 + 指标线 + 成交量 + 缩放。
+- 计算走当前市场的前复权价：A 股读 `qlib_cn.daily_bar`，其余市场读 `market_bars`；图表 = K 线 + 指标线 + 成交量 + 缩放。
 
 当前 17 个指标：MA、EMA、WMA、BOLL、MACD、RSI、KDJ、WR、CCI、ROC、PSY、MFI、BIAS、ATR、STD、OBV、Volume MA。
 

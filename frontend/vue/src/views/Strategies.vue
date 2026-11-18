@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
-import { MARKETS } from '../services/factors'
 import { strategiesApi } from '../services/strategies'
+import { useMarketsStore } from '../stores/markets'
 import type { StrategyBody, StrategyRow } from '../services/strategies'
 import { useSidebarStore } from '../stores/sidebar'
 import { useToast } from '../stores/toast'
 
 const { addToast } = useToast()
+const marketsStore = useMarketsStore()
 const sidebar = useSidebarStore()
 const OWNER = 'strategies'
 
@@ -27,7 +28,9 @@ function blank(): StrategyBody {
     name: '',
     expression: '$close / Ref($close, 20) - 1',
     description: '',
-    market: 'stocks',
+    market: 'cn_a',
+    universe: 'stocks',
+    interval: '1d',
     direction: 'higher_is_long',
     rebalance: 'weekly',
     selection: { mode: 'top_n', top_n: 20, quantile: 0.2 },
@@ -71,6 +74,8 @@ function startEdit(row: StrategyRow) {
     expression: row.expression,
     description: row.description,
     market: row.market,
+    universe: row.universe,
+    interval: row.interval,
     direction: row.direction,
     rebalance: row.rebalance,
     selection: { ...row.selection },
@@ -157,7 +162,10 @@ watchEffect(() => {
   })
 })
 
-onMounted(load)
+onMounted(async () => {
+  await marketsStore.load()
+  await load()
+})
 onUnmounted(() => sidebar.clear(OWNER))
 </script>
 
@@ -189,7 +197,9 @@ onUnmounted(() => sidebar.clear(OWNER))
             <div class="field">
               <label>Market</label>
               <select v-model="form.market" class="select-sm wide">
-                <option v-for="m in MARKETS" :key="m" :value="m">{{ m }}</option>
+                <option v-for="m in marketsStore.markets" :key="m.market" :value="m.market">
+                  {{ m.label }}
+                </option>
               </select>
             </div>
             <div class="field">
@@ -299,6 +309,8 @@ onUnmounted(() => sidebar.clear(OWNER))
           <dl class="spec-grid">
             <div><dt>Expression</dt><dd class="mono">{{ selected.expression }}</dd></div>
             <div><dt>Market</dt><dd>{{ selected.market }}</dd></div>
+            <div><dt>Universe</dt><dd>{{ selected.universe }}</dd></div>
+            <div><dt>Interval</dt><dd>{{ selected.interval }}</dd></div>
             <div><dt>Rebalance</dt><dd>{{ selected.rebalance }}</dd></div>
             <div><dt>Direction</dt><dd>{{ selected.direction }}</dd></div>
             <div><dt>Selection</dt><dd>{{ selected.selection?.mode === 'quantile' ? `quantile ${pct(selected.selection?.quantile)}` : `top ${selected.selection?.top_n}` }}</dd></div>

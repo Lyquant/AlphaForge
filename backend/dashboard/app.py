@@ -330,6 +330,13 @@ try:
 except ImportError as e:
     logger.warning(f"Data routes not available: {e}")
 
+# Market catalog (asset classes, universes, coverage)
+try:
+    from backend.markets.routes import router as market_router
+    app.include_router(market_router)
+except ImportError as e:
+    logger.warning(f"Market routes not available: {e}")
+
 # Indicators module API (technical indicator library)
 try:
     from backend.indicators.routes import router as indicator_router

@@ -20,7 +20,9 @@ class StrategyBody(BaseModel):
     name: str
     expression: str
     description: str = ""
-    market: str = "stocks"
+    market: str = "cn_a"
+    universe: str = "stocks"
+    interval: str = "1d"
     factor_name: str = ""
     direction: str = "higher_is_long"
     rebalance: str = "weekly"

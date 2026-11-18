@@ -31,11 +31,11 @@ from backend.factors.engine.panel import load_panel
 from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import apply_processors
 from backend.factors.engine.serialization import sanitize
+from backend.markets import spec as market_spec
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_MARKETS = ("all", "stocks", "csi300")
 _CACHE_TTL = float(os.getenv("ANALYSIS_CACHE_TTL", "600"))
 _ANALYSIS_SEMAPHORE = threading.BoundedSemaphore(int(os.getenv("ANALYSIS_CONCURRENCY", "2")))
 _cache_lock = threading.Lock()
@@ -87,16 +87,24 @@ def _ensure_market_ready() -> None:
         raise HTTPException(status_code=503, detail=f"market database error: {exc}") from None
 
 
+def _check_market(market: str, interval: str) -> None:
+    try:
+        market_spec.check_interval(market_spec.get_market(market).key, interval)
+    except market_spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 def _models(
     factor_row: dict,
     market: str,
+    universe: str,
+    interval: str,
     start: date,
     end: date,
     forward_period: int,
 ):
     _ensure_market_ready()
-    if market not in _MARKETS:
-        raise HTTPException(status_code=400, detail=f"market must be one of {list(_MARKETS)}")
+    _check_market(market, interval)
     expression = factor_row["expression"].strip()
     ast = compile_expression(expression)
     load_fields = set(fields(ast)) | {"close"}
@@ -105,6 +113,8 @@ def _models(
     try:
         panel = load_panel(
             market,
+            universe,
+            interval,
             start=start,
             end=end,
             fields=load_fields,
@@ -125,6 +135,8 @@ def _cache_key(
     expression_hash: str,
     processors_hash: str,
     market: str,
+    universe: str,
+    interval: str,
     forward_period: int,
     start: date,
     end: date,
@@ -134,6 +146,8 @@ def _cache_key(
         expression_hash,
         processors_hash,
         market,
+        universe,
+        interval,
         int(forward_period),
         start.isoformat(),
         end.isoformat(),
@@ -154,7 +168,9 @@ def _with_metadata(payload: dict, row: dict, factor_name: str) -> dict:
 @router.get("/analysis")
 def analyze(
     factor_name: str = Query(...),
-    market: str = "all",
+    market: str = market_spec.DEFAULT_MARKET,
+    universe: str = "all",
+    interval: str = "1d",
     forward_period: int = 1,
     start_date: str = "",
     end_date: str = "",
@@ -169,15 +185,24 @@ def analyze(
     expression_hash = analysis_cache.hash_parts(row["expression"].strip())
     processors_hash = analysis_cache.hash_parts(",".join(processors))
 
+    _check_market(market, interval)
     try:
-        start, end = analysis_cache.resolve_window(start, end)
+        start, end = analysis_cache.resolve_window(market, interval, start, end)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (CoreMarketDataError, MarketDataError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
     key = _cache_key(
-        factor_name, expression_hash, processors_hash, market, forward_period, start, end
+        factor_name,
+        expression_hash,
+        processors_hash,
+        market,
+        universe,
+        interval,
+        forward_period,
+        start,
+        end,
     )
 
     if not recompute:
@@ -187,7 +212,14 @@ def analyze(
                 return hit[1]
 
         cached = analysis_cache.get_report(
-            factor_name, market, forward_period, start, end, expression_hash, processors_hash
+            factor_name,
+            market,
+            universe,
+            forward_period,
+            start,
+            end,
+            expression_hash,
+            processors_hash,
         )
         if cached is not None:
             payload = _with_metadata(cached, row, factor_name)
@@ -197,7 +229,9 @@ def analyze(
 
     try:
         with _ANALYSIS_SEMAPHORE:
-            panel, values, expression = _models(row, market, start, end, forward_period)
+            panel, values, expression = _models(
+                row, market, universe, interval, start, end, forward_period
+            )
             payload = report(
                 factor=values,
                 close=panel.close(),
@@ -209,7 +243,15 @@ def analyze(
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
     payload = analysis_cache.build_payload(
-        factor_name, market, forward_period, row, expression, payload, len(panel.columns)
+        factor_name,
+        market,
+        universe,
+        forward_period,
+        row,
+        expression,
+        payload,
+        len(panel.columns),
+        interval=interval,
     )
     with _cache_lock:
         _report_cache[key] = (time.time(), payload)
@@ -218,6 +260,7 @@ def analyze(
     analysis_cache.store_report(
         factor_name,
         market,
+        universe,
         forward_period,
         start,
         end,
@@ -231,7 +274,9 @@ def analyze(
 @router.get("/{factor_name}/decay-history")
 def decay_history(
     factor_name: str,
-    market: str = "all",
+    market: str = market_spec.DEFAULT_MARKET,
+    universe: str = "all",
+    interval: str = "1d",
     start_date: str = "",
     end_date: str = "",
 ):
@@ -242,21 +287,31 @@ def decay_history(
     processors = _processors(row)
     expression_hash = analysis_cache.hash_parts(row["expression"].strip())
     processors_hash = analysis_cache.hash_parts(",".join(processors))
+    _check_market(market, interval)
     try:
-        start, end = analysis_cache.resolve_window(start, end)
+        start, end = analysis_cache.resolve_window(market, interval, start, end)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (CoreMarketDataError, MarketDataError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
     cached = analysis_cache.get_report(
-        factor_name, market, 1, start, end, expression_hash, processors_hash
+        factor_name,
+        market,
+        universe,
+        1,
+        start,
+        end,
+        expression_hash,
+        processors_hash,
     )
     if cached is not None and cached.get("decay_rows"):
         return sanitize(
             {
                 "factor_name": factor_name,
                 "market": market,
+                "universe": universe,
+                "interval": interval,
                 "decay": cached["decay_rows"],
                 "periods": list(DEFAULT_DECAY_PERIODS),
             }
@@ -264,7 +319,9 @@ def decay_history(
 
     try:
         with _ANALYSIS_SEMAPHORE:
-            panel, values, _ = _models(row, market, start, end, max(DEFAULT_DECAY_PERIODS))
+            panel, values, _ = _models(
+                row, market, universe, interval, start, end, max(DEFAULT_DECAY_PERIODS)
+            )
             rows = decay(values, panel.close(), DEFAULT_DECAY_PERIODS)
     except ExpressionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -274,6 +331,8 @@ def decay_history(
         {
             "factor_name": factor_name,
             "market": market,
+            "universe": universe,
+            "interval": interval,
             "decay": rows,
             "periods": list(DEFAULT_DECAY_PERIODS),
         }

@@ -17,8 +17,9 @@ import pandas as pd
 
 from backend.backtest.metrics import compute_metrics, drawdown_series
 from backend.factors.engine.panel import Panel
+from backend.markets import spec as market_spec
 from backend.strategies import signals
-from backend.strategies.spec import LOT_SIZE, StrategySpec
+from backend.strategies.spec import StrategySpec
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,13 @@ def _benchmark(close: pd.DataFrame, initial_cash: float) -> pd.Series:
     return (1.0 + daily).cumprod() * initial_cash
 
 
+def _round_qty(raw: float, lot: float, fractional: bool) -> float:
+    if fractional:
+        return round(float(raw), 6)
+    lot = max(lot, 1e-9)
+    return int(float(raw) / lot) * lot
+
+
 def simulate(
     spec: StrategySpec,
     panel: Panel,
@@ -70,7 +78,10 @@ def simulate(
     slip = spec.cost_model.slippage_bps / 10_000.0
 
     cash = float(initial_cash)
-    holdings: dict[str, int] = {}
+    market_rules = market_spec.get_market(spec.market)
+    lot = market_rules.lot_size
+    fractional = market_rules.fractional
+    holdings: dict[str, float] = {}
     avg_cost: dict[str, float] = {}
 
     rows: list[dict] = []
@@ -95,6 +106,8 @@ def simulate(
                     limit_down=limit_down,
                     suspended=suspended,
                     cash=cash,
+                    lot=lot,
+                    fractional=fractional,
                     holdings=holdings,
                     avg_cost=avg_cost,
                     trades=trades,
@@ -150,7 +163,9 @@ def _execute(
     limit_down: pd.DataFrame | None,
     suspended: pd.DataFrame | None,
     cash: float,
-    holdings: dict[str, int],
+    lot: float,
+    fractional: bool,
+    holdings: dict[str, float],
     avg_cost: dict[str, float],
     trades: list[dict],
 ) -> tuple[float, float]:
@@ -169,7 +184,7 @@ def _execute(
     if portfolio_value <= 0:
         return cash, 0.0
 
-    target: dict[str, int] = {}
+    target: dict[str, float] = {}
     for code, weight in weights.items():
         if not _finite(weight) or weight <= 0:
             continue
@@ -177,7 +192,7 @@ def _execute(
         if not _finite(price) or price <= 0:
             continue
         value = portfolio_value * float(weight)
-        quantity = int(value / float(price) / LOT_SIZE) * LOT_SIZE
+        quantity = _round_qty(value / float(price), lot, fractional)
         if quantity > 0:
             target[code] = quantity
 
@@ -229,9 +244,11 @@ def _execute(
             continue
 
         execution_price = float(price) * (1.0 + spec.cost_model.slippage_bps / 10_000.0)
-        affordable = int(max(0.0, cash - spec.cost_model.min_commission) / execution_price / LOT_SIZE) * LOT_SIZE
+        affordable = _round_qty(
+            max(0.0, cash - spec.cost_model.min_commission) / execution_price, lot, fractional
+        )
         quantity = min(quantity, affordable)
-        quantity = int(quantity / LOT_SIZE) * LOT_SIZE
+        quantity = _round_qty(quantity, lot, fractional)
         if quantity <= 0:
             trades.append(_trade(stamp, code, "buy", 0, execution_price, 0.0, "skipped", "no cash"))
             continue
@@ -253,7 +270,7 @@ def _trade(
     stamp: pd.Timestamp,
     code: str,
     side: str,
-    quantity: int,
+    quantity: float,
     price: float,
     cost: float,
     status: str,
@@ -262,9 +279,9 @@ def _trade(
     amount = (quantity * price) if _finite(price) else 0.0
     return {
         "trade_date": stamp.strftime("%Y-%m-%d"),
-        "ts_code": code,
+        "symbol": code,
         "side": side,
-        "shares": int(quantity),
+        "shares": float(quantity),
         "price": float(price) if _finite(price) else 0.0,
         "amount": float(amount),
         "cost": float(cost),

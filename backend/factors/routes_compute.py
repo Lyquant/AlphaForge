@@ -17,11 +17,11 @@ from backend.factors.engine.compute import (
     progress_payload,
     reclaim_stale,
 )
+from backend.markets import spec as market_spec
+from backend.markets import universes
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-_MARKETS = ("all", "stocks", "csi300")
 
 
 def _parse_date(value: str) -> date | None:
@@ -33,29 +33,33 @@ def _parse_date(value: str) -> date | None:
         raise HTTPException(status_code=400, detail=f"invalid date: {value!r}") from None
 
 
-def _ensure_market(market: str, start: date | None, end: date | None) -> None:
-    if market not in _MARKETS:
-        raise HTTPException(status_code=400, detail=f"market must be one of {list(_MARKETS)}")
+def _ensure_market(market: str, universe: str, interval: str) -> None:
     try:
-        init_market_pool()
-        if not is_available():
-            raise HTTPException(status_code=503, detail="market database is not reachable")
-        if market == "csi300":
-            row = execute_one("SELECT 1 AS ok FROM market_membership WHERE market='csi300' LIMIT 1")
-            if not row:
-                raise HTTPException(
-                    status_code=400,
-                    detail="csi300 membership is empty; run scripts/seed_market_membership.py",
-                )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"market database error: {exc}") from None
+        market_spec.check_interval(market_spec.get_market(market).key, interval)
+    except market_spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not universes.is_valid(market, universe):
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown universe '{universe}' for {market}; "
+            f"see GET /api/markets",
+        )
+    if market_spec.get_market(market).key == "cn_a":
+        try:
+            init_market_pool()
+            if not is_available():
+                raise HTTPException(status_code=503, detail="market database is not reachable")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"market database error: {exc}") from None
 
 
 def _start_job(
     job_type: str,
     market: str,
+    universe: str,
+    interval: str,
     factor_name: str,
     start: str,
     end: str,
@@ -63,29 +67,42 @@ def _start_job(
 ) -> dict:
     start_date = _parse_date(start)
     end_date = _parse_date(end)
-    _ensure_market(market, start_date, end_date)
+    _ensure_market(market, universe, interval)
     try:
-        return enqueue(job_type, market, factor_name, start_date, end_date, with_analysis)
+        return enqueue(
+            job_type,
+            market,
+            universe,
+            interval,
+            factor_name,
+            start_date,
+            end_date,
+            with_analysis,
+        )
     except ComputeConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.post("/compute")
 def compute_all(
-    market: str = "all",
+    market: str = market_spec.DEFAULT_MARKET,
+    universe: str = "all",
+    interval: str = "1d",
     start_date: str = "",
     end_date: str = "",
     with_analysis: bool = False,
     _=Depends(require_scope(SCOPE_REGISTER)),
 ):
-    job = _start_job("all", market, "", start_date, end_date, with_analysis)
+    job = _start_job("all", market, universe, interval, "", start_date, end_date, with_analysis)
     return {"status": "started", "job_id": job["id"]}
 
 
 @router.post("/compute/single")
 def compute_single(
     factor_name: str = Query(...),
-    market: str = "all",
+    market: str = market_spec.DEFAULT_MARKET,
+    universe: str = "all",
+    interval: str = "1d",
     start_date: str = "",
     end_date: str = "",
     with_analysis: bool = False,
@@ -99,20 +116,26 @@ def compute_single(
         raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
     if not (row.get("expression") or "").strip():
         raise HTTPException(status_code=400, detail="factor has no expression")
-    job = _start_job("single", market, factor_name, start_date, end_date, with_analysis)
+    job = _start_job(
+        "single", market, universe, interval, factor_name, start_date, end_date, with_analysis
+    )
     return {"status": "started", "job_id": job["id"], "factor_name": factor_name}
 
 
 @router.post("/compute/missing")
-def compute_missing(market: str = "all", _=Depends(require_scope(SCOPE_READ))):
+def compute_missing(
+    market: str = market_spec.DEFAULT_MARKET,
+    universe: str = "all",
+    _=Depends(require_scope(SCOPE_READ)),
+):
     rows = query(
         "SELECT r.factor_name FROM factor_registry r "
         "WHERE r.deleted_at IS NULL AND r.expression <> '' "
         "  AND NOT EXISTS ("
         "    SELECT 1 FROM factor_ic_metrics m "
-        "    WHERE m.factor_name=r.factor_name AND m.stock_pool=%s"
+        "    WHERE m.factor_name=r.factor_name AND m.market=%s AND m.universe=%s"
         "  ) ORDER BY r.factor_name",
-        (market,),
+        (market, universe),
     )
     names = [r["factor_name"] for r in rows]
     return {"status": "ok", "missing_factors": names, "count": len(names)}

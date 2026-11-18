@@ -22,13 +22,14 @@ if not _db_name.endswith("_test"):
     )
 
 _TRUNCATE_TABLES = (
-    "compute_job_logs, compute_jobs, market_membership, "
+    "compute_job_logs, compute_jobs, universe_membership, "
     "data_sync_state, data_sync_runs, "
     "factor_analysis_cache, factor_ic_timeseries, factor_ic_metrics, factor_change_log, factor_alerts, "
     "factor_monitoring_log, monitoring_schedules, factor_filter_presets, "
     "factor_favorites, factor_registry, system_settings, api_tokens, "
     "backtest_equity, backtest_trades, backtest_runs, "
-    "trade_orders, trade_positions, trade_audit, trade_accounts, strategies, broker_accounts"
+    "trade_orders, trade_positions, trade_audit, trade_accounts, strategies, broker_accounts, "
+    "market_bars, market_instruments, market_universes"
 )
 
 
@@ -46,6 +47,12 @@ def _database_schema():
 @pytest.fixture(autouse=True)
 def _clean_tables(_database_schema):
     from backend.core.db import execute
+    from backend.factors.engine import panel
+    from backend.markets import bars, universes
 
     execute(f"TRUNCATE {_TRUNCATE_TABLES} RESTART IDENTITY CASCADE")
+    # The bar/universe caches outlive a truncate; a stale date would leak
+    # between tests.
+    for module in (bars, panel, universes):
+        module.clear_cache()
     yield

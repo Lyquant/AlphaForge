@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { dataApi } from '../services/data'
+import { marketsApi } from '../services/markets'
 import { useToast } from '../stores/toast'
+import type { MarketSpec } from '../services/markets'
 import type { DataDataset, DataJob, DataRun, DataSource } from '../types'
 
 const { addToast } = useToast()
@@ -11,6 +13,7 @@ const sources = ref<DataSource[]>([])
 const runs = ref<DataRun[]>([])
 const jobs = ref<DataJob[]>([])
 const health = ref<Record<string, any> | null>(null)
+const markets = ref<MarketSpec[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const loaded = ref(false)
@@ -32,6 +35,9 @@ const sourceBadge = (source: DataSource) => {
   return 'green'
 }
 
+const marketBadge = (status: string) =>
+  ({ live: 'green', ingestible: 'blue', planned: 'gray' } as Record<string, string>)[status] || 'gray'
+
 const sourceState = (source: DataSource) => {
   if (!source.installed) return 'not installed'
   if (!source.configured) return 'not configured'
@@ -41,18 +47,20 @@ const sourceState = (source: DataSource) => {
 
 async function loadAll() {
   try {
-    const [ds, src, rn, jb, hl] = await Promise.all([
+    const [ds, src, rn, jb, hl, mk] = await Promise.all([
       dataApi.datasets() as unknown as Promise<{ datasets: DataDataset[] }>,
       dataApi.sources() as unknown as Promise<{ sources: DataSource[] }>,
       dataApi.runs(30) as unknown as Promise<{ runs: DataRun[] }>,
       dataApi.jobs(20) as unknown as Promise<{ jobs: DataJob[] }>,
       dataApi.health() as unknown as Promise<Record<string, any>>,
+      marketsApi.catalog() as unknown as Promise<{ markets: MarketSpec[] }>,
     ])
     datasets.value = ds.datasets || []
     sources.value = src.sources || []
     runs.value = rn.runs || []
     jobs.value = jb.jobs || []
     health.value = hl
+    markets.value = mk.markets || []
   } catch (e: any) {
     if (!loaded.value) {
       addToast(e?.response?.data?.detail || 'Failed to load data module status', 'error')
@@ -115,7 +123,7 @@ onUnmounted(() => {
     <div class="page-header">
       <div>
         <h2>Data</h2>
-        <span class="sub">Market and reference data acquisition · TuShare-shaped mirror</span>
+        <span class="sub">Market and reference data acquisition · A-share mirror plus multi-market bars</span>
       </div>
       <div class="header-actions">
         <button class="btn btn-sm" :disabled="busy" @click="bootstrap">Bootstrap schema</button>
@@ -171,6 +179,47 @@ onUnmounted(() => {
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="card" style="margin-bottom:12px">
+        <h3>Markets</h3>
+        <table class="af">
+          <thead>
+            <tr>
+              <th>Market</th><th>Source</th><th>Intervals</th>
+              <th class="num">Instruments</th><th>Coverage</th><th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in markets" :key="m.market">
+              <td>
+                <div>{{ m.label }}</div>
+                <div class="sub-label mono">{{ m.market }}</div>
+              </td>
+              <td class="mono">{{ m.data_source }}</td>
+              <td class="mono">{{ m.available_intervals.join(', ') }}</td>
+              <td class="num">{{ m.instruments || '—' }}</td>
+              <td>
+                <template v-if="m.coverage.length">
+                  <div v-for="c in m.coverage" :key="c.interval" class="sub-label">
+                    <span class="mono">{{ c.interval }}</span> · {{ c.symbols }} symbols ·
+                    {{ c.rows.toLocaleString() }} rows · {{ c.first_date || '—' }} → {{ c.last_date || '—' }}
+                  </div>
+                </template>
+                <span v-else class="sub-label">no bars stored</span>
+              </td>
+              <td><span class="badge" :class="marketBadge(m.status)">{{ m.status }}</span></td>
+            </tr>
+            <tr v-if="!markets.length">
+              <td colspan="6" class="empty">Market catalog unavailable.</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="sub-label" style="margin-top:8px">
+          A-shares read the external <span class="mono">qlib_cn</span> market store; every other market is
+          synced into this database by <span class="mono">scripts/sync_market_bars.py</span>. A planned market
+          has no provider on this machine and holds no data.
+        </div>
       </div>
 
       <div class="card" style="margin-bottom:12px">

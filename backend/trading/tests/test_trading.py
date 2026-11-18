@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from backend.markets import instruments, store
 from backend.trading import runner, service
 
 
@@ -42,17 +45,17 @@ def test_update_account_fields(account):
 
 def test_positions_upsert_and_remove(account):
     account_id = account["account_id"]
-    service.set_position(account_id, "600000.SH", 1000, 10.5, 11.0)
+    service.set_position(account_id, "cn_a", "600000.SH", 1000, 10.5, 11.0)
     positions = service.list_positions(account_id)
     assert len(positions) == 1
     assert positions[0]["shares"] == 1000
 
-    service.set_position(account_id, "600000.SH", 1500, 10.6, 11.2)
+    service.set_position(account_id, "cn_a", "600000.SH", 1500, 10.6, 11.2)
     positions = service.list_positions(account_id)
     assert positions[0]["shares"] == 1500
     assert float(positions[0]["avg_cost"]) == pytest.approx(10.6)
 
-    service.remove_position(account_id, "600000.SH")
+    service.remove_position(account_id, "cn_a", "600000.SH")
     assert service.list_positions(account_id) == []
 
 
@@ -61,8 +64,9 @@ def test_orders_and_audit_are_recorded(account):
     order_id = service.create_order(
         account_id,
         strategy_id="",
+        market="cn_a",
         trade_date=__import__("datetime").date(2026, 1, 5),
-        ts_code="600000.SH",
+        symbol="600000.SH",
         side="buy",
         shares=100,
         price=10.0,
@@ -80,7 +84,7 @@ def test_orders_and_audit_are_recorded(account):
 
 def test_delete_account_cascades(account):
     account_id = account["account_id"]
-    service.set_position(account_id, "600000.SH", 100, 10.0, 10.0)
+    service.set_position(account_id, "cn_a", "600000.SH", 100, 10.0, 10.0)
     assert service.delete_account(account_id)
     assert service.get_account(account_id) is None
     assert service.list_positions(account_id) == []
@@ -103,3 +107,27 @@ def test_step_requires_an_active_account(account):
 def test_step_rejects_unknown_account():
     with pytest.raises(runner.TradingError, match="unknown account"):
         runner.step("acc-does-not-exist")
+
+
+def test_account_snapshot_values_numeric_positions():
+    account = service.create_account("us-snapshot", initial_cash=50_000.0, market="us")
+    try:
+        instruments.upsert_instruments([{"market": "us", "symbol": "AAPL", "name": "Apple"}])
+        store.upsert_bars(
+            [
+                {
+                    "market": "us",
+                    "symbol": "AAPL",
+                    "interval": "1d",
+                    "ts": date(2026, 1, 5),
+                    "close": 150.0,
+                    "raw_close": 150.0,
+                }
+            ]
+        )
+        service.set_position(account["account_id"], "us", "AAPL", 10, 100.0, 100.0)
+        snapshot = runner.account_snapshot(service.get_account(account["account_id"]))
+        assert snapshot["market_value"] == pytest.approx(1500.0)
+        assert snapshot["equity"] == pytest.approx(51_500.0)
+    finally:
+        service.delete_account(account["account_id"])

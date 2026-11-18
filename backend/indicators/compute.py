@@ -12,6 +12,9 @@ import pandas as pd
 
 from backend.core.market_db import market_query
 from backend.indicators import catalog
+from backend.markets import bars as market_bars
+from backend.markets import instruments
+from backend.markets import spec as market_spec
 
 logger = logging.getLogger(__name__)
 
@@ -247,25 +250,34 @@ def compute(key: str, frame: pd.DataFrame, params: dict | None = None) -> dict[s
     return computer(frame, resolved)
 
 
-def load_bars(ts_code: str, start: date | None = None, end: date | None = None) -> pd.DataFrame:
-    """Load one instrument's adjusted daily bars."""
+def load_bars(
+    symbol: str,
+    start: date | None = None,
+    end: date | None = None,
+    *,
+    market: str = market_spec.DEFAULT_MARKET,
+    interval: str = "1d",
+) -> pd.DataFrame:
+    """Load one instrument's adjusted bars, whatever market it belongs to."""
+    key = market_spec.get_market(market).key
+    symbol = market_spec.normalize_symbol(key, symbol)
     if end is None:
-        end = date.today()
+        end = market_bars.latest_bar_date(key, interval)
     if start is None:
         start = end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
     if start > end:
         raise IndicatorError("start_date is after end_date")
-    rows = market_query(
-        "SELECT trade_date, open, high, low, close, volume, amount "
-        "FROM public.daily_bar WHERE ts_code = %s AND trade_date BETWEEN %s AND %s "
-        "ORDER BY trade_date",
-        (ts_code, start, end),
-    )
-    if not rows:
-        return pd.DataFrame(columns=["open", "high", "low", "close", "volume", "amount"])
-    frame = pd.DataFrame(rows)
-    frame["trade_date"] = pd.to_datetime(frame["trade_date"])
-    frame = frame.set_index("trade_date").sort_index()
+
+    wanted: list[str] = [
+        f
+        for f in ("open", "high", "low", "close", "volume", "amount")
+        if f in market_spec.available_fields(key)
+    ]
+    frame = market_bars.load_frame(key, [symbol], interval, start, end, wanted)
+    if frame.empty:
+        return pd.DataFrame(columns=wanted)
+    frame = frame.rename(columns={"trade_date": "ts"}).set_index("ts").sort_index()
+    frame = frame.drop(columns=["symbol"])
     frame = frame.astype(float)
     max_bars = int(os.getenv("INDICATOR_MAX_BARS", "4000"))
     if len(frame) > max_bars:
@@ -273,35 +285,69 @@ def load_bars(ts_code: str, start: date | None = None, end: date | None = None) 
     return frame
 
 
-def symbol_search(query: str = "", limit: int = 50) -> list[dict]:
-    """Search the reference table for tradable instruments."""
-    like = f"%{query.strip()}%"
-    rows = market_query(
-        "SELECT ts_code, name, industry FROM public.stock_basic "
-        "WHERE (%s = '%%' OR ts_code ILIKE %s OR name ILIKE %s) "
-        "ORDER BY ts_code LIMIT %s",
-        (query.strip(), like, like, limit),
-    )
+def symbol_search(
+    query: str = "", limit: int = 50, *, market: str = market_spec.DEFAULT_MARKET
+) -> list[dict]:
+    """Search one market's instruments for the picker."""
+    key = market_spec.get_market(market).key
+    if key == "cn_a":
+        like = f"%{query.strip()}%"
+        rows = market_query(
+            "SELECT ts_code AS symbol, name, industry FROM public.stock_basic "
+            "WHERE (%s = '%%' OR ts_code ILIKE %s OR name ILIKE %s) "
+            "ORDER BY ts_code LIMIT %s",
+            (query.strip(), like, like, limit),
+        )
+        return [
+            {
+                "market": key,
+                "symbol": r["symbol"],
+                "name": r["name"] or "",
+                "industry": r["industry"] or "",
+            }
+            for r in rows
+        ]
+    rows = instruments.search(key, query, limit)
     return [
-        {"ts_code": r["ts_code"], "name": r["name"] or "", "industry": r["industry"] or ""}
+        {
+            "market": key,
+            "symbol": r["symbol"],
+            "name": r["name"] or "",
+            "industry": r.get("exchange_id") or "",
+        }
         for r in rows
     ]
 
 
-def symbol_info(ts_code: str) -> dict:
-    rows = market_query(
-        "SELECT ts_code, name, industry, list_date FROM public.stock_basic WHERE ts_code = %s",
-        (ts_code,),
-    )
-    if not rows:
-        return {"ts_code": ts_code, "name": "", "industry": "", "list_date": None}
-    row = rows[0]
-    return {
-        "ts_code": row["ts_code"],
-        "name": row["name"] or "",
-        "industry": row["industry"] or "",
-        "list_date": str(row["list_date"]) if row["list_date"] else None,
-    }
+def symbol_info(symbol: str, *, market: str = market_spec.DEFAULT_MARKET) -> dict:
+    key = market_spec.get_market(market).key
+    if key == "cn_a":
+        rows = market_query(
+            "SELECT ts_code AS symbol, name, industry, list_date FROM public.stock_basic "
+            "WHERE ts_code = %s",
+            (symbol,),
+        )
+        if rows:
+            row = rows[0]
+            return {
+                "market": key,
+                "symbol": row["symbol"],
+                "name": row["name"] or "",
+                "industry": row["industry"] or "",
+                "list_date": str(row["list_date"]) if row["list_date"] else None,
+            }
+    else:
+        found = instruments.get_instrument(key, symbol)
+        if found:
+            row = found
+            return {
+                "market": key,
+                "symbol": row["symbol"],
+                "name": row["name"] or "",
+                "industry": row["exchange_id"] or "",
+                "list_date": None,
+            }
+    return {"market": key, "symbol": symbol, "name": "", "industry": "", "list_date": None}
 
 
 __all__ = [

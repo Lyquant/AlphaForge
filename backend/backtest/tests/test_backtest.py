@@ -15,7 +15,8 @@ def make_spec(**overrides) -> StrategySpec:
     payload = {
         "name": "bt",
         "expression": "Mean($close, 5)",
-        "market": "stocks",
+        "market": "cn_a",
+        "universe": "stocks",
         "rebalance": "daily",
         "selection": {"mode": "top_n", "top_n": 2},
         "weighting": "equal",
@@ -36,7 +37,7 @@ def make_panel(*, days: int = 10, drift: bool = True) -> Panel:
     open_px = close * 1.001
     frames = {"close": close, "open": open_px}
     return Panel(
-        market="stocks",
+        market="cn_a",
         fields=frames,
         index=index,
         columns=list(columns),
@@ -118,7 +119,7 @@ def test_simulation_skips_limit_up_buys():
     panel.fields["is_limit_up"] = limit_up
     spec = make_spec()
     result = engine.simulate(spec, panel, weights_all_top(panel), initial_cash=100_000.0)
-    buys = [t for t in result.trades if t["side"] == "buy" and t["ts_code"] == "A"]
+    buys = [t for t in result.trades if t["side"] == "buy" and t["symbol"] == "A"]
     assert buys
     assert all(t["status"] == "skipped" for t in buys)
 
@@ -135,7 +136,7 @@ def test_simulation_skips_suspended_sells():
     result = engine.simulate(spec, panel, weights, initial_cash=100_000.0)
     # Rebalancing trims A before the suspension starts; every sell while it is
     # suspended must be refused.
-    sells = [t for t in result.trades if t["side"] == "sell" and t["ts_code"] == "A"]
+    sells = [t for t in result.trades if t["side"] == "sell" and t["symbol"] == "A"]
     assert sells
     suspended_sells = [t for t in sells if t["trade_date"] >= panel.index[4].strftime("%Y-%m-%d")]
     assert suspended_sells

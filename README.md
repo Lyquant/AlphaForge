@@ -1,11 +1,12 @@
 # AlphaForge
 
-**A 股因子注册与管理平台** — 多个 in-house 挖掘项目（Qlib / AlphaGPT / AlphaGen 等）的统一登记点。它存储因子元数据，既能接收挖掘侧推送的 IC，也能用**自研轻量表达式引擎**直接读 PostgreSQL 行情计算因子。
+**多市场因子注册与管理平台** — 多个 in-house 挖掘项目（Qlib / AlphaGPT / AlphaGen 等）的统一登记点。A 股是默认且数据最全的市场，同时支持美股、外汇、贵金属/期货（加密与港股已声明、等 provider）。它存储因子元数据，既能接收挖掘侧推送的 IC，也能用**自研轻量表达式引擎**直接读 PostgreSQL 行情计算因子。
 
 ## 定位
 
 - **因子库 = 表达式字符串的注册中心**：所有挖掘侧产物最终落到一条表达式字符串；AlphaGen 等的树/算子先在源头翻译，再传进来
-- **不依赖 pyqlib**：表达式解析与求值在 `backend/factors/engine/` 内实现，行情直接读 PostgreSQL 的 `daily_bar`
+- **不依赖 pyqlib**：表达式解析与求值在 `backend/factors/engine/` 内实现；A 股日线读外部只读库 `qlib_cn.daily_bar`，其他市场读本库 `market_bars`
+- **market = 资产类别，universe = 股票池**：`MarketSpec` 集中定义手数、T+1、涨跌停、成本与年化天数，策略/回测/交易共用
 - **两种 IC 来源**：本地计算（Compute 按钮 / `POST /compute`）或挖掘侧推送（`PUT /{name}/ic`），两者写入同一张 IC 表
 - **跨项目身份**：每个调用方持一个 API token，scope 控制能 register / ingest / read / data / trade
 - **幂等**：批量注册和 IC 推送都带 `batch_id`，重试不重复入库
@@ -33,6 +34,24 @@
 └──────────────────────────┘   └──────────────────────────┘
 ```
 
+## 市场数据
+
+| market | 显示名 | 来源 | 状态 |
+|---|---|---|---|
+| `cn_a` | CNStock | 外部只读 `qlib_cn.daily_bar`（17 个后复权字段） | 已接入 |
+| `us` | USStock | 本库 `market_bars`（Eastmoney 日线） | 可同步 |
+| `forex` | Forex | 本库 `market_bars`（Eastmoney） | 可同步 |
+| `futures` | Futures | 本库 `market_bars`（COMEX / NYMEX / CBOT 连续合约） | 可同步 |
+| `hk` / `crypto` | HKStock / Crypto | — | 待接入（本机无可用 provider，UI 如实标 planned） |
+
+```bash
+# 先灌标的清单，再同步日线（写入 AlphaForge 自己的库）
+.venv/bin/python scripts/sync_market_bars.py --market us --list --limit 200
+.venv/bin/python scripts/sync_market_bars.py --market us --symbols AAPL,MSFT,NVDA --start 2023-01-01
+```
+
+`GET /api/markets/catalog` 返回每个市场的股票池、周期、标的数与覆盖区间，前端所有选择器都由它渲染。
+
 ## 模块地图
 
 左侧一级菜单是模块；中间侧边栏显示该模块的**内容本身**（策略列表、指标库、回测记录、交易账户），不再重复模块名。划分参考 QuantDinger 的功能设计（行情 → 指标 → 策略 → 回测 → 实盘），加上 AlphaForge 自己的因子研究层：
@@ -40,7 +59,7 @@
 | 模块 | 页面 | 状态 | 后端 |
 |---|---|---|---|
 | Factors | Factors、因子健康 | 已实现 | `backend/factors/` |
-| Data | Data | 已实现 | `backend/datafeed/` |
+| Data | Data | 已实现 | `backend/datafeed/`、`backend/markets/` |
 | Indicators | Indicators | 已实现 | `backend/indicators/` |
 | Strategies | Strategies | 已实现 | `backend/strategies/` |
 | Backtest | Backtest | 已实现 | `backend/backtest/` |

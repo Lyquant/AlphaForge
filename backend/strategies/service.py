@@ -37,6 +37,8 @@ def row_to_spec(row: dict) -> StrategySpec:
             "name": row["strategy_name"],
             "description": row["description"],
             "market": row["market"],
+            "universe": row.get("universe") or "stocks",
+            "interval": row.get("interval") or "1d",
             "expression": row["expression"],
             "factor_name": row["factor_name"],
             "direction": row["direction"],
@@ -71,14 +73,17 @@ def create_strategy(spec: StrategySpec) -> dict:
         raise StrategyError(f"a strategy named '{spec.name}' already exists")
     strategy_id = f"st-{uuid.uuid4().hex[:10]}"
     execute(
-        "INSERT INTO strategies (strategy_id, strategy_name, description, market, expression, "
-        "factor_name, direction, rebalance, selection, weighting, constraints, cost_model, status) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'active')",
+        "INSERT INTO strategies (strategy_id, strategy_name, description, market, universe, "
+        "interval, expression, factor_name, direction, rebalance, selection, weighting, "
+        "constraints, cost_model, status) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'active')",
         (
             strategy_id,
             spec.name,
             spec.description,
             spec.market,
+            spec.universe,
+            spec.interval,
             spec.expression,
             spec.factor_name,
             spec.direction,
@@ -101,13 +106,15 @@ def update_strategy(strategy_id: str, spec: StrategySpec) -> dict | None:
     if clash and clash["strategy_id"] != strategy_id:
         raise StrategyError(f"a strategy named '{spec.name}' already exists")
     execute(
-        "UPDATE strategies SET strategy_name=%s, description=%s, market=%s, expression=%s, "
-        "factor_name=%s, direction=%s, rebalance=%s, selection=%s, weighting=%s, "
-        "constraints=%s, cost_model=%s, updated_at=NOW() WHERE strategy_id=%s",
+        "UPDATE strategies SET strategy_name=%s, description=%s, market=%s, universe=%s, "
+        "interval=%s, expression=%s, factor_name=%s, direction=%s, rebalance=%s, selection=%s, "
+        "weighting=%s, constraints=%s, cost_model=%s, updated_at=NOW() WHERE strategy_id=%s",
         (
             spec.name,
             spec.description,
             spec.market,
+            spec.universe,
+            spec.interval,
             spec.expression,
             spec.factor_name,
             spec.direction,
@@ -154,9 +161,15 @@ def compute_signal(
     except ExpressionError as exc:
         raise StrategyError(f"invalid expression: {exc}") from exc
 
-    wanted = set(fields_needed or TRADING_FIELDS) | set(fields(ast))
+    from backend.markets import spec as market_spec
+
+    available = set(market_spec.available_fields(spec.market))
+    wanted = (set(fields_needed or TRADING_FIELDS) | set(fields(ast))) & available
+    wanted.add("close")
     panel = load_panel(
         spec.market,
+        spec.universe,
+        spec.interval,
         start=start,
         end=end,
         fields=wanted,

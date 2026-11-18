@@ -115,7 +115,9 @@ class StrategySpec:
     name: str
     expression: str
     description: str = ""
-    market: str = "stocks"
+    market: str = "cn_a"
+    universe: str = "stocks"
+    interval: str = "1d"
     factor_name: str = ""
     direction: str = "higher_is_long"
     rebalance: str = "weekly"
@@ -139,6 +141,17 @@ class StrategySpec:
             raise StrategyError(f"rebalance must be one of {list(REBALANCES)}")
         if self.weighting not in WEIGHTINGS:
             raise StrategyError(f"weighting must be one of {list(WEIGHTINGS)}")
+        from backend.markets import spec as market_spec
+        from backend.markets import universes
+
+        try:
+            market_spec.check_interval(market_spec.get_market(self.market).key, self.interval)
+        except market_spec.MarketError as exc:
+            raise StrategyError(str(exc)) from exc
+        if not universes.is_valid(self.market, self.universe):
+            raise StrategyError(
+                f"unknown universe '{self.universe}' for {self.market}"
+            )
         self.selection.validate()
         self.constraints.validate()
         self.cost_model.validate()
@@ -150,6 +163,8 @@ class StrategySpec:
             "name": self.name,
             "description": self.description,
             "market": self.market,
+            "universe": self.universe,
+            "interval": self.interval,
             "expression": self.expression,
             "factor_name": self.factor_name,
             "direction": self.direction,
@@ -169,7 +184,9 @@ class StrategySpec:
             name=str(payload.get("name") or "").strip(),
             expression=str(payload.get("expression") or "").strip(),
             description=str(payload.get("description") or ""),
-            market=str(payload.get("market") or "stocks"),
+            market=str(payload.get("market") or "cn_a"),
+            universe=str(payload.get("universe") or "stocks"),
+            interval=str(payload.get("interval") or "1d"),
             factor_name=str(payload.get("factor_name") or ""),
             direction=str(payload.get("direction") or "higher_is_long"),
             rebalance=str(payload.get("rebalance") or "weekly"),

@@ -249,7 +249,7 @@ onUnmounted(() => {
     <div class="page-header">
       <div>
         <h2>Backtest</h2>
-        <span class="sub">Daily rebalance simulation · T+1, lot 100, ±10% limits, commission and stamp duty</span>
+        <span class="sub">Daily simulation · lot size, price limits and costs follow the strategy's market</span>
       </div>
     </div>
 

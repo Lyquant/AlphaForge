@@ -1,8 +1,5 @@
 import api from './client'
 
-export const MARKETS = ['all', 'stocks', 'csi300'] as const
-export type Market = (typeof MARKETS)[number]
-
 /** Adoption tiers, in the order they should be shown. Mirrors `TIERS` in core/db.py. */
 export const TIERS = [
   { value: 'inventory', label: 'Inventory' },
@@ -81,28 +78,39 @@ export const factorsApi = {
   review: (factorName: string, decision: 'approve' | 'reject', notes = '') =>
     api.post(`/factor/${encodeURIComponent(factorName)}/review`, null, { params: { decision, notes } }),
 
-  analysis: (factorName: string, market = 'all', forwardPeriod = 1) =>
-    api.get('/factor/analysis', { params: { factor_name: factorName, market, forward_period: forwardPeriod }, timeout: 120000 }),
-  decayHistory: (factorName: string, market = 'all') =>
-    api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, { params: { market }, timeout: 120000 }),
+  analysis: (factorName: string, market: string, universe: string, interval = '1d', forwardPeriod = 1) =>
+    api.get('/factor/analysis', {
+      params: { factor_name: factorName, market, universe, interval, forward_period: forwardPeriod },
+      timeout: 120000,
+    }),
+  decayHistory: (factorName: string, market: string, universe: string, interval = '1d') =>
+    api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, {
+      params: { market, universe, interval },
+      timeout: 120000,
+    }),
 
-  computeAll: (market = 'all') => api.post('/factor/compute', null, { params: { market } }),
-  computeSingle: (factorName: string, market = 'all') =>
-    api.post('/factor/compute/single', null, { params: { factor_name: factorName, market } }),
+  computeAll: (market: string, universe: string, interval = '1d') =>
+    api.post('/factor/compute', null, { params: { market, universe, interval } }),
+  computeSingle: (factorName: string, market: string, universe: string, interval = '1d') =>
+    api.post('/factor/compute/single', null, {
+      params: { factor_name: factorName, market, universe, interval },
+    }),
   computeProgress: () => api.get('/factor/compute/progress'),
   cancelCompute: () => api.post('/factor/compute/cancel'),
 
-  monitoring: (market = '', limit = 100) => api.get('/factor/monitoring', { params: { stock_pool: market, limit } }),
-  monitoringOverview: (market = '', windows = '20,60,120') =>
-    api.get('/factor/monitoring/overview', { params: { market, windows } }),
-  icSeries: (factorName: string, market = '', limit = 500) =>
-    api.get('/factor/monitoring/ic-series', { params: { factor_name: factorName, market, limit } }),
-  monitoringHistory: (factorName: string, market = '', limit = 50) =>
-    api.get('/factor/monitoring/history', { params: { factor_name: factorName, market, limit } }),
-  checkMonitoring: (factorName: string, market = '') =>
-    api.post('/factor/monitoring/check', null, { params: { factor_name: factorName, stock_pool: market } }),
-  checkAllMonitoring: (market = '') => api.post('/factor/monitoring/check-all', null, { params: { stock_pool: market } }),
-  listAlerts: (params?: { stock_pool?: string; status?: string; limit?: number }) =>
+  monitoring: (market = '', universe = '', limit = 100) =>
+    api.get('/factor/monitoring', { params: { market, universe, limit } }),
+  monitoringOverview: (market = '', universe = '', windows = '20,60,120') =>
+    api.get('/factor/monitoring/overview', { params: { market, universe, windows } }),
+  icSeries: (factorName: string, market = '', universe = '', limit = 500) =>
+    api.get('/factor/monitoring/ic-series', { params: { factor_name: factorName, market, universe, limit } }),
+  monitoringHistory: (factorName: string, market = '', universe = '', limit = 50) =>
+    api.get('/factor/monitoring/history', { params: { factor_name: factorName, market, universe, limit } }),
+  checkMonitoring: (factorName: string, market = '', universe = '') =>
+    api.post('/factor/monitoring/check', null, { params: { factor_name: factorName, market, universe } }),
+  checkAllMonitoring: (market = '', universe = '') =>
+    api.post('/factor/monitoring/check-all', null, { params: { market, universe } }),
+  listAlerts: (params?: { market?: string; universe?: string; status?: string; limit?: number }) =>
     api.get('/factor/monitoring/alerts', { params }),
   acknowledgeAlert: (factorName: string, alertType?: string) =>
     api.post('/factor/monitoring/alerts/acknowledge', null, { params: { factor_name: factorName, alert_type: alertType } }),

@@ -25,6 +25,8 @@ export interface StrategyBody {
   expression: string
   description?: string
   market?: string
+  universe?: string
+  interval?: string
   factor_name?: string
   direction?: string
   rebalance?: string
@@ -39,6 +41,8 @@ export interface StrategyRow {
   strategy_name: string
   description: string
   market: string
+  universe: string
+  interval: string
   expression: string
   factor_name: string
   direction: string
@@ -68,6 +72,8 @@ export interface BacktestRun {
   strategy_id: string
   name: string
   market: string
+  universe: string
+  interval: string
   start_date: string | null
   end_date: string | null
   status: string

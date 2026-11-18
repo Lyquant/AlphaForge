@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import * as echarts from 'echarts'
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { MARKETS, factorsApi } from '../services/factors'
+import { factorsApi } from '../services/factors'
+import { useMarketsStore } from '../stores/markets'
 import { useToast } from '../stores/toast'
 import type { AlertRow, HealthOverviewRow, IcSeriesPoint, MonitoringHistoryRow, MonitoringRow } from '../types'
 
 const { addToast } = useToast()
+const marketsStore = useMarketsStore()
+onMounted(() => { marketsStore.load() })
 
 const FX_WINDOWS = ['20', '60', '120'] as const
 
 const market = ref('')
+const universe = ref('')
 const rows = ref<HealthOverviewRow[]>([])
 const checks = ref<Record<string, MonitoringRow>>({})
 const alertsByFactor = ref<Record<string, AlertRow[]>>({})
@@ -79,9 +83,9 @@ async function load() {
   loading.value = true
   try {
     const [o, m, a] = await Promise.all([
-      factorsApi.monitoringOverview(market.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
-      factorsApi.monitoring(market.value, 500) as unknown as Promise<{ factors?: MonitoringRow[] }>,
-      factorsApi.listAlerts({ stock_pool: market.value, status: 'all', limit: 500 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
+      factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
+      factorsApi.monitoring(market.value, universe.value, 500) as unknown as Promise<{ factors?: MonitoringRow[] }>,
+      factorsApi.listAlerts({ market: market.value, universe: universe.value, status: 'all', limit: 500 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
     ])
     rows.value = o.factors || []
     const checkMap: Record<string, MonitoringRow> = {}
@@ -113,8 +117,8 @@ async function toggle(row: HealthOverviewRow) {
   detailLoading.value = true
   try {
     const [s, h] = await Promise.all([
-      factorsApi.icSeries(row.factor_name, row.market, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
-      factorsApi.monitoringHistory(row.factor_name, row.market, 50) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
+      factorsApi.icSeries(row.factor_name, row.market, row.universe, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
+      factorsApi.monitoringHistory(row.factor_name, row.market, row.universe, 50) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
     ])
     icSeries.value = s.series || []
     history.value = h.history || []
@@ -187,7 +191,7 @@ async function checkAll() {
 async function checkOne(row: HealthOverviewRow) {
   checking.value = row.factor_name
   try {
-    await factorsApi.checkMonitoring(row.factor_name, row.market)
+    await factorsApi.checkMonitoring(row.factor_name, row.market, row.universe)
     addToast(`Checked ${row.factor_name}`, 'success')
     await load()
   } catch (e: unknown) {
@@ -224,7 +228,9 @@ onMounted(load)
       <div class="header-actions">
         <select v-model="market" class="select-sm" @change="load">
           <option value="">all markets</option>
-          <option v-for="m in MARKETS" :key="m" :value="m">market: {{ m }}</option>
+          <option v-for="m in marketsStore.markets" :key="m.market" :value="m.market">
+            {{ m.label }}
+          </option>
         </select>
         <button class="btn btn-primary btn-sm" :disabled="checking === '*' || !filtered.length" @click="checkAll">
           {{ checking === '*' ? 'Checking…' : 'Check All' }}

@@ -52,6 +52,8 @@ def enqueue(
             "strategy_id": strategy_id,
             "name": name or f"{strategy['strategy_name']} {start_date or ''}..{end_date or ''}".strip(),
             "initial_cash": float(initial_cash),
+            "universe": strategy.get("universe") or "stocks",
+            "interval": strategy.get("interval") or "1d",
         },
         slot=_SLOT,
     )
@@ -126,8 +128,9 @@ def _run_job(job_id: str) -> None:
 
 def _persist(run_id: str, job: dict, spec, result) -> None:
     execute(
-        "INSERT INTO backtest_runs (run_id, strategy_id, name, market, start_date, end_date, "
-        "status, metrics, spec) VALUES (%s, %s, %s, %s, %s, %s, 'running', %s, %s) "
+        "INSERT INTO backtest_runs (run_id, strategy_id, name, market, universe, interval, "
+        "start_date, end_date, status, metrics, spec) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s) "
         "ON CONFLICT (run_id) DO UPDATE SET status='running', metrics=EXCLUDED.metrics, "
         "spec=EXCLUDED.spec",
         (
@@ -135,6 +138,8 @@ def _persist(run_id: str, job: dict, spec, result) -> None:
             job.get("factor_name") or "",
             (job.get("params") or {}).get("name") or spec.name,
             spec.market,
+            spec.universe,
+            spec.interval,
             job.get("start_date"),
             job.get("end_date"),
             Jsonb(result.metrics),
@@ -169,15 +174,16 @@ def _persist(run_id: str, job: dict, spec, result) -> None:
     if result.trades:
         execute_values(
             None,
-            "INSERT INTO backtest_trades (run_id, trade_date, ts_code, side, shares, price, "
+            "INSERT INTO backtest_trades (run_id, market, trade_date, symbol, side, shares, price, "
             "amount, cost, status, reason) VALUES %s",
             [
                 (
                     run_id,
+                    spec.market,
                     trade["trade_date"],
-                    trade["ts_code"],
+                    trade["symbol"],
                     trade["side"],
-                    int(trade["shares"]),
+                    float(trade["shares"]),
                     float(trade["price"]),
                     float(trade["amount"]),
                     float(trade["cost"]),

@@ -4,11 +4,13 @@ import { brokersApi } from '../services/brokers'
 import type { BrokerRow } from '../services/brokers'
 import { strategiesApi, tradingApi } from '../services/strategies'
 import type { StrategyRow, TradeAccount } from '../services/strategies'
+import { useMarketsStore } from '../stores/markets'
 import { useSidebarStore } from '../stores/sidebar'
 import { useToast } from '../stores/toast'
 
 const { addToast } = useToast()
 const sidebar = useSidebarStore()
+const marketsStore = useMarketsStore()
 const OWNER = 'trading'
 
 const accounts = ref<TradeAccount[]>([])
@@ -24,6 +26,7 @@ const showForm = ref(false)
 
 const form = ref({
   name: '',
+  market: 'cn_a',
   initial_cash: 1_000_000,
   strategy_id: '',
   broker_id: '',
@@ -155,7 +158,10 @@ watchEffect(() => {
   })
 })
 
-onMounted(load)
+onMounted(async () => {
+  await marketsStore.load()
+  await load()
+})
 onUnmounted(() => sidebar.clear(OWNER))
 </script>
 
@@ -184,6 +190,14 @@ onUnmounted(() => sidebar.clear(OWNER))
             <option value="">— none —</option>
             <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
               {{ s.strategy_name }}
+            </option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Market</label>
+          <select v-model="form.market" class="select-sm wide">
+            <option v-for="m in marketsStore.markets" :key="m.market" :value="m.market">
+              {{ m.label }}
             </option>
           </select>
         </div>
@@ -250,8 +264,8 @@ onUnmounted(() => sidebar.clear(OWNER))
           <table class="af">
             <thead><tr><th>Instrument</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Price</th><th class="num">Value</th><th class="num">P&L</th></tr></thead>
             <tbody>
-              <tr v-for="p in snapshot.positions" :key="p.ts_code">
-                <td class="mono">{{ p.ts_code }}</td>
+              <tr v-for="p in snapshot.positions" :key="`${p.market}:${p.symbol}`">
+                <td class="mono">{{ p.symbol }}</td>
                 <td class="num">{{ p.shares }}</td>
                 <td class="num">{{ p.avg_cost?.toFixed(2) }}</td>
                 <td class="num">{{ p.price ? p.price.toFixed(2) : '—' }}</td>
@@ -276,7 +290,7 @@ onUnmounted(() => sidebar.clear(OWNER))
           <tbody>
             <tr v-for="o in orders.slice(0, 40)" :key="o.order_id">
               <td class="mono">{{ String(o.trade_date).slice(0, 10) }}</td>
-              <td class="mono">{{ o.ts_code }}</td>
+              <td class="mono">{{ o.symbol }}</td>
               <td><span class="badge" :class="o.side === 'buy' ? 'green' : 'red'">{{ o.side }}</span></td>
               <td class="num">{{ o.shares }}</td>
               <td class="num">{{ o.filled_price?.toFixed(2) }}</td>
@@ -298,7 +312,7 @@ onUnmounted(() => sidebar.clear(OWNER))
             <tr v-for="a in audit.slice(0, 40)" :key="a.id">
               <td class="mono">{{ String(a.created_at).slice(0, 19) }}</td>
               <td>{{ a.action }}</td>
-              <td class="mono">{{ a.ts_code || '—' }}</td>
+              <td class="mono">{{ a.symbol || '—' }}</td>
               <td class="mono detail-cell">{{ JSON.stringify(a.detail) }}</td>
             </tr>
             <tr v-if="!audit.length">

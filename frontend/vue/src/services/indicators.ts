@@ -22,7 +22,8 @@ export interface IndicatorDef {
 }
 
 export interface SymbolRow {
-  ts_code: string
+  market: string
+  symbol: string
   name: string
   industry: string
 }
@@ -31,7 +32,8 @@ export type Series = (number | null)[]
 
 export interface IndicatorValues {
   indicator: IndicatorDef
-  ts_code: string
+  market: string
+  symbol: string
   name: string
   dates: string[]
   bars: {
@@ -47,10 +49,12 @@ export interface IndicatorValues {
 
 export const indicatorsApi = {
   catalog: () => api.get('/indicator/catalog', { timeout: 60000 }),
-  symbols: (q = '', limit = 50) => api.get('/indicator/symbols', { params: { q, limit } }),
+  symbols: (market: string, q = '', limit = 50) =>
+    api.get('/indicator/symbols', { params: { market, q, limit } }),
   values: (args: {
     indicator: string
-    ts_code: string
+    market: string
+    symbol: string
     start?: string
     end?: string
     params?: Record<string, number>
@@ -58,7 +62,8 @@ export const indicatorsApi = {
     api.get('/indicator/values', {
       params: {
         indicator: args.indicator,
-        ts_code: args.ts_code,
+        market: args.market,
+        symbol: args.symbol,
         start: args.start || undefined,
         end: args.end || undefined,
         params: args.params && Object.keys(args.params).length

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import * as echarts from 'echarts'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
+import MarketPicker from '../components/MarketPicker.vue'
 import { indicatorsApi } from '../services/indicators'
 import { useSidebarStore } from '../stores/sidebar'
 import { useToast } from '../stores/toast'
@@ -17,7 +18,23 @@ const categories = ref<{ key: string; label: string }[]>([])
 const activeKey = ref('ma')
 const params = ref<Record<string, number>>({})
 
+const market = ref('cn_a')
+const indicatorUniverse = ref('all')
 const symbolInput = ref('600000.SH')
+const placeholders: Record<string, string> = {
+  cn_a: '600000.SH',
+  us: 'AAPL',
+  hk: '00700.HK',
+  crypto: 'BTC/USDT',
+  forex: 'EURUSD',
+  futures: 'GC00Y',
+}
+
+watch(market, (key) => {
+  selectedSymbol.value = null
+  symbolInput.value = placeholders[key] || ''
+  values.value = null
+})
 const symbolQuery = ref('')
 const symbolOptions = ref<IndicatorSymbol[]>([])
 const symbolOpen = ref(false)
@@ -64,7 +81,7 @@ async function loadCatalog() {
 
 async function searchSymbols() {
   try {
-    const res = (await indicatorsApi.symbols(symbolQuery.value, 20)) as any
+    const res = (await indicatorsApi.symbols(market.value, symbolQuery.value, 20)) as any
     symbolOptions.value = res.symbols || []
     symbolOpen.value = true
   } catch {
@@ -74,7 +91,7 @@ async function searchSymbols() {
 
 function pickSymbol(row: IndicatorSymbol) {
   selectedSymbol.value = row
-  symbolInput.value = row.ts_code
+  symbolInput.value = row.symbol
   symbolOpen.value = false
   symbolQuery.value = ''
 }
@@ -89,7 +106,8 @@ async function load() {
   try {
     const res = (await indicatorsApi.values({
       indicator: activeKey.value,
-      ts_code: tsCode,
+      market: market.value,
+      symbol: tsCode,
       start: startDate.value || undefined,
       end: endDate.value || undefined,
       params: params.value,
@@ -347,11 +365,19 @@ onUnmounted(() => {
 
         <div class="side-section">
           <div class="side-title">Instrument</div>
+          <MarketPicker
+            v-model:market="market"
+            v-model:universe="indicatorUniverse"
+            :show-universe="false"
+            :show-interval="false"
+            compact
+          />
+          <div style="height: 6px"></div>
           <div class="symbol-picker">
             <input
               v-model="symbolInput"
               class="param-input wide"
-              placeholder="600000.SH"
+              :placeholder="placeholders[market] || 'symbol'"
               @focus="searchSymbols"
               @input="searchSymbols"
               @keyup.enter="load"
@@ -359,11 +385,11 @@ onUnmounted(() => {
             <div v-if="symbolOpen && symbolOptions.length" class="symbol-menu">
               <button
                 v-for="s in symbolOptions"
-                :key="s.ts_code"
+                :key="`${s.market}:${s.symbol}`"
                 class="symbol-row"
                 @click="pickSymbol(s)"
               >
-                <span class="mono">{{ s.ts_code }}</span>
+                <span class="mono">{{ s.symbol }}</span>
                 <span>{{ s.name }}</span>
               </button>
             </div>

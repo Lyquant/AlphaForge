@@ -19,11 +19,12 @@ import os
 import uuid
 
 from backend.core.db import execute, execute_one, query
+from backend.markets import spec as market_spec
 
 logger = logging.getLogger(__name__)
 
 MODES = ("paper", "live")
-MARKETS = ("cn_a", "hk", "us")
+MARKETS = tuple(market_spec.REGISTRY.keys())
 DEFAULT_BROKERS = ("paper", "citic", "htsc", "guosen", "eastmoney", "ctp")
 
 BROKER_LABELS = {

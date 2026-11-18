@@ -145,6 +145,7 @@ export interface HealthWindowStat {
 export interface HealthOverviewRow {
   factor_name: string
   market: string
+  universe: string
   n_dates: number
   first_date: string
   last_date: string
@@ -293,7 +294,8 @@ export interface IndicatorDef {
 }
 
 export interface IndicatorSymbol {
-  ts_code: string
+  market: string
+  symbol: string
   name: string
   industry: string
 }

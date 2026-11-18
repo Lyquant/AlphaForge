@@ -14,7 +14,8 @@ def make_spec(**overrides) -> StrategySpec:
     payload = {
         "name": "test",
         "expression": "Mean($close, 5)",
-        "market": "stocks",
+        "market": "cn_a",
+        "universe": "stocks",
         "direction": "higher_is_long",
         "rebalance": "weekly",
         "selection": {"mode": "top_n", "top_n": 2},
@@ -203,3 +204,26 @@ def test_inverse_volatility_weighting_prefers_calmer_names():
     weights = signals.target_weights(spec, values, volatility=volatility)
     last = weights.iloc[-1]
     assert last["A"] > last["B"]
+
+
+def test_registry_keeps_the_market_dimensions():
+    from backend.strategies import service
+
+    row = service.create_strategy(
+        StrategySpec.from_dict(
+            {
+                "name": "us round trip",
+                "expression": "Mean($close, 5)",
+                "market": "us",
+                "universe": "all",
+                "interval": "1d",
+                "selection": {"mode": "top_n", "top_n": 3},
+                "cost_model": {"commission_bps": 0, "min_commission": 0, "stamp_duty_bps": 0},
+            }
+        )
+    )
+    try:
+        spec = service.load_spec(row["strategy_id"])
+        assert (spec.market, spec.universe, spec.interval) == ("us", "all", "1d")
+    finally:
+        service.delete_strategy(row["strategy_id"])

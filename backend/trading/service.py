@@ -41,6 +41,7 @@ def create_account(
     initial_cash: float = 1_000_000.0,
     strategy_id: str = "",
     mode: str = "paper",
+    market: str = "cn_a",
     max_order_value: float = 100_000.0,
     max_positions: int = 20,
     broker_id: str = "",
@@ -49,13 +50,14 @@ def create_account(
         raise TradingError(f"an account named '{name}' already exists")
     account_id = new_id("acc")
     execute(
-        "INSERT INTO trade_accounts (account_id, name, mode, broker, initial_cash, cash, "
+        "INSERT INTO trade_accounts (account_id, name, mode, broker, market, initial_cash, cash, "
         "status, strategy_id, max_order_value, max_positions, broker_id) "
-        "VALUES (%s, %s, %s, 'paper', %s, %s, 'active', %s, %s, %s, %s)",
+        "VALUES (%s, %s, %s, 'paper', %s, %s, %s, 'active', %s, %s, %s, %s)",
         (
             account_id,
             name,
             mode,
+            market,
             float(initial_cash),
             float(initial_cash),
             strategy_id,
@@ -80,6 +82,7 @@ def update_account(account_id: str, **fields) -> dict | None:
         "max_order_value",
         "max_positions",
         "broker_id",
+        "market",
     }
     sets = []
     params: list = []
@@ -106,25 +109,40 @@ def delete_account(account_id: str) -> bool:
 
 
 def list_positions(account_id: str) -> list[dict]:
-    return query(
-        "SELECT * FROM trade_positions WHERE account_id=%s ORDER BY shares DESC, ts_code",
+    rows = query(
+        "SELECT * FROM trade_positions WHERE account_id=%s ORDER BY shares DESC, symbol",
         (account_id,),
     )
+    # NUMERIC comes back as Decimal; every caller does float arithmetic.
+    for row in rows:
+        row["shares"] = float(row["shares"] or 0)
+        row["avg_cost"] = float(row["avg_cost"] or 0)
+        if row.get("last_price") is not None:
+            row["last_price"] = float(row["last_price"])
+    return rows
 
 
-def set_position(account_id: str, ts_code: str, shares: int, avg_cost: float, last_price) -> None:
+def set_position(
+    account_id: str,
+    market: str,
+    symbol: str,
+    shares: float,
+    avg_cost: float,
+    last_price,
+) -> None:
     execute(
-        "INSERT INTO trade_positions (account_id, ts_code, shares, avg_cost, last_price, updated_at) "
-        "VALUES (%s, %s, %s, %s, %s, NOW()) "
-        "ON CONFLICT (account_id, ts_code) DO UPDATE SET shares=EXCLUDED.shares, "
+        "INSERT INTO trade_positions (account_id, market, symbol, shares, avg_cost, last_price, "
+        "updated_at) VALUES (%s, %s, %s, %s, %s, %s, NOW()) "
+        "ON CONFLICT (account_id, market, symbol) DO UPDATE SET shares=EXCLUDED.shares, "
         "avg_cost=EXCLUDED.avg_cost, last_price=EXCLUDED.last_price, updated_at=NOW()",
-        (account_id, ts_code, int(shares), float(avg_cost), last_price),
+        (account_id, market, symbol, float(shares), float(avg_cost), last_price),
     )
 
 
-def remove_position(account_id: str, ts_code: str) -> None:
+def remove_position(account_id: str, market: str, symbol: str) -> None:
     execute(
-        "DELETE FROM trade_positions WHERE account_id=%s AND ts_code=%s", (account_id, ts_code)
+        "DELETE FROM trade_positions WHERE account_id=%s AND market=%s AND symbol=%s",
+        (account_id, market, symbol),
     )
 
 
@@ -135,10 +153,11 @@ def create_order(
     account_id: str,
     *,
     strategy_id: str,
+    market: str,
     trade_date: date,
-    ts_code: str,
+    symbol: str,
     side: str,
-    shares: int,
+    shares: float,
     price: float,
     cost: float,
     status: str = "filled",
@@ -147,18 +166,19 @@ def create_order(
 ) -> str:
     order_id = new_id("ord")
     execute(
-        "INSERT INTO trade_orders (order_id, account_id, strategy_id, trade_date, ts_code, side, "
-        "order_type, shares, price, filled_price, status, cost, reason) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "INSERT INTO trade_orders (order_id, account_id, strategy_id, market, trade_date, symbol, "
+        "side, order_type, shares, price, filled_price, status, cost, reason) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             order_id,
             account_id,
             strategy_id,
+            market,
             trade_date,
-            ts_code,
+            symbol,
             side,
             order_type,
-            int(shares),
+            float(shares),
             float(price),
             float(price),
             status,
@@ -181,10 +201,17 @@ def list_orders(account_id: str = "", limit: int = 200) -> list[dict]:
 # ── audit ──────────────────────────────────────────────────────────────
 
 
-def audit(account_id: str, action: str, detail: dict | None = None, ts_code: str = "") -> None:
+def audit(
+    account_id: str,
+    action: str,
+    detail: dict | None = None,
+    symbol: str = "",
+    market: str = "cn_a",
+) -> None:
     execute(
-        "INSERT INTO trade_audit (account_id, ts_code, action, detail) VALUES (%s, %s, %s, %s)",
-        (account_id, ts_code, action, Jsonb(detail or {})),
+        "INSERT INTO trade_audit (account_id, market, symbol, action, detail) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (account_id, market, symbol, action, Jsonb(detail or {})),
     )
 
 

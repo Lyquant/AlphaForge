@@ -124,7 +124,17 @@ def transaction() -> Iterator[Connection]:
 # ── Parameters ──────────────────────────────────────────────────────────
 
 
+class Array(list):
+    """A list meant for a PostgreSQL array parameter (``= ANY(%s)``).
+
+    Plain lists are adapted to JSONB, which is what most callers want; wrap a
+    list in ``Array`` when the SQL expects ``text[]``/``int[]`` instead.
+    """
+
+
 def _adapt_value(value: Any) -> Any:
+    if isinstance(value, Array):
+        return list(value)
     if isinstance(value, (dict, list)):
         return Jsonb(value)
     return value
@@ -153,6 +163,22 @@ def query(
         if cur.description is not None:
             rows = cast(list[dict], list(cur.fetchall()))
     return [row_factory(row) for row in rows] if row_factory else rows
+
+
+def copy_bytes(sql: str, params: Any = ()) -> bytes:
+    """Run a COPY ... TO STDOUT and return its bytes (CSV).
+
+    The app pool has no built-in bulk-read path; this mirrors
+    ``core.market_db.copy_bytes`` so both stores can load panels the same way.
+    """
+    import io
+
+    with _connection() as conn, conn.cursor() as cur:
+        buf = io.BytesIO()
+        with cur.copy(sql, _adapt_params(params) or ()) as copy:
+            for chunk in copy:
+                buf.write(chunk)
+        return buf.getvalue()
 
 
 def execute(sql: str, params: Any = ()) -> int:

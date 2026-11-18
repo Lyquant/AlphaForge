@@ -18,10 +18,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from backend.core.market_db import market_query
-from backend.factors.engine.universe import latest_trade_date
+from backend.markets import bars as market_bars
+from backend.markets import spec as market_spec
 from backend.strategies import service as strategy_service
-from backend.strategies.spec import LOT_SIZE, StrategyError
+from backend.strategies.spec import StrategyError
 from backend.trading import service
 from backend.trading.service import TradingError
 
@@ -32,7 +32,7 @@ LOOKBACK_DAYS = 120
 
 @dataclass
 class Bar:
-    ts_code: str
+    symbol: str
     close: float
     open: float
     limit_up: bool
@@ -40,40 +40,34 @@ class Bar:
     suspended: bool
 
 
-def _bars(trade_date, codes: list[str]) -> dict[str, Bar]:
-    if not codes:
-        return {}
-    # Paper fills must use the price a broker would quote, so read the raw
-    # (unadjusted) columns; the adjusted series is for return research only.
-    rows = market_query(
-        "SELECT ts_code, COALESCE(raw_close, close) AS close, "
-        "COALESCE(raw_open, open) AS open, is_limit_up, is_limit_down, is_suspended "
-        "FROM public.daily_bar WHERE trade_date=%s AND ts_code = ANY(%s)",
-        (trade_date, list(codes)),
-    )
-    out: dict[str, Bar] = {}
-    for row in rows:
-        out[row["ts_code"]] = Bar(
-            ts_code=row["ts_code"],
-            close=float(row["close"]) if row["close"] is not None else float("nan"),
-            open=float(row["open"]) if row["open"] is not None else float("nan"),
-            limit_up=bool(row["is_limit_up"] or 0),
-            limit_down=bool(row["is_limit_down"] or 0),
-            suspended=bool(row["is_suspended"] or 0),
+def _bars(market: str, trade_date, symbols: list[str]) -> dict[str, Bar]:
+    # Paper fills must use the price a broker would quote, so this reads the raw
+    # (unadjusted) series; the adjusted one is for return research only.
+    raw = market_bars.raw_bars(market, trade_date, symbols)
+    return {
+        symbol: Bar(
+            symbol=symbol,
+            close=bar.close,
+            open=bar.open,
+            limit_up=bar.limit_up,
+            limit_down=bar.limit_down,
+            suspended=bar.suspended,
         )
-    return out
+        for symbol, bar in raw.items()
+    }
 
 
 def account_snapshot(account: dict) -> dict:
     """Cash, positions and market value of an account."""
     positions = service.list_positions(account["account_id"])
-    trade_date = latest_trade_date()
-    codes = [p["ts_code"] for p in positions]
-    bars = _bars(trade_date, codes)
+    account_market = account.get("market") or "cn_a"
+    trade_date = market_bars.latest_bar_date(account_market)
+    codes = [p["symbol"] for p in positions]
+    bars = _bars(account_market, trade_date, codes)
     market_value = 0.0
     enriched = []
     for position in positions:
-        bar = bars.get(position["ts_code"])
+        bar = bars.get(position["symbol"])
         price = bar.close if bar and bar.close == bar.close else position["last_price"]
         value = position["shares"] * (price or 0.0)
         market_value += value
@@ -113,7 +107,8 @@ def step(account_id: str, *, trade_date=None) -> dict:
     except StrategyError as exc:
         raise TradingError(str(exc)) from exc
 
-    day = trade_date or latest_trade_date()
+    account_market = account.get("market") or spec.market
+    day = trade_date or market_bars.latest_bar_date(account_market)
     signal = strategy_service.compute_signal(spec, end=day)
     weights = signal.weights
     if weights.empty:
@@ -123,14 +118,16 @@ def step(account_id: str, *, trade_date=None) -> dict:
     target = weights.loc[last_date]
     target = target[target > 0]
 
-    positions = {p["ts_code"]: p for p in service.list_positions(account_id)}
+    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
     candidates = sorted(set(target.index.tolist()) | set(positions.keys()))
-    bars = _bars(day, candidates)
+    bars = _bars(account_market, day, candidates)
 
     cash = float(account["cash"])
     max_order_value = float(account["max_order_value"])
     max_positions = int(account["max_positions"])
     slippage = spec.cost_model.slippage_bps / 10_000.0
+    lot = market_spec.get_market(account_market).lot_size
+    fractional = market_spec.get_market(account_market).fractional
 
     portfolio_value = cash
     for code, position in positions.items():
@@ -152,7 +149,7 @@ def step(account_id: str, *, trade_date=None) -> dict:
         if not price:
             continue
         desired_value = portfolio_value * weight
-        desired_shares = int(desired_value / price / LOT_SIZE) * LOT_SIZE
+        desired_shares = _round_qty(desired_value / price, lot, fractional)
         quantity = position["shares"] - desired_shares
         if quantity <= 0:
             continue
@@ -162,7 +159,7 @@ def step(account_id: str, *, trade_date=None) -> dict:
         if bar and bar.limit_down:
             service.audit(account_id, "order_skipped", {"reason": "limit down"}, code)
             continue
-        affordable = int(max_order_value / price / LOT_SIZE) * LOT_SIZE
+        affordable = _round_qty(max_order_value / price, lot, fractional)
         quantity = min(quantity, affordable)
         if quantity <= 0:
             continue
@@ -173,16 +170,22 @@ def step(account_id: str, *, trade_date=None) -> dict:
         remaining = position["shares"] - quantity
         if remaining > 0:
             service.set_position(
-                account_id, code, remaining, position["avg_cost"], position["last_price"]
+                account_id,
+                account_market,
+                code,
+                remaining,
+                position["avg_cost"],
+                position["last_price"],
             )
         else:
-            service.remove_position(account_id, code)
+            service.remove_position(account_id, account_market, code)
         holdings.pop(code, None)
         service.create_order(
             account_id,
             strategy_id=account["strategy_id"],
+            market=account_market,
             trade_date=day,
-            ts_code=code,
+            symbol=code,
             side="sell",
             shares=quantity,
             price=fill_price,
@@ -194,8 +197,11 @@ def step(account_id: str, *, trade_date=None) -> dict:
             "sell",
             {"shares": quantity, "price": fill_price, "cost": cost},
             code,
+            account_market,
         )
-        orders.append({"ts_code": code, "side": "sell", "shares": quantity, "price": fill_price})
+        orders.append(
+            {"market": account_market, "symbol": code, "side": "sell", "shares": quantity, "price": fill_price}
+        )
 
     # Buys, largest target first, within the position cap.
     existing = len(holdings)
@@ -214,20 +220,21 @@ def step(account_id: str, *, trade_date=None) -> dict:
             continue
         price = bar.close
         portfolio_value = cash + sum(
-            p["shares"] * float(bars[p["ts_code"]].close)
+            p["shares"] * float(bars[p["symbol"]].close)
             for p in holdings.values()
-            if p["ts_code"] in bars and bars[p["ts_code"]].close == bars[p["ts_code"]].close
+            if p["symbol"] in bars and bars[p["symbol"]].close == bars[p["symbol"]].close
         )
         desired_value = portfolio_value * float(weight)
-        desired_shares = int(desired_value / price / LOT_SIZE) * LOT_SIZE
+        desired_shares = _round_qty(desired_value / price, lot, fractional)
         current = holdings.get(code)
         quantity = desired_shares - (current["shares"] if current else 0)
         if quantity <= 0:
             continue
-        affordable_shares = int(max(0.0, cash - spec.cost_model.min_commission) / price / LOT_SIZE) * LOT_SIZE
-        affordable_value = int(max_order_value / price / LOT_SIZE) * LOT_SIZE
+        affordable_shares = _round_qty(
+            max(0.0, cash - spec.cost_model.min_commission) / price, lot, fractional
+        )
+        affordable_value = _round_qty(max_order_value / price, lot, fractional)
         quantity = min(quantity, affordable_shares, affordable_value)
-        quantity = int(quantity / LOT_SIZE) * LOT_SIZE
         if quantity <= 0:
             continue
         fill_price = float(price) * (1.0 + slippage)
@@ -237,15 +244,18 @@ def step(account_id: str, *, trade_date=None) -> dict:
         if current:
             new_shares = current["shares"] + quantity
             avg = (current["avg_cost"] * current["shares"] + amount + cost) / new_shares
-            service.set_position(account_id, code, new_shares, avg, price)
+            service.set_position(account_id, account_market, code, new_shares, avg, price)
         else:
-            service.set_position(account_id, code, quantity, (amount + cost) / quantity, price)
+            service.set_position(
+                account_id, account_market, code, quantity, (amount + cost) / quantity, price
+            )
             existing += 1
         service.create_order(
             account_id,
             strategy_id=account["strategy_id"],
+            market=account_market,
             trade_date=day,
-            ts_code=code,
+            symbol=code,
             side="buy",
             shares=quantity,
             price=fill_price,
@@ -257,25 +267,49 @@ def step(account_id: str, *, trade_date=None) -> dict:
             "buy",
             {"shares": quantity, "price": fill_price, "cost": cost},
             code,
+            account_market,
         )
-        orders.append({"ts_code": code, "side": "buy", "shares": quantity, "price": fill_price})
+        orders.append(
+            {"market": account_market, "symbol": code, "side": "buy", "shares": quantity, "price": fill_price}
+        )
 
     # Mark the remaining positions to the latest close.
     for code, position in holdings.items():
         bar = bars.get(code)
         if bar and bar.close == bar.close:
-            service.set_position(account_id, code, position["shares"], position["avg_cost"], bar.close)
+            service.set_position(
+                account_id,
+                account_market,
+                code,
+                position["shares"],
+                position["avg_cost"],
+                bar.close,
+            )
 
     service.update_account(account_id, cash=cash)
-    service.audit(account_id, "rebalance", {"orders": len(orders), "equity": portfolio_value})
+    service.audit(
+        account_id,
+        "rebalance",
+        {"orders": len(orders), "equity": portfolio_value},
+        market=account_market,
+    )
 
     return {
         "account_id": account_id,
+        "market": account_market,
         "trade_date": day,
         "orders": orders,
         "cash": cash,
         "positions": len(holdings),
     }
+
+
+def _round_qty(raw: float, lot: float, fractional: bool) -> float:
+    """Round a quantity to the market's trading unit."""
+    if fractional:
+        return round(float(raw), 6)
+    lot = max(lot, 1e-9)
+    return int(float(raw) / lot) * lot
 
 
 __all__ = ["LOOKBACK_DAYS", "TradingError", "account_snapshot", "step"]

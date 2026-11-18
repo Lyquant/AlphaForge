@@ -460,7 +460,7 @@ def get_factor_detail(factor_name: str):
     }
 
     lib_rows = query(
-        "SELECT stock_pool, ic_mean, ic_ir, ic_positive_ratio, "
+        "SELECT market, universe, ic_mean, ic_ir, ic_positive_ratio, "
         "symbol_count, date_count, computed_at "
         "FROM factor_ic_metrics "
         "WHERE factor_name = %s "
@@ -478,13 +478,14 @@ def get_factor_detail(factor_name: str):
     for lr in (lib_rows or []):
         ic_mean = float(lr["ic_mean"])
         n = int(lr["symbol_count"])
-        pool_name = lr["stock_pool"] or ""
+        pool_name = lr["universe"] or ""
         libraries.append({
             "library_id": "",
             "factor_id": name_to_id.get(factor_name, f"FAC-{factor_name}"),
-            "analysis_id": f"IC-{pool_name}-{factor_name}",
-            "name": pool_name or "All Stocks",
-            "stock_pool": pool_name,
+            "analysis_id": f"IC-{lr['market']}-{pool_name}-{factor_name}",
+            "name": f"{lr['market']} / {pool_name or 'all'}",
+            "market": lr["market"],
+            "universe": pool_name,
             "ic_mean": round(ic_mean, 4),
             "ic_ir": round(float(lr["ic_ir"]), 2),
             "ic_positive_ratio": round(float(lr["ic_positive_ratio"]), 4),
@@ -522,8 +523,9 @@ def get_factor_detail(factor_name: str):
                 break
 
     # Coverage counts come from the IC summary recorded at compute time; the factor's
-    # values are no longer stored. Markets nest (csi300 ⊂ all), so report the widest
-    # one rather than summing overlapping universes.
+    # values are no longer stored. Universes nest (csi300 ⊂ all), so report the widest
+    # one rather than summing overlapping universes. Market is part of the row, so
+    # asset classes never mix.
     coverage = None
     cv_rows = query(
         "SELECT symbol_count, date_count, total_values FROM factor_ic_metrics "

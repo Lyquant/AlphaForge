@@ -33,7 +33,8 @@ os.environ.pop("ALPHAFORGE_API_TOKEN", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-MARKET = "csi300"
+MARKET = "cn_a"
+UNIVERSE = "csi300"
 START = "2026-01-01"
 END = "2026-03-31"
 START_DATE = date.fromisoformat(START)
@@ -115,8 +116,9 @@ def seeded_csi300(_clean_tables, market_ready) -> list[str]:
 
     execute_values(
         None,
-        "INSERT INTO market_membership (market, ts_code, in_date, out_date, source) VALUES %s",
-        [("csi300", code, date(1990, 1, 1), None, "integration-test") for code in codes],
+        "INSERT INTO universe_membership (market, universe, symbol, in_date, out_date, source) "
+        "VALUES %s",
+        [("cn_a", "csi300", code, date(1990, 1, 1), None, "integration-test") for code in codes],
     )
     return codes
 
@@ -139,6 +141,7 @@ def _start_single(client: TestClient, name: str) -> str:
         params={
             "factor_name": name,
             "market": MARKET,
+            "universe": UNIVERSE,
             "start_date": START,
             "end_date": END,
         },
@@ -182,8 +185,8 @@ def test_compute_single_persists_ic_metrics_and_timeseries(client: TestClient, s
     assert final["error"] is None, final
 
     metric = execute_one(
-        "SELECT * FROM factor_ic_metrics WHERE factor_name=%s AND stock_pool=%s",
-        (name, MARKET),
+        "SELECT * FROM factor_ic_metrics WHERE factor_name=%s AND market=%s AND universe=%s",
+        (name, MARKET, UNIVERSE),
     )
     assert metric is not None, "no factor_ic_metrics row written"
     assert metric["ingest_batch_id"] == ""
@@ -194,8 +197,8 @@ def test_compute_single_persists_ic_metrics_and_timeseries(client: TestClient, s
 
     series = query(
         "SELECT date, ic_value FROM factor_ic_timeseries "
-        "WHERE factor_name=%s AND stock_pool=%s ORDER BY date",
-        (name, MARKET),
+        "WHERE factor_name=%s AND market=%s AND universe=%s ORDER BY date",
+        (name, MARKET, UNIVERSE),
     )
     assert series, "no factor_ic_timeseries rows written"
     assert all(row["ic_value"] is not None for row in series)
@@ -227,6 +230,7 @@ def test_compute_single_conflicts_with_active_job(client: TestClient, seeded_csi
             params={
                 "factor_name": name,
                 "market": MARKET,
+            "universe": UNIVERSE,
                 "start_date": START,
                 "end_date": END,
             },
@@ -305,6 +309,7 @@ def test_analysis_returns_frontend_contract(client: TestClient, seeded_csi300):
         params={
             "factor_name": name,
             "market": MARKET,
+            "universe": UNIVERSE,
             "start_date": START,
             "end_date": END,
         },
@@ -345,7 +350,8 @@ def test_decay_history_returns_six_periods(client: TestClient, seeded_csi300):
 
     response = client.get(
         f"/api/factor/{name}/decay-history",
-        params={"market": MARKET, "start_date": START, "end_date": END},
+        params={"market": MARKET,
+            "universe": UNIVERSE, "start_date": START, "end_date": END},
     )
     assert response.status_code == 200, response.text
     text = response.text
@@ -363,9 +369,9 @@ def test_decay_history_returns_six_periods(client: TestClient, seeded_csi300):
 
 
 def test_resolve_universe_csi300_returns_300_codes(seeded_csi300):
-    from backend.factors.engine.universe import resolve_universe
+    from backend.markets import universes
 
-    codes = resolve_universe(MARKET, START_DATE, END_DATE)
+    codes = universes.resolve(MARKET, UNIVERSE, "1d", START_DATE, END_DATE)
     assert len(codes) == 300
     assert len(set(codes)) == 300
     assert set(codes) == set(seeded_csi300)
@@ -381,7 +387,7 @@ def test_load_panel_returns_float32_wide_panels_and_reuses_cache(seeded_csi300):
         "lookback": 5,
         "forward": 3,
     }
-    panel = load_panel(MARKET, **kwargs)
+    panel = load_panel(MARKET, UNIVERSE, **kwargs)
 
     assert len(panel.index) > 0
     assert len(panel.columns) > 0
@@ -395,7 +401,7 @@ def test_load_panel_returns_float32_wide_panels_and_reuses_cache(seeded_csi300):
 
     # A second identical call hits the panel cache. ``load_panel`` rebuilds the
     # Panel wrapper (analysis window may differ) but shares the frames.
-    cached = load_panel(MARKET, **kwargs)
+    cached = load_panel(MARKET, UNIVERSE, **kwargs)
     assert cached.fields["close"] is panel.fields["close"]
     assert cached.fields["volume"] is panel.fields["volume"]
     assert cached.index.equals(panel.index)
@@ -420,7 +426,7 @@ def test_panel_warmup_and_forward_windows_use_distinct_trade_dates(seeded_csi300
     )
 
     panel = load_panel(
-        MARKET, start=START_DATE, end=END_DATE, fields={"close"}, lookback=5, forward=3
+        MARKET, UNIVERSE, start=START_DATE, end=END_DATE, fields={"close"}, lookback=5, forward=3
     )
     assert panel.index[0].date() == prior[-1]["trade_date"]
     assert panel.index[-1].date() == future[-1]["trade_date"]
@@ -441,6 +447,7 @@ def test_analysis_ref_factor_covers_every_window_date(client: TestClient, seeded
         params={
             "factor_name": name,
             "market": MARKET,
+            "universe": UNIVERSE,
             "start_date": START,
             "end_date": END,
         },
@@ -458,7 +465,7 @@ def test_analysis_ref_factor_covers_every_window_date(client: TestClient, seeded
 def test_compute_single_404_for_unknown_factor(client: TestClient):
     response = client.post(
         "/api/factor/compute/single",
-        params={"factor_name": "it_does_not_exist", "market": MARKET},
+        params={"factor_name": "it_does_not_exist", "market": MARKET, "universe": UNIVERSE},
     )
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
@@ -475,7 +482,7 @@ def test_compute_single_400_for_empty_expression(client: TestClient):
 
     response = client.post(
         "/api/factor/compute/single",
-        params={"factor_name": name, "market": MARKET},
+        params={"factor_name": name, "market": MARKET, "universe": UNIVERSE},
     )
     assert response.status_code == 400, response.text
     assert "no expression" in response.json()["detail"].lower()
@@ -490,7 +497,7 @@ def test_compute_single_400_for_invalid_market(client: TestClient, seeded_csi300
         params={"factor_name": name, "market": "nasdaq"},
     )
     assert response.status_code == 400, response.text
-    assert "market must be one of" in response.json()["detail"].lower()
+    assert "unknown market" in response.json()["detail"].lower()
 
 
 def test_analysis_400_for_invalid_market(client: TestClient, seeded_csi300):
@@ -502,7 +509,7 @@ def test_analysis_400_for_invalid_market(client: TestClient, seeded_csi300):
         params={"factor_name": name, "market": "nasdaq"},
     )
     assert response.status_code == 400, response.text
-    assert "market must be one of" in response.json()["detail"].lower()
+    assert "unknown market" in response.json()["detail"].lower()
 
 
 def test_compute_single_503_when_market_db_unset(client: TestClient, monkeypatch):
@@ -519,7 +526,7 @@ def test_compute_single_503_when_market_db_unset(client: TestClient, monkeypatch
 
     response = client.post(
         "/api/factor/compute/single",
-        params={"factor_name": name, "market": MARKET},
+        params={"factor_name": name, "market": MARKET, "universe": UNIVERSE},
     )
     assert response.status_code == 503, response.text
     assert "market_database_url" in response.json()["detail"].lower()
@@ -536,7 +543,7 @@ def test_compute_single_503_when_market_db_unreachable(client: TestClient, monke
 
     response = client.post(
         "/api/factor/compute/single",
-        params={"factor_name": name, "market": MARKET},
+        params={"factor_name": name, "market": MARKET, "universe": UNIVERSE},
     )
     assert response.status_code == 503, response.text
     assert "not reachable" in response.json()["detail"].lower()
@@ -553,7 +560,7 @@ def test_analysis_503_when_market_db_unreachable(client: TestClient, monkeypatch
 
     response = client.get(
         "/api/factor/analysis",
-        params={"factor_name": name, "market": MARKET},
+        params={"factor_name": name, "market": MARKET, "universe": UNIVERSE},
     )
     assert response.status_code == 503, response.text
     assert "not reachable" in response.json()["detail"].lower()
@@ -569,6 +576,7 @@ def test_analysis_report_is_persisted_and_reused(client: TestClient, seeded_csi3
     params = {
         "factor_name": name,
         "market": MARKET,
+            "universe": UNIVERSE,
         "start_date": START,
         "end_date": END,
     }
@@ -594,6 +602,7 @@ def test_decay_history_uses_the_persisted_report(client: TestClient, seeded_csi3
     params = {
         "factor_name": name,
         "market": MARKET,
+            "universe": UNIVERSE,
         "start_date": START,
         "end_date": END,
     }
@@ -602,6 +611,7 @@ def test_decay_history_uses_the_persisted_report(client: TestClient, seeded_csi3
 
     decay = client.get(f"/api/factor/{name}/decay-history", params={
         "market": MARKET,
+            "universe": UNIVERSE,
         "start_date": START,
         "end_date": END,
     })

@@ -51,13 +51,14 @@ def _grade_health(ic_values: list[float], window: int) -> dict:
     }
 
 
-def _load_ic_values(factor_name: str, stock_pool: str) -> list[float]:
+def _load_ic_values(factor_name: str, market: str = "", universe: str = "") -> list[float]:
     from backend.core.db import query
 
     rows = query(
         "SELECT ic_value FROM factor_ic_timeseries "
-        "WHERE factor_name = %s AND stock_pool = %s AND ic_value IS NOT NULL ORDER BY date",
-        (factor_name, stock_pool),
+        "WHERE factor_name = %s AND (%s = '' OR market = %s) AND (%s = '' OR universe = %s) "
+        "AND ic_value IS NOT NULL ORDER BY date",
+        (factor_name, market, market, universe, universe),
     )
     return [float(r["ic_value"]) for r in (rows or [])]
 
@@ -65,13 +66,14 @@ def _load_ic_values(factor_name: str, stock_pool: str) -> list[float]:
 @router.post("/monitoring/check")
 def check_factor_health(
     factor_name: str,
-    stock_pool: str = "",
+    market: str = "",
+    universe: str = "",
     lookback: int = 60,
 ):
     """Check factor health: recent IC vs historical IC, detect drift."""
     from backend.core.db import execute
 
-    ic_values = _load_ic_values(factor_name, stock_pool)
+    ic_values = _load_ic_values(factor_name, market, universe)
     if not ic_values:
         return {"status": "unknown", "message": "No IC data available", "factor_name": factor_name}
 
@@ -96,9 +98,10 @@ def check_factor_health(
     # Store in monitoring log
     try:
         execute(
-            "INSERT INTO factor_monitoring_log (factor_name, stock_pool, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, alerts),
+            "INSERT INTO factor_monitoring_log (factor_name, market, universe, recent_ic_mean, "
+            "historical_ic_mean, ic_drift, status, alerts) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (factor_name, market or "cn_a", universe, recent_ic, historical_ic, ic_drift, status, alerts),
         )
     except Exception as e:
         logger.debug(f"Monitoring log insert failed: {e}")
@@ -126,11 +129,11 @@ def check_factor_health(
     }
 
 
-def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60) -> dict:
+def _check_one_factor(factor_name: str, market: str = "", universe: str = "", lookback: int = 60) -> dict:
     """Internal: check health for one factor without response overhead."""
     from backend.core.db import execute
 
-    ic_values = _load_ic_values(factor_name, stock_pool)
+    ic_values = _load_ic_values(factor_name, market, universe)
     if not ic_values:
         return {"factor_name": factor_name, "status": "unknown"}
 
@@ -149,9 +152,10 @@ def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60
 
     with contextlib.suppress(Exception):
         execute(
-            "INSERT INTO factor_monitoring_log (factor_name, stock_pool, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (factor_name, stock_pool, recent_ic, historical_ic, ic_drift, status, alerts),
+            "INSERT INTO factor_monitoring_log (factor_name, market, universe, recent_ic_mean, "
+            "historical_ic_mean, ic_drift, status, alerts) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (factor_name, market or "cn_a", universe, recent_ic, historical_ic, ic_drift, status, alerts),
         )
 
     # Send notification for warning/critical
@@ -167,15 +171,17 @@ def _check_one_factor(factor_name: str, stock_pool: str = "", lookback: int = 60
 
 @router.post("/monitoring/check-all")
 def check_all_factors_health(
-    stock_pool: str = "",
+    market: str = "",
+    universe: str = "",
     lookback: int = 60,
 ):
     """Batch health check for all factors with IC data."""
     from backend.core.db import query
 
     ic_rows = query(
-        "SELECT DISTINCT factor_name FROM factor_ic_timeseries WHERE stock_pool = %s",
-        (stock_pool,),
+        "SELECT DISTINCT factor_name FROM factor_ic_timeseries "
+        "WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s)",
+        (market, market, universe, universe),
     )
     if not ic_rows:
         return {"checked": 0, "results": []}
@@ -185,7 +191,7 @@ def check_all_factors_health(
     checked = 0
     for fname in factor_names:
         try:
-            r = _check_one_factor(fname, stock_pool, lookback)
+            r = _check_one_factor(fname, market, universe, lookback)
             results.append(r)
             checked += 1
         except Exception as e:
@@ -204,33 +210,37 @@ def check_all_factors_health(
 
 @router.get("/monitoring")
 def list_monitored_factors(
-    stock_pool: str = "",
+    market: str = "",
+    universe: str = "",
     limit: int = 100,
 ):
     """List all factors with their latest health check status.
 
-    ``stock_pool=""`` means any market, so the page is not silently empty
-    when IC rows carry an explicit pool (e.g. ``csi300``).
+    Empty ``market``/``universe`` mean "any", so the page is not silently
+    empty when IC rows carry an explicit universe (e.g. ``csi300``).
     """
     from backend.core.db import query
 
     # Get latest monitoring log per factor
     rows = query(
-        """SELECT factor_name, stock_pool, check_date, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts
+        """SELECT factor_name, market, universe, check_date, recent_ic_mean,
+                  historical_ic_mean, ic_drift, status, alerts
            FROM factor_monitoring_log m
-           WHERE (%s = '' OR stock_pool = %s)
+           WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s)
              AND check_date = (SELECT MAX(check_date) FROM factor_monitoring_log
-                               WHERE factor_name = m.factor_name AND stock_pool = m.stock_pool)
+                               WHERE factor_name = m.factor_name AND market = m.market
+                                 AND universe = m.universe)
            ORDER BY factor_name
            LIMIT %s""",
-        (stock_pool, stock_pool, limit),
+        (market, market, universe, universe, limit),
     )
 
     results = []
     for r in (rows or []):
         results.append({
             "factor_name": r["factor_name"],
-            "stock_pool": r["stock_pool"],
+            "market": r["market"],
+            "universe": r["universe"],
             "check_date": str(r["check_date"]) if r["check_date"] else None,
             "status": r["status"],
             "recent_ic_mean": round(float(r["recent_ic_mean"]), 4) if r["recent_ic_mean"] else None,
@@ -241,16 +251,18 @@ def list_monitored_factors(
 
     # Also include factors without monitoring logs but with IC data
     ic_rows = query(
-        "SELECT DISTINCT factor_name, stock_pool FROM factor_ic_timeseries "
-        "WHERE (%s = '' OR stock_pool = %s) ORDER BY factor_name LIMIT %s",
-        (stock_pool, stock_pool, limit),
+        "SELECT DISTINCT factor_name, market, universe FROM factor_ic_timeseries "
+        "WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s) "
+        "ORDER BY factor_name LIMIT %s",
+        (market, market, universe, universe, limit),
     )
     monitored_names = {r["factor_name"] for r in results}
     for r in (ic_rows or []):
         if r["factor_name"] not in monitored_names:
             results.append({
                 "factor_name": r["factor_name"],
-                "stock_pool": r["stock_pool"],
+                "market": r["market"],
+                "universe": r["universe"],
                 "check_date": None,
                 "status": "not_checked",
                 "recent_ic_mean": None,
@@ -265,6 +277,7 @@ def list_monitored_factors(
 @router.get("/monitoring/overview")
 def monitoring_overview(
     market: str = "",
+    universe: str = "",
     windows: str = "20,60,120",
 ):
     """Decay overview: one pass over factor_ic_timeseries, aggregated per factor.
@@ -280,18 +293,19 @@ def monitoring_overview(
         window_list = [20, 60, 120]
 
     rows = query(
-        "SELECT factor_name, stock_pool, date, ic_value FROM factor_ic_timeseries "
-        "WHERE ic_value IS NOT NULL AND (%s = '' OR stock_pool = %s) "
-        "ORDER BY factor_name, stock_pool, date",
-        (market, market),
+        "SELECT factor_name, market, universe, date, ic_value FROM factor_ic_timeseries "
+        "WHERE ic_value IS NOT NULL AND (%s = '' OR market = %s) "
+        "  AND (%s = '' OR universe = %s) "
+        "ORDER BY factor_name, market, universe, date",
+        (market, market, universe, universe),
     )
 
-    groups: dict[tuple[str, str], list] = {}
+    groups: dict[tuple[str, str, str], list] = {}
     for r in (rows or []):
-        groups.setdefault((r["factor_name"], r["stock_pool"] or ""), []).append(r)
+        groups.setdefault((r["factor_name"], r["market"], r["universe"] or ""), []).append(r)
 
     factors = []
-    for (fname, pool), rs in groups.items():
+    for (fname, group_market, group_universe), rs in groups.items():
         values = [float(r["ic_value"]) for r in rs]
         hist_mean = sum(values) / len(values)
         hist_std = pstdev(values) if len(values) > 1 else 0.0
@@ -315,7 +329,8 @@ def monitoring_overview(
 
         factors.append({
             "factor_name": fname,
-            "market": pool,
+            "market": group_market,
+            "universe": group_universe,
             "n_dates": len(values),
             "first_date": str(rs[0]["date"]),
             "last_date": str(rs[-1]["date"]),
@@ -337,6 +352,7 @@ def monitoring_overview(
 def monitoring_ic_series(
     factor_name: str,
     market: str = "",
+    universe: str = "",
     limit: int = 500,
 ):
     """Stored per-date IC for one factor (for the expandable trend chart)."""
@@ -345,18 +361,26 @@ def monitoring_ic_series(
     limit = max(1, min(int(limit or 500), 5000))
     rows = query(
         "SELECT date, ic_value FROM factor_ic_timeseries "
-        "WHERE factor_name = %s AND (%s = '' OR stock_pool = %s) "
+        "WHERE factor_name = %s AND (%s = '' OR market = %s) "
+        "  AND (%s = '' OR universe = %s) "
         "ORDER BY date DESC LIMIT %s",
-        (factor_name, market, market, limit),
+        (factor_name, market, market, universe, universe, limit),
     )
     series = [{"date": str(r["date"]), "ic": round(float(r["ic_value"]), 6)} for r in reversed(rows or [])]
-    return {"factor_name": factor_name, "market": market, "count": len(series), "series": series}
+    return {
+        "factor_name": factor_name,
+        "market": market,
+        "universe": universe,
+        "count": len(series),
+        "series": series,
+    }
 
 
 @router.get("/monitoring/history")
 def monitoring_history(
     factor_name: str,
     market: str = "",
+    universe: str = "",
     limit: int = 50,
 ):
     """Check timeline for one factor, newest first."""
@@ -364,18 +388,21 @@ def monitoring_history(
 
     limit = max(1, min(int(limit or 50), 1000))
     rows = query(
-        "SELECT id, factor_name, stock_pool, check_date, recent_ic_mean, historical_ic_mean, ic_drift, status, alerts "
+        "SELECT id, factor_name, market, universe, check_date, recent_ic_mean, "
+        "historical_ic_mean, ic_drift, status, alerts "
         "FROM factor_monitoring_log "
-        "WHERE factor_name = %s AND (%s = '' OR stock_pool = %s) "
+        "WHERE factor_name = %s AND (%s = '' OR market = %s) "
+        "  AND (%s = '' OR universe = %s) "
         "ORDER BY check_date DESC, id DESC LIMIT %s",
-        (factor_name, market, market, limit),
+        (factor_name, market, market, universe, universe, limit),
     )
     results = []
     for r in (rows or []):
         results.append({
             "id": r["id"],
             "factor_name": r["factor_name"],
-            "stock_pool": r["stock_pool"],
+            "market": r["market"],
+            "universe": r["universe"],
             "check_date": str(r["check_date"]) if r["check_date"] else None,
             "recent_ic_mean": round(float(r["recent_ic_mean"]), 4) if r["recent_ic_mean"] is not None else None,
             "historical_ic_mean": round(float(r["historical_ic_mean"]), 4) if r["historical_ic_mean"] is not None else None,
@@ -392,7 +419,8 @@ def monitoring_history(
 def schedule_monitoring(
     frequency: str = "daily",      # daily | weekly
     time_utc: str = "02:00",
-    stock_pool: str = "",
+    market: str = "",
+    universe: str = "",
     lookback: int = 60,
     alert_threshold: str = "warning",  # warning | critical
 ):
@@ -418,7 +446,8 @@ def schedule_monitoring(
         "id": schedule_id,
         "frequency": frequency,
         "time_utc": time_utc,
-        "stock_pool": stock_pool,
+        "market": market,
+        "universe": universe,
         "lookback": lookback,
         "alert_threshold": alert_threshold,
         "created_at": now.isoformat(),
@@ -428,18 +457,21 @@ def schedule_monitoring(
     try:
         with transaction() as conn:
             conn.execute(
-                "INSERT INTO monitoring_schedules (id, frequency, time_utc, stock_pool, lookback, alert_threshold, created_at, active) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (id) DO UPDATE SET frequency=%s, time_utc=%s, stock_pool=%s, lookback=%s, alert_threshold=%s, active=%s",
-                (schedule_id, frequency, time_utc, stock_pool, lookback, alert_threshold, now, True,
-                 frequency, time_utc, stock_pool, lookback, alert_threshold, True),
+                "INSERT INTO monitoring_schedules (id, frequency, time_utc, market, universe, "
+                "lookback, alert_threshold, created_at, active) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (id) DO UPDATE SET frequency=%s, time_utc=%s, market=%s, "
+                "universe=%s, lookback=%s, alert_threshold=%s, active=%s",
+                (schedule_id, frequency, time_utc, market or "cn_a", universe, lookback,
+                 alert_threshold, now, True,
+                 frequency, time_utc, market or "cn_a", universe, lookback, alert_threshold, True),
             )
     except Exception as e:
         logger.warning(f"Could not create monitoring schedule: {e}")
 
     # Also run an immediate check
     with contextlib.suppress(Exception):
-        check_all_factors_health(stock_pool, lookback)
+        check_all_factors_health(market, universe, lookback)
 
     return {"status": "scheduled", "schedule": schedule, "message": f"Monitoring scheduled: {frequency} at {time_utc} UTC"}
 
@@ -492,15 +524,16 @@ def acknowledge_alert(factor_name: str, alert_type: str = ""):
 
 @router.get("/monitoring/alerts")
 def list_monitoring_alerts(
-    stock_pool: str = "",
+    market: str = "",
+    universe: str = "",
     status: str = "",  # all | active | acknowledged
     limit: int = 50,
 ):
-    """List factor alerts. ``stock_pool=""`` means any market."""
+    """List factor alerts. Empty ``market``/``universe`` mean any."""
     from backend.core.db import query
 
-    where = "WHERE (%s = '' OR stock_pool = %s)"
-    params: list = [stock_pool, stock_pool]
+    where = "WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s)"
+    params: list = [market, market, universe, universe]
     if status == "active":
         where += " AND acknowledged = FALSE"
     elif status == "acknowledged":

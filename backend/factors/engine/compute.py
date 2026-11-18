@@ -30,6 +30,7 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="factor-compute
 _STALE_SECONDS = int(os.getenv("COMPUTE_STALE_SECONDS", "120"))
 _JOB_TIMEOUT_SECONDS = int(os.getenv("COMPUTE_JOB_TIMEOUT_SECONDS", "7200"))
 _ADVISORY_LOCK = 847300
+_SLOT = 1
 _REAP_INTERVAL = 10.0
 
 # Kept for the routes' import; the shared implementation raises this.
@@ -48,6 +49,8 @@ def reclaim_stale() -> int:
 def enqueue(
     job_type: str,
     market: str,
+    universe: str = "all",
+    interval: str = "1d",
     factor_name: str = "",
     start_date: date | None = None,
     end_date: date | None = None,
@@ -65,13 +68,14 @@ def enqueue(
         start_date=start_date,
         end_date=end_date,
         with_analysis=with_analysis,
+        params={"universe": universe, "interval": interval},
     )
     _EXECUTOR.submit(_run_job, job_id)
     return result
 
 
 def cancel_active() -> dict | None:
-    return jobs.cancel_active_job()
+    return jobs.cancel_active_job(slot=_SLOT)
 
 
 def _log(job_id: str, message: str, level: str = "info") -> None:
@@ -85,6 +89,16 @@ def _cancel_checker(job_id: str):
         return False
 
     return _check
+
+
+def _universe(job: dict) -> str:
+    params = job.get("params") or {}
+    return str(params.get("universe") or job.get("universe") or "all")
+
+
+def _interval(job: dict) -> str:
+    params = job.get("params") or {}
+    return str(params.get("interval") or job.get("interval") or "1d")
 
 
 def _processor_names(row: dict) -> list[str]:
@@ -113,16 +127,20 @@ def _store_analysis(
         payload = analysis_cache.build_payload(
             name,
             job["market"],
+            _universe(job),
             period,
             row,
             row["expression"].strip(),
             report_payload,
             len(panel.columns),
         )
-        start, end = analysis_cache.resolve_window(job.get("start_date"), job.get("end_date"))
+        start, end = analysis_cache.resolve_window(
+            job["market"], _interval(job), job.get("start_date"), job.get("end_date")
+        )
         analysis_cache.store_report(
             name,
             job["market"],
+            _universe(job),
             period,
             start,
             end,
@@ -134,14 +152,16 @@ def _store_analysis(
         logger.debug("could not cache analysis for %s: %s", name, exc)
 
 
-def _persist_ic(factor_name: str, market: str, ic, summary: dict, coverage: dict) -> None:
+def _persist_ic(
+    factor_name: str, market: str, universe: str, ic, summary: dict, coverage: dict
+) -> None:
     with transaction() as conn:
         conn.execute(
             "INSERT INTO factor_ic_metrics "
-            "(factor_name, stock_pool, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
+            "(factor_name, market, universe, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
             " symbol_count, date_count, total_values, ingest_batch_id, computed_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', NOW()) "
-            "ON CONFLICT (factor_name, stock_pool) DO UPDATE SET "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '', NOW()) "
+            "ON CONFLICT (factor_name, market, universe) DO UPDATE SET "
             "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
             "ic_positive_ratio=EXCLUDED.ic_positive_ratio, "
             "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, "
@@ -150,6 +170,7 @@ def _persist_ic(factor_name: str, market: str, ic, summary: dict, coverage: dict
             (
                 factor_name,
                 market,
+                universe,
                 summary.get("ic_mean") or 0.0,
                 summary.get("ic_std") or 0.0,
                 summary.get("icir") or 0.0,
@@ -160,11 +181,11 @@ def _persist_ic(factor_name: str, market: str, ic, summary: dict, coverage: dict
             ),
         )
         conn.execute(
-            "DELETE FROM factor_ic_timeseries WHERE factor_name=%s AND stock_pool=%s",
-            (factor_name, market),
+            "DELETE FROM factor_ic_timeseries WHERE factor_name=%s AND market=%s AND universe=%s",
+            (factor_name, market, universe),
         )
         rows = [
-            (factor_name, market, ts.date(), float(value))
+            (factor_name, market, universe, ts.date(), float(value))
             for ts, value in ic.items()
             if value is not None and value == value and abs(value) != float("inf")
         ]
@@ -172,8 +193,8 @@ def _persist_ic(factor_name: str, market: str, ic, summary: dict, coverage: dict
             execute_values(
                 conn.cursor(),
                 "INSERT INTO factor_ic_timeseries "
-                "(factor_name, stock_pool, date, ic_value) VALUES %s "
-                "ON CONFLICT (factor_name, stock_pool, date) DO UPDATE "
+                "(factor_name, market, universe, date, ic_value) VALUES %s "
+                "ON CONFLICT (factor_name, market, universe, date) DO UPDATE "
                 "SET ic_value=EXCLUDED.ic_value",
                 rows,
                 page_size=5000,
@@ -197,7 +218,9 @@ def _run_job(job_id: str) -> None:
     status = "completed"
     error = None
     try:
-        factors = _load_factors(job["job_type"], job["market"], job["factor_name"])
+        factors = _load_factors(
+            job["job_type"], job["market"], _universe(job), job["factor_name"]
+        )
         if not factors:
             _log(job_id, "No factors matched the job", "warning")
             jobs.update_job(
@@ -230,6 +253,8 @@ def _run_job(job_id: str) -> None:
         _log(job_id, f"Loading panel market={job['market']} fields={sorted(field_union)}")
         panel = load_panel(
             job["market"],
+            _universe(job),
+            _interval(job),
             start=job.get("start_date"),
             end=job.get("end_date"),
             fields=field_union,
@@ -271,7 +296,7 @@ def _run_job(job_id: str) -> None:
                     "total_values": int(values.notna().sum().sum()),
                 }
                 if summary["n_dates"] and jobs.job_is_alive(job_id, worker_id):
-                    _persist_ic(name, job["market"], ic, summary, coverage)
+                    _persist_ic(name, job["market"], _universe(job), ic, summary, coverage)
                     computed += 1
                     if job.get("with_analysis"):
                         _store_analysis(row, name, job, panel, values, period)
@@ -314,7 +339,9 @@ def _run_job(job_id: str) -> None:
         jobs.finish_job(job_id, worker_id, status, error, time.time() - started)
 
 
-def _load_factors(job_type: str, market: str, factor_name: str) -> list[dict]:
+def _load_factors(
+    job_type: str, market: str, universe: str, factor_name: str
+) -> list[dict]:
     columns = "factor_name, expression, processors, forward_period, category, description, factor_type"
     if job_type == "single":
         rows = query(
@@ -331,7 +358,8 @@ def _load_factors(job_type: str, market: str, factor_name: str) -> list[dict]:
         done = {
             row["factor_name"]
             for row in query(
-                "SELECT factor_name FROM factor_ic_metrics WHERE stock_pool=%s", (market,)
+                "SELECT factor_name FROM factor_ic_metrics WHERE market=%s AND universe=%s",
+                (market, universe),
             )
         }
         rows = [row for row in rows if row["factor_name"] not in done]
@@ -398,6 +426,8 @@ def progress_payload() -> dict:
         "task_id": job["id"],
         "job_id": job["id"],
         "market": job["market"],
+        "universe": _universe(job),
+        "interval": _interval(job),
         "current_factor": job["current_factor"],
         "last_computed_at": str(last[0]["ts"]) if last and last[0]["ts"] else None,
         "phases": _phases(int(job["progress"] or 0)),

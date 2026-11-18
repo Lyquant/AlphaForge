@@ -439,6 +439,7 @@ def enqueue_sync(
         job_id,
         JOB_TYPE,
         advisory_lock=_ADVISORY_LOCK,
+        slot=3,
         factor_name=",".join(datasets)[:120],
         market=",".join(source_chain)[:60],
         total=len(datasets),

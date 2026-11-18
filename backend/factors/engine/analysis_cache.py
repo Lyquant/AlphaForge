@@ -2,9 +2,9 @@
 
 Analysis is expensive (panel load + evaluation + six decay horizons), so every
 computed report is stored in `factor_analysis_cache` and served from there on
-the next request. The cache key is (factor, market, forward period, window);
-the stored expression/processor hashes invalidate the row when the factor
-definition changes.
+the next request. The cache key is (factor, market, universe, interval, forward
+period, window); the stored expression/processor hashes invalidate the row when
+the factor definition changes.
 """
 
 from __future__ import annotations
@@ -32,14 +32,20 @@ def hash_parts(*parts: str) -> str:
     return digest.hexdigest()[:32]
 
 
-def resolve_window(start: date | None, end: date | None, years: int | None = None) -> tuple[date, date]:
+def resolve_window(
+    market: str,
+    interval: str = "1d",
+    start: date | None = None,
+    end: date | None = None,
+    years: int | None = None,
+) -> tuple[date, date]:
     """Resolve a requested window to concrete dates (default: last `years`)."""
-    from backend.factors.engine.universe import latest_trade_date
+    from backend.markets import bars
 
     if years is None:
         years = int(os.getenv("COMPUTE_LOOKBACK_YEARS", "2"))
     if end is None:
-        end = latest_trade_date()
+        end = bars.latest_bar_date(market, interval)
     if start is None:
         try:
             start = end.replace(year=end.year - years)
@@ -53,6 +59,7 @@ def resolve_window(start: date | None, end: date | None, years: int | None = Non
 def get_report(
     factor_name: str,
     market: str,
+    universe: str,
     forward_period: int,
     start: date,
     end: date,
@@ -63,9 +70,9 @@ def get_report(
     row = execute_one(
         "SELECT payload, expression_hash, processors_hash, computed_at "
         "FROM factor_analysis_cache "
-        "WHERE factor_name=%s AND stock_pool=%s AND forward_period=%s "
+        "WHERE factor_name=%s AND market=%s AND universe=%s AND forward_period=%s "
         "AND window_start=%s AND window_end=%s",
-        (factor_name, market, int(forward_period), start, end),
+        (factor_name, market, universe, int(forward_period), start, end),
     )
     if not row:
         return None
@@ -84,6 +91,7 @@ def get_report(
 def store_report(
     factor_name: str,
     market: str,
+    universe: str,
     forward_period: int,
     start: date,
     end: date,
@@ -94,16 +102,17 @@ def store_report(
     try:
         execute(
             "INSERT INTO factor_analysis_cache "
-            "(factor_name, stock_pool, forward_period, window_start, window_end, "
+            "(factor_name, market, universe, forward_period, window_start, window_end, "
             " expression_hash, processors_hash, payload, computed_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
-            "ON CONFLICT (factor_name, stock_pool, forward_period, window_start, window_end) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
+            "ON CONFLICT (factor_name, market, universe, forward_period, window_start, window_end) "
             "DO UPDATE SET expression_hash=EXCLUDED.expression_hash, "
             "processors_hash=EXCLUDED.processors_hash, payload=EXCLUDED.payload, "
             "computed_at=EXCLUDED.computed_at",
             (
                 factor_name,
                 market,
+                universe,
                 int(forward_period),
                 start,
                 end,
@@ -126,11 +135,13 @@ def invalidate_factor(factor_name: str) -> None:
 def build_payload(
     factor_name: str,
     market: str,
+    universe: str,
     forward_period: int,
     row: dict,
     expression: str,
     report_payload: dict,
     symbol_count: int,
+    interval: str = "1d",
 ) -> dict:
     """Wrap the raw report with factor metadata for the API/UI."""
     return cast(dict, sanitize(
@@ -138,8 +149,9 @@ def build_payload(
             **report_payload,
             "id": f"FAC-{factor_name}",
             "factor_name": factor_name,
-            "stock_pool": market,
             "market": market,
+            "universe": universe,
+            "interval": interval,
             "category": row.get("category") or _infer_category(factor_name),
             "description": row.get("description") or "",
             "formula": expression,

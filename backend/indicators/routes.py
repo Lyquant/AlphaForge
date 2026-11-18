@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.auth_tokens import SCOPE_READ, require_scope
 from backend.indicators import catalog, compute
+from backend.markets import spec as market_spec
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/indicator", tags=["indicator"])
@@ -38,10 +39,14 @@ def indicator_catalog():
 
 
 @router.get("/symbols", dependencies=[Depends(require_scope(SCOPE_READ))])
-def symbols(q: str = "", limit: int = Query(50, ge=1, le=500)):
+def symbols(
+    q: str = "",
+    market: str = market_spec.DEFAULT_MARKET,
+    limit: int = Query(50, ge=1, le=500),
+):
     """Search tradable instruments for the picker."""
     try:
-        return {"symbols": compute.symbol_search(q, limit)}
+        return {"symbols": compute.symbol_search(q, limit, market=market)}
     except Exception as exc:
         logger.warning("symbol search failed: %s", exc)
         raise HTTPException(status_code=503, detail="market database unavailable") from exc
@@ -50,7 +55,9 @@ def symbols(q: str = "", limit: int = Query(50, ge=1, le=500)):
 @router.get("/values", dependencies=[Depends(require_scope(SCOPE_READ))])
 def indicator_values(
     indicator: str,
-    ts_code: str,
+    symbol: str,
+    market: str = market_spec.DEFAULT_MARKET,
+    interval: str = "1d",
     start: str | None = None,
     end: str | None = None,
     params: str | None = None,
@@ -73,22 +80,25 @@ def indicator_values(
     end_date = _parse_date(end)
 
     try:
-        frame = compute.load_bars(ts_code, start_date, end_date)
+        market_spec.check_interval(market_spec.get_market(market).key, interval)
+        frame = compute.load_bars(symbol, start_date, end_date, market=market, interval=interval)
         series_map = compute.compute(indicator, frame, parsed)
     except compute.IndicatorError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        logger.warning("indicator compute failed (%s/%s): %s", indicator, ts_code, exc)
+        logger.warning("indicator compute failed (%s/%s): %s", indicator, symbol, exc)
         raise HTTPException(status_code=503, detail="market data unavailable") from exc
 
     if frame.empty:
-        raise HTTPException(status_code=404, detail=f"no bars for '{ts_code}' in that window")
+        raise HTTPException(status_code=404, detail=f"no bars for '{symbol}' in that window")
 
-    info = compute.symbol_info(ts_code)
+    info = compute.symbol_info(symbol, market=market)
     dates = [d.strftime("%Y-%m-%d") for d in frame.index]
     payload = {
         "indicator": definition.as_dict(),
-        "ts_code": ts_code,
+        "market": market,
+        "symbol": symbol,
+        "interval": interval,
         "name": info.get("name") or "",
         "dates": dates,
         "bars": {
@@ -96,7 +106,7 @@ def indicator_values(
             "high": _clean(frame["high"]),
             "low": _clean(frame["low"]),
             "close": _clean(frame["close"]),
-            "volume": _clean(frame["volume"]),
+            "volume": _clean(frame["volume"]) if "volume" in frame else [],
         },
         "series": {name: _clean(values) for name, values in series_map.items()},
         "resolved_params": compute.resolve_params(definition, parsed),
