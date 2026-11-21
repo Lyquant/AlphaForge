@@ -8,6 +8,8 @@
 #   make dev-backend     Start the backend on :8200
 #   make seed            Register the Alpha158 demo factor set
 #   make seed-membership Seed csi300 membership from a Qlib instruments file
+#   make ledger-collect  Map backtest runs into the experiment ledger
+#   make ledger-summary  Print the daily experiment-ledger summary
 #   make lint            Run ruff check
 #   make format          Run ruff format + fix
 #   make typecheck       Run mypy
@@ -19,7 +21,7 @@
 PY ?= .venv/bin/python
 DATABASE_URL ?= postgresql://localhost:5432/alphaforge
 
-.PHONY: install db-init dev-backend seed seed-membership lint format typecheck check test test-cov test-parity clean
+.PHONY: install db-init dev-backend seed seed-membership ledger-collect ledger-summary lint format typecheck check test test-cov test-parity clean
 
 # ── Install ──
 
@@ -47,6 +49,14 @@ CSI300_FILE ?= /Users/lx/quant/Qlib/data/qlib_cn/instruments/csi300.txt
 seed-membership:
 	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) scripts/seed_market_membership.py \
 		--csi300 "$(CSI300_FILE)"
+
+# ── Experiment ledger ──
+
+ledger-collect:
+	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m backend.ledger.collector $(ARGS)
+
+ledger-summary:
+	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m backend.ledger.summary $(ARGS)
 
 # ── Code Quality ──
 
