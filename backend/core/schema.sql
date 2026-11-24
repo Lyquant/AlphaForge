@@ -1208,3 +1208,122 @@ CREATE INDEX IF NOT EXISTS idx_strategies_market_status ON strategies (market, s
 CREATE INDEX IF NOT EXISTS idx_custom_indicators_created ON custom_indicators (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_compute_jobs_created     ON compute_jobs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_backtest_runs_status_created ON backtest_runs (status, created_at DESC);
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Experiment ledger — one row per backtest run, across projects
+-- ═══════════════════════════════════════════════════════════════════════════
+-- `source` distinguishes locally produced runs (`alphaforge`) from runs pushed
+-- by remote workspaces. `verdict` and `notes` are human fields: the collector
+-- never overwrites them.
+
+CREATE TABLE IF NOT EXISTS experiment_ledger (
+    run_id           TEXT PRIMARY KEY,
+    source           TEXT NOT NULL DEFAULT 'alphaforge',
+    workspace        TEXT NOT NULL DEFAULT '',
+    agent_session    TEXT NOT NULL DEFAULT '',
+    strategy         TEXT NOT NULL DEFAULT '',
+    strategy_commit  TEXT NOT NULL DEFAULT '',
+    symbol           TEXT NOT NULL DEFAULT '',
+    timeframe        TEXT NOT NULL DEFAULT '',
+    params           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    start_date       DATE,
+    end_date         DATE,
+    bars_count       INTEGER NOT NULL DEFAULT 0,
+    tick_model       TEXT NOT NULL DEFAULT '',
+    costs            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    net_profit       NUMERIC,
+    profit_factor    NUMERIC,
+    max_dd_pct       NUMERIC,
+    sharpe           NUMERIC,
+    trades_count     INTEGER NOT NULL DEFAULT 0,
+    win_rate         NUMERIC,
+    is_out_of_sample BOOLEAN DEFAULT FALSE,
+    oos_window       TEXT NOT NULL DEFAULT '',
+    segments_tested  INTEGER NOT NULL DEFAULT 0,
+    batch_id         TEXT NOT NULL DEFAULT '',
+    stage            TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'running',
+    duration_sec     INTEGER,
+    run_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    verdict          TEXT NOT NULL DEFAULT 'pending',
+    notes            TEXT NOT NULL DEFAULT '',
+    ingested_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_experiment_ledger_run_at
+    ON experiment_ledger (run_at DESC);
+-- NULL means "the source did not say"; the collector then keeps a manual flag.
+ALTER TABLE experiment_ledger ALTER COLUMN is_out_of_sample DROP NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_experiment_ledger_strategy
+    ON experiment_ledger (strategy, run_at DESC);
+CREATE INDEX IF NOT EXISTS idx_experiment_ledger_batch
+    ON experiment_ledger (batch_id) WHERE batch_id <> '';
+CREATE INDEX IF NOT EXISTS idx_experiment_ledger_status
+    ON experiment_ledger (status);
+
+-- The mapping lives in one place: the collector copies these rows into the
+-- table above, so new backtests enter the ledger on the next collect/summary.
+-- `to_jsonb(br)->'...'` deliberately reads columns that may be added later
+-- (batch_id/params/stage) without breaking on databases that lack them yet.
+CREATE OR REPLACE VIEW experiment_ledger_source AS
+SELECT
+    br.run_id,
+    'alphaforge'::text AS source,
+    'alphaforge'::text AS workspace,
+    ''::text AS agent_session,
+    COALESCE(
+        NULLIF(s.strategy_name, ''),
+        NULLIF(br.spec->>'name', ''),
+        NULLIF(br.strategy_id, ''),
+        ''
+    ) AS strategy,
+    ''::text AS strategy_commit,
+    COALESCE(NULLIF(br.spec->>'symbol', ''), '') AS symbol,
+    br.interval AS timeframe,
+    COALESCE(
+        NULLIF(to_jsonb(br)->'params', '{}'::jsonb),
+        NULLIF(br.spec, '{}'::jsonb),
+        '{}'::jsonb
+    ) AS params,
+    br.start_date,
+    br.end_date,
+    COALESCE((SELECT COUNT(*) FROM backtest_equity e WHERE e.run_id = br.run_id), 0)::int
+        AS bars_count,
+    COALESCE(NULLIF(br.spec->>'tick_model', ''), '') AS tick_model,
+    COALESCE(br.spec->'cost_model', '{}'::jsonb) AS costs,
+    CASE
+        WHEN br.metrics ? 'end_value' AND br.metrics ? 'start_value'
+            THEN (br.metrics->>'end_value')::numeric - (br.metrics->>'start_value')::numeric
+        WHEN br.metrics ? 'net_profit'
+            THEN (br.metrics->>'net_profit')::numeric
+        ELSE NULL
+    END AS net_profit,
+    NULLIF(br.metrics->>'profit_factor', '')::numeric AS profit_factor,
+    CASE WHEN br.metrics ? 'max_drawdown'
+         THEN ABS((br.metrics->>'max_drawdown')::numeric) * 100
+         ELSE NULL
+    END AS max_dd_pct,
+    NULLIF(br.metrics->>'sharpe', '')::numeric AS sharpe,
+    COALESCE(NULLIF(br.metrics->>'trade_count', '')::int, 0) AS trades_count,
+    NULLIF(br.metrics->>'win_rate', '')::numeric AS win_rate,
+    NULLIF(br.spec->>'is_out_of_sample', '')::boolean AS is_out_of_sample,
+    COALESCE(NULLIF(br.spec->>'oos_window', ''), '') AS oos_window,
+    COALESCE(NULLIF(br.spec->>'segments_tested', '')::int, 0) AS segments_tested,
+    COALESCE(NULLIF(to_jsonb(br)->>'batch_id', ''), NULLIF(br.spec->>'batch_id', ''), '')
+        AS batch_id,
+    COALESCE(NULLIF(to_jsonb(br)->>'stage', ''), NULLIF(br.spec->>'stage', ''), '')
+        AS stage,
+    CASE br.status
+        WHEN 'completed' THEN 'done'
+        WHEN 'cancelled' THEN 'aborted'
+        WHEN 'queued'    THEN 'running'
+        ELSE br.status
+    END AS status,
+    CASE WHEN br.finished_at IS NOT NULL
+         THEN EXTRACT(EPOCH FROM (br.finished_at - br.created_at))::int
+         ELSE NULL
+    END AS duration_sec,
+    br.created_at AS run_at
+FROM backtest_runs br
+LEFT JOIN strategies s ON s.strategy_id = br.strategy_id;
