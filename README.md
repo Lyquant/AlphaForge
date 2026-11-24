@@ -58,14 +58,14 @@
 
 | 模块 | 页面 | 状态 | 后端 |
 |---|---|---|---|
-| Markets | Chart（多指标图表工作台）、Screener、Watchlist、Instrument coverage | 已实现 | `backend/markets/`、`backend/indicators/` |
+| Markets | Chart（多指标图表工作台）、Watchlist | 已实现 | `backend/markets/`、`backend/indicators/` |
 | Factors | Factors、因子健康 | 已实现 | `backend/factors/` |
 | Strategies | Strategies | 已实现 | `backend/strategies/` |
 | Backtest | Backtest | 已实现 | `backend/backtest/` |
 | Trading | Trading | 已实现（模拟盘） | `backend/trading/` |
 | Settings | Settings、Accounts | 已实现 | `backend/system/`、`backend/trading/brokers.py` |
 
-- **Markets**：图表工作台（TradingView 式）——多指标叠加、多副图、周期切换、回放、实时行情、买卖点/策略叠加；指标库（MA/EMA/WMA/BOLL/MACD/RSI/KDJ/WR/CCI/ROC/PSY/MFI/BIAS/ATR/STD/OBV/量能均线）从图表内打开，指标定义在 `catalog.py` 里声明式维护，页面据此自动生成参数表单。Screener、Watchlist、Instrument coverage 是同一模块的其他页面。
+- **Markets**：图表工作台（TradingView 式）——多指标叠加、多副图、周期切换、回放、实时行情、买卖点/策略叠加；指标库（MA/EMA/WMA/BOLL/MACD/RSI/KDJ/WR/CCI/ROC/PSY/MFI/BIAS/ATR/STD/OBV/量能均线）从图表内打开，指标定义在 `catalog.py` 里声明式维护，页面据此自动生成参数表单。Watchlist 是同一模块的另一页；Screener 归入 Factors，Instrument coverage 归入 Settings → Data。
 - **Strategies**：把一条因子表达式变成持仓规则（跨截面 top-N/分位选股、等权/分数/逆波动加权、单票上限、流动性过滤、涨跌停不可买、佣金/印花税/滑点）。一份定义同时给回测与交易用。
 - **Backtest**：日频回放，信号在调仓日收盘读、次一交易日开盘成交；整手 100、T+1、±10% 涨跌停、停牌、现金约束全部执行；输出净值/回撤曲线、指标卡（Sharpe、最大回撤、CAGR、胜率、Alpha）与逐笔交易（含未成交及原因）。
 - **Trading**：模拟盘。按最新收盘价把账户调到策略目标权重，单笔金额与持仓数有上限，每个决策写审计日志；成交用不复权价，因为那才是券商报价。接真实券商前必须先积累模拟盘记录。

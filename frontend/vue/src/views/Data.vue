@@ -49,6 +49,7 @@ const DATA_TABS = [
   { key: 'history', label: 'Historical sources' },
   { key: 'runs', label: 'Sync runs' },
   { key: 'quality', label: 'Data quality' },
+  { key: 'coverage', label: 'Instrument coverage' },
 ]
 
 async function loadQualityCatalog() {
@@ -121,6 +122,7 @@ function applyView() {
 
 watch(() => route.query.view, applyView)
 watch(view, (value) => {
+  if (value === 'coverage') void loadQualityCatalog()
   if (value === 'quality') void loadQualityCatalog().then(loadQuality)
 })
 
@@ -284,6 +286,7 @@ onMounted(async () => {
     await loadQualityCatalog()
     await loadQuality()
   }
+  if (view.value === 'coverage') await loadQualityCatalog()
   pollTimer = window.setInterval(pollJobs, 4000)
   refreshTimer = window.setInterval(loadAll, 30000)
 })
@@ -373,7 +376,7 @@ onUnmounted(() => {
       <div class="card" id="data-sources" style="margin-bottom:12px">
         <div class="detail-head">
           <h3>{{ t('Sources') }}</h3>
-          <button class="btn btn-xs" @click="$router.push('/markets?view=coverage')">{{ t('Market coverage') }}</button>
+          <button class="btn btn-xs" @click="$router.push('/settings/data?view=coverage')">{{ t('Market coverage') }}</button>
         </div>
         <div class="table-scroll">
         <table class="af">
@@ -520,6 +523,63 @@ onUnmounted(() => {
             </tr>
           </tbody>
         </table>
+        </div>
+      </div>
+
+      <div v-if="view === 'coverage'" class="card" id="data-coverage">
+        <div class="detail-head">
+          <div>
+            <h3>{{ t('Instrument coverage') }}</h3>
+            <span class="sub">
+              {{ t('Tradable symbols and stored bars per market') }}
+            </span>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="af">
+            <thead>
+              <tr>
+                <th>{{ t('Market') }}</th><th>{{ t('Status') }}</th>
+                <th class="col-optional">{{ t('Source') }}</th>
+                <th class="num">{{ t('Instruments') }}</th><th>{{ t('Coverage') }}</th>
+                <th class="col-optional">{{ t('Rules') }}</th>
+                <th class="col-optional">{{ t('Universes') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in qualityCatalog" :key="m.market">
+                <td>
+                  <div>{{ t(m.label) }}</div>
+                  <div class="sub-label mono">{{ m.market }} · {{ m.currency }} · {{ m.timezone }}</div>
+                </td>
+                <td>
+                  <span
+                    class="badge"
+                    :class="m.status === 'live' ? 'green' : m.status === 'ingestible' ? 'amber' : 'gray'"
+                  >{{ t(m.status) }}</span>
+                </td>
+                <td class="mono col-optional">{{ m.data_source }}</td>
+                <td class="num">{{ m.instruments || '—' }}</td>
+                <td>
+                  <div v-for="c in m.coverage" :key="c.interval" class="sub-label">
+                    <span class="mono">{{ c.interval }}</span> · {{ t('{n} symbols', { n: c.symbols }) }} ·
+                    {{ t('{n} rows', { n: c.rows.toLocaleString() }) }} · {{ c.first_date || '—' }} →
+                    {{ c.last_date || '—' }}
+                  </div>
+                  <span v-if="!m.coverage.length" class="sub-label">{{ t('no bars stored') }}</span>
+                </td>
+                <td class="sub-label col-optional">
+                  {{ t('Lot') }} {{ m.lot_size }} · {{ m.t_plus_one ? 'T+1' : 'T+0' }} ·
+                  {{ m.price_limits ? t('price limits') : t('no price limits') }} ·
+                  {{ m.bars_per_year }}/{{ t('year') }}
+                </td>
+                <td class="sub-label col-optional">{{ m.universes.join(', ') }}</td>
+              </tr>
+              <tr v-if="!qualityCatalog.length">
+                <td colspan="7" class="empty">{{ t('Market catalog unavailable.') }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 

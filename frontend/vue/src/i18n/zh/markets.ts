@@ -1,6 +1,7 @@
 export const zh: Record<string, string> = {
   'Instrument availability; panel integrity lives in Settings → Data → Data quality': '标的可用性；数据完整性见 设置 → 数据 → 数据质量',
   'Tradable symbols and stored bars per market; panel integrity lives in Settings → Data → Data quality': '各市场可交易标的与已存储K线；数据完整性见 设置 → 数据 → 数据质量',
+  'Tradable symbols and stored bars per market': '各市场可交易标的与已存储K线',
   'Instrument coverage': '标的覆盖',
   'Select a symbol in Explore first': '请先在探索页选择一个标的',
   '{n} symbols in this market': '该市场 {n} 个标的',

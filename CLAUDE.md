@@ -72,12 +72,12 @@ The first-level rail is the module list; the sidebar holds that module's pages
 
 | Module | Pages | Status | Backend |
 |--------|-------|--------|---------|
-| Factors | Library, **mining runs**, **factor pools**, health; compute jobs live in Tasks | implemented | `backend/factors/` |
-| Markets | **Chart** (multi-indicator workbench, indicator styles, replay, alerts drawer, strategy overlays, Python indicators, TradingView library), Screener, Watchlist, Instrument coverage | implemented | `backend/markets/`, `backend/indicators/`, `backend/runtime/` |
+| Factors | Library, **screener**, **mining runs**, **factor pools**, health; compute jobs live in Tasks | implemented | `backend/factors/` |
+| Markets | **Chart** (multi-indicator workbench, indicator styles, replay, alerts drawer, strategy overlays, Python indicators, TradingView library), Watchlist | implemented | `backend/markets/`, `backend/indicators/`, `backend/runtime/` |
 | Data | UI: Settings → Data management; legacy `/data` redirects | implemented | `backend/datafeed/` |
 | Strategies | All strategies, All backtests, Parameter sweeps, **Portfolios**, Python strategies (modal); per-strategy Overview / Source & versions / Deployments / Backtests / Activity | implemented | `backend/strategies/`, `backend/backtest/`, `backend/runtime/` |
 | Trading | Operations, Instances, Orders, Plans, Activity, Accounts; broker connections live in Settings | implemented (paper only) | `backend/trading/` |
-| Settings | General, Factor defaults, Data (incl. **Data quality**), Connections, System & Health | implemented | `backend/system/`, `backend/datafeed/` |
+| Settings | General, Factor defaults, Data (incl. **Data quality** and **Instrument coverage**), Connections, System & Health | implemented | `backend/system/`, `backend/datafeed/`, `backend/markets/` |
 | Tasks | All tasks, job batches | implemented | `backend/core/` |
 | Backtest | UI now Strategies → Results / Parameter sweeps (`/strategies/results`); legacy `/backtest` redirects | implemented | `backend/backtest/` |
 
@@ -566,17 +566,17 @@ PostgreSQL only, via `psycopg` 3 + `psycopg_pool`. Public API: `query`, `execute
 ### Frontend — module-based nav
 
 The rail lists modules; the sidebar is the **module's function menu** (Chart /
-Screener / Watchlist / Instrument coverage for Markets, All strategies /
-Backtests / Portfolios for Strategies, Accounts / Orders & audit / Plans for
-Trading, …). Entity selection and browsing live in
+Watchlist for Markets, Factor library / Screener / Mining runs / Factor pools /
+Factor health for Factors, All strategies / Backtests / Portfolios for
+Strategies, Accounts / Orders & audit / Plans for Trading, …). Entity selection and browsing live in
 the page body as searchable, server-paginated tables, so the menu stays small as
 each module gains features. Query views (`?view=custom`, `?view=orders`) select
 a menu item and scroll/set the matching page section.
 
 - every module has the middle menu, so the module → submodule relationship is
   always visible; Home/Markets/Data/Tasks expose their sections there too
-  (`Home → Overview`, `Markets → Chart / Screener / Watchlist / Instrument coverage`,
-  `Factors → Factor library / Mining runs / Factor pools / Factor health`,
+  (`Home → Overview`, `Markets → Chart / Watchlist`,
+  `Factors → Factor library / Screener / Mining runs / Factor pools / Factor health`,
   `Strategies → All strategies / Backtests / Parameter sweeps / Portfolios`,
   `Trading → Operations / Instances / Orders / Plans / Activity / Accounts`,
   `Tasks → All tasks / Job batches`). The indicator library and signal alerts live
@@ -608,10 +608,10 @@ places.
 | Page | Purpose |
 |------|---------|
 | **Home** | Overview: paper equity/cash, market status, watchlist, running instances, open orders, recent backtests, notifications/alerts |
-| **Markets** | Chart workbench (symbol search, multi-indicator, multi-timeframe, replay, live quotes, alerts drawer, strategy overlays), plus screener, watchlist and instrument coverage views |
-| **Factors** | Filterable factor list, per-factor detail (expression, IC/ICIR, IC curve, decay, long/short, health), create/edit expressions, compute buttons and progress |
+| **Markets** | Chart workbench (symbol search, multi-indicator, multi-timeframe, replay, live quotes, alerts drawer, strategy overlays), plus watchlist |
+| **Factors** | Filterable factor list, per-factor detail (expression, IC/ICIR, IC curve, decay, long/short, health), cross-sectional screener, create/edit expressions, compute buttons and progress |
 | **Factor Health** | IC drift status per factor, alerts and acknowledgement |
-| **Data** | Dataset catalog, provider status, sync/backfill, run history |
+| **Data** | Dataset catalog, provider status, sync/backfill, run history, data quality, instrument coverage |
 | **Strategies** | Source workspace with tabs: Overview / Code / Instances / Versions / Logs / Backtest |
 | **Backtest** | Strategy list in the sidebar; the body runs the selected strategy and lists its runs |
 | **Trading** | Account workspace with tabs: Positions / Equity curve / Plans / Reservations / Notifications, plus orders/fills and portfolio plans |

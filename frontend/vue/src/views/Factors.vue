@@ -3,10 +3,12 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import * as echarts from 'echarts'
 import MarketPicker from '../components/MarketPicker.vue'
+import MarketScreener from '../components/markets/MarketScreener.vue'
 import { PROCESSORS, TIERS, factorsApi } from '../services/factors'
 import { jobsApi, type JobRow } from '../services/jobs'
 import { useFactorStore } from '../stores/factors'
 import { useResearchStore } from '../stores/research'
+import { useMarketsStore } from '../stores/markets'
 import { useToast } from '../stores/toast'
 import { usePolling } from '../composables'
 import { t } from '../i18n'
@@ -33,15 +35,18 @@ import type {
 
 const store = useFactorStore()
 const research = useResearchStore()
+const marketsStore = useMarketsStore()
 const { addToast } = useToast()
 const route = useRoute()
 const router = useRouter()
 
 const view = computed(() => {
   const raw = String(route.query.view || '')
-  if (raw === 'pools' || raw === 'mining') return raw
+  if (raw === 'pools' || raw === 'mining' || raw === 'screen') return raw
   return 'library'
 })
+const universes = computed(() => marketsStore.universesFor(market.value).map(item => item.value))
+
 const detailTab = computed(() => {
   const tab = String(route.query.tab || '')
   return tab === 'analysis' || tab === 'health' ? tab : 'overview'
@@ -1029,6 +1034,10 @@ onUnmounted(() => {
         <h2>{{ t('Mining runs') }}</h2>
         <span class="sub">{{ t('Factor batches pushed by miners') }}</span>
       </div>
+      <div v-else-if="view === 'screen'">
+        <h2>{{ t('Screener') }}</h2>
+        <span class="sub">{{ t('Rank the universe by a factor or expression') }}</span>
+      </div>
       <div v-else>
         <h2>{{ t('Factor library') }}</h2>
         <span class="sub">{{ t('{n} registered', { n: store.total }) }}</span>
@@ -1102,6 +1111,13 @@ onUnmounted(() => {
       :market="market"
       :universe="universe"
       :interval="interval"
+    />
+
+    <MarketScreener
+      v-else-if="view === 'screen'"
+      :market="market"
+      :interval="interval"
+      :universes="universes"
     />
 
     <FactorPools v-else-if="view === 'pools'" />

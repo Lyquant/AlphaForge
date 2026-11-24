@@ -17,8 +17,8 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 | 模块 | 页面 | 状态 | 后端 | API 前缀 |
 |---|---|---|---|---|
 | Home | Overview | 已实现 | 聚合各模块 | — |
-| Markets | Chart（图表工作台：多指标、回放、预警、策略叠加）、Screener、Watchlist、Instrument coverage | 已实现 | `backend/markets/`、`backend/indicators/` | `/api/markets`、`/api/indicator` |
-| Factors | Library、Factor pools、Factor Health | 已实现 | `backend/factors/` | `/api/factor` |
+| Markets | Chart（图表工作台：多指标、回放、预警、策略叠加）、Watchlist | 已实现 | `backend/markets/`、`backend/indicators/` | `/api/markets`、`/api/indicator` |
+| Factors | Library、Screener、Mining runs、Factor pools、Factor Health | 已实现 | `backend/factors/` | `/api/factor` |
 | Strategies | Library、All backtests、Parameter sweeps、Portfolios、Strategy detail | 已实现 | `backend/strategies/`、`backend/backtest/` | `/api/strategy`、`/api/backtest` |
 | Trading | Operations、Instances、Orders、Plans、Activity、Accounts | 已实现（模拟盘） | `backend/trading/` | `/api/trading` |
 | Tasks | All tasks、Job batches | 已实现 | `backend/core/` | `/api/jobs` |
@@ -27,12 +27,12 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 一级菜单 = 模块。中间侧边栏是**该模块的功能菜单**，不再承载实体列表：
 
 - **Home** → Overview
-- **Markets** → Chart / Screener / Watchlist / Instrument coverage
-- **Factors** → Factor library / Mining runs / Factor pools / Factor health；factor 详情 `?factor=`，单页依次展示概览 / IC 分析 / 健康
+- **Markets** → Chart / Watchlist
+- **Factors** → Factor library / Screener / Mining runs / Factor pools / Factor health；factor 详情 `?factor=`，单页依次展示概览 / IC 分析 / 健康
 - **Strategies** → All strategies / All backtests / Parameter sweeps / Portfolios；选中策略后菜单切换为 Overview / Source & versions / Deployments / Backtests / Activity（`?id=&tab=`）；Deployments 只读，实例启停/账户/计划在 Trading → Instances 管理
 - **Trading** → Operations / Instances（含实例详情：概览/计划/委托/持仓/动态）/ Orders（跨实例委托流水）/ Plans（跨实例调仓审批队列）/ Activity（审计台账）/ Accounts；Operations 是默认页（舰队视图），账户 `?account=`，订单 `?order=`
 - **Tasks** → All tasks / Job batches；job 详情 `?job=`
-- **Settings** → General / Factor defaults / Data / Connections / System & Health；Data 页内 tab 为 Overview / Datasets / Realtime / History / Sync runs
+- **Settings** → General / Factor defaults / Data / Connections / System & Health；Data 页内 tab 为 Overview / Datasets / Realtime / History / Sync runs / Data quality / Instrument coverage
 
 前端大页开始按“页面壳 + 子组件”拆分：
 - Strategies → `components/strategies/StrategyBrowser|FormPanel|Overview|SourceTab|InstancesTab|VersionsTab|LogsTab|BacktestsTab`

@@ -31,7 +31,21 @@ const routes = [
       return moved[view] || true
     },
   },
-  { path: '/markets', name: 'Markets', component: Markets },
+  {
+    path: '/markets',
+    name: 'Markets',
+    component: Markets,
+    beforeEnter: (to) => {
+      const view = String(to.query.view || '')
+      if (view === 'screener') {
+        return { path: '/factors', query: { ...to.query, view: 'screen' } }
+      }
+      if (view === 'coverage') {
+        return { path: '/settings/data', query: { ...to.query, view: 'coverage' } }
+      }
+      return true
+    },
+  },
   { path: '/factors', name: 'Factors', component: Factors },
   { path: '/factors/health', name: 'FactorHealth', component: FactorHealth },
   { path: '/settings', name: 'Settings', component: Settings },
