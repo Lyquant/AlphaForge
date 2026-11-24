@@ -275,10 +275,12 @@ export interface DataJob {
 export interface IndicatorParam {
   name: string
   label: string
-  default: number
-  minimum: number
-  maximum: number
-  step: number
+  default: number | boolean | string
+  minimum?: number | null
+  maximum?: number | null
+  step?: number | null
+  kind?: string
+  options?: string[]
 }
 
 export interface IndicatorDef {
@@ -290,7 +292,8 @@ export interface IndicatorDef {
   outputs: string[]
   panel: string
   formula: string
-  defaults: Record<string, number>
+  defaults: Record<string, number | boolean | string>
+  source?: string
 }
 
 export interface IndicatorSymbol {

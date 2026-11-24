@@ -2,8 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
 import { brokersApi } from '../services/brokers'
 import type { BrokerRow } from '../services/brokers'
-import { strategiesApi, tradingApi } from '../services/strategies'
+import { strategiesApi, strategyScriptsApi, tradingApi } from '../services/strategies'
 import type { StrategyRow, TradeAccount } from '../services/strategies'
+import type { ScriptRow } from '../services/indicators'
 import { useMarketsStore } from '../stores/markets'
 import { useSidebarStore } from '../stores/sidebar'
 import { useToast } from '../stores/toast'
@@ -15,6 +16,7 @@ const OWNER = 'trading'
 
 const accounts = ref<TradeAccount[]>([])
 const strategies = ref<StrategyRow[]>([])
+const pythonStrategies = ref<ScriptRow[]>([])
 const brokers = ref<BrokerRow[]>([])
 const selectedId = ref('')
 const snapshot = ref<any>(null)
@@ -39,13 +41,15 @@ const selected = computed(() => accounts.value.find(a => a.account_id === select
 async function load() {
   loading.value = true
   try {
-    const [a, s, b] = await Promise.all([
+    const [a, s, b, p] = await Promise.all([
       tradingApi.accounts() as unknown as Promise<{ accounts: TradeAccount[] }>,
       strategiesApi.list() as unknown as Promise<{ strategies: StrategyRow[] }>,
       brokersApi.list() as unknown as Promise<{ brokers: BrokerRow[] }>,
+      strategyScriptsApi.list() as unknown as Promise<{ scripts: ScriptRow[] }>,
     ])
     accounts.value = a.accounts || []
     strategies.value = s.strategies || []
+    pythonStrategies.value = (p.scripts || []).filter(row => row.status === 'active')
     brokers.value = (b.brokers || []).filter(row => row.status === 'active')
     if (!selectedId.value && accounts.value.length) selectedId.value = accounts.value[0].account_id
     if (selectedId.value) await openAccount(selectedId.value)
@@ -137,6 +141,10 @@ function brokerName(id: string) {
 
 function strategyName(id: string) {
   if (!id) return '—'
+  if (id.startsWith('python:')) {
+    const key = id.slice('python:'.length)
+    return pythonStrategies.value.find(s => s.script_key === key)?.name || key
+  }
   return strategies.value.find(s => s.strategy_id === id)?.strategy_name || id
 }
 
@@ -191,6 +199,15 @@ onUnmounted(() => sidebar.clear(OWNER))
             <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
               {{ s.strategy_name }}
             </option>
+            <optgroup v-if="pythonStrategies.length" label="Python strategies">
+              <option
+                v-for="s in pythonStrategies"
+                :key="`python:${s.script_key}`"
+                :value="`python:${s.script_key}`"
+              >
+                {{ s.name }}
+              </option>
+            </optgroup>
           </select>
         </div>
         <div class="field">

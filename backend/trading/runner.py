@@ -20,8 +20,10 @@ from dataclasses import dataclass
 
 from backend.markets import bars as market_bars
 from backend.markets import spec as market_spec
+from backend.runtime import registry as script_registry
+from backend.runtime import strategy_service as python_strategy_service
 from backend.strategies import service as strategy_service
-from backend.strategies.spec import StrategyError
+from backend.strategies.spec import CostModel, StrategyError
 from backend.trading import service
 from backend.trading.service import TradingError
 
@@ -102,15 +104,33 @@ def step(account_id: str, *, trade_date=None) -> dict:
     if not account.get("strategy_id"):
         raise TradingError("the account has no strategy attached")
 
-    try:
-        spec = strategy_service.load_spec(account["strategy_id"])
-    except StrategyError as exc:
-        raise TradingError(str(exc)) from exc
+    strategy_id = str(account.get("strategy_id") or "")
+    python_key = strategy_id.split(":", 1)[1] if strategy_id.startswith("python:") else ""
+    if python_key:
+        script = script_registry.get_script(python_key)
+        if script is None or script.get("kind") != "strategy":
+            raise TradingError(f"unknown Python strategy '{python_key}'")
+        if script.get("status") != "active":
+            raise TradingError(f"Python strategy '{python_key}' is not active")
+        meta = script.get("meta") or {}
+        account_market = account.get("market") or meta.get("market") or "cn_a"
+        day = trade_date or market_bars.latest_bar_date(account_market)
+        try:
+            weights = python_strategy_service.latest_weights(script, end=day)
+        except Exception as exc:
+            raise TradingError(f"Python strategy failed: {exc}") from exc
+        cost_model = CostModel(**market_spec.get_market(account_market).default_cost_model)
+    else:
+        try:
+            spec = strategy_service.load_spec(account["strategy_id"])
+        except StrategyError as exc:
+            raise TradingError(str(exc)) from exc
+        account_market = account.get("market") or spec.market
+        day = trade_date or market_bars.latest_bar_date(account_market)
+        signal = strategy_service.compute_signal(spec, end=day)
+        weights = signal.weights
+        cost_model = spec.cost_model
 
-    account_market = account.get("market") or spec.market
-    day = trade_date or market_bars.latest_bar_date(account_market)
-    signal = strategy_service.compute_signal(spec, end=day)
-    weights = signal.weights
     if weights.empty:
         raise TradingError("the strategy produced no weights")
 
@@ -125,7 +145,7 @@ def step(account_id: str, *, trade_date=None) -> dict:
     cash = float(account["cash"])
     max_order_value = float(account["max_order_value"])
     max_positions = int(account["max_positions"])
-    slippage = spec.cost_model.slippage_bps / 10_000.0
+    slippage = cost_model.slippage_bps / 10_000.0
     lot = market_spec.get_market(account_market).lot_size
     fractional = market_spec.get_market(account_market).fractional
 
@@ -165,7 +185,7 @@ def step(account_id: str, *, trade_date=None) -> dict:
             continue
         fill_price = float(price) * (1.0 - slippage)
         amount = quantity * fill_price
-        cost = spec.cost_model.sell_cost(amount)
+        cost = cost_model.sell_cost(amount)
         cash += amount - cost
         remaining = position["shares"] - quantity
         if remaining > 0:
@@ -200,7 +220,13 @@ def step(account_id: str, *, trade_date=None) -> dict:
             account_market,
         )
         orders.append(
-            {"market": account_market, "symbol": code, "side": "sell", "shares": quantity, "price": fill_price}
+            {
+                "market": account_market,
+                "symbol": code,
+                "side": "sell",
+                "shares": quantity,
+                "price": fill_price,
+            }
         )
 
     # Buys, largest target first, within the position cap.
@@ -231,7 +257,7 @@ def step(account_id: str, *, trade_date=None) -> dict:
         if quantity <= 0:
             continue
         affordable_shares = _round_qty(
-            max(0.0, cash - spec.cost_model.min_commission) / price, lot, fractional
+            max(0.0, cash - cost_model.min_commission) / price, lot, fractional
         )
         affordable_value = _round_qty(max_order_value / price, lot, fractional)
         quantity = min(quantity, affordable_shares, affordable_value)
@@ -239,7 +265,7 @@ def step(account_id: str, *, trade_date=None) -> dict:
             continue
         fill_price = float(price) * (1.0 + slippage)
         amount = quantity * fill_price
-        cost = spec.cost_model.buy_cost(amount)
+        cost = cost_model.buy_cost(amount)
         cash -= amount + cost
         if current:
             new_shares = current["shares"] + quantity
@@ -270,7 +296,13 @@ def step(account_id: str, *, trade_date=None) -> dict:
             account_market,
         )
         orders.append(
-            {"market": account_market, "symbol": code, "side": "buy", "shares": quantity, "price": fill_price}
+            {
+                "market": account_market,
+                "symbol": code,
+                "side": "buy",
+                "shares": quantity,
+                "price": fill_price,
+            }
         )
 
     # Mark the remaining positions to the latest close.

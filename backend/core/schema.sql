@@ -593,6 +593,98 @@ ALTER TABLE backtest_trades ALTER COLUMN shares TYPE NUMERIC(20, 8);
 ALTER TABLE trade_positions ALTER COLUMN shares TYPE NUMERIC(20, 8);
 ALTER TABLE trade_orders    ALTER COLUMN shares TYPE NUMERIC(20, 8);
 
+-- ── TradingView community library (imported reference scripts) ──────────────
+-- A snapshot of the desktop client's two ranked lists. Pine source is stored
+-- as-is; these rows are browsed, never computed by the indicator engine.
+
+CREATE TABLE IF NOT EXISTS tradingview_scripts (
+    script_key     TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    title          TEXT NOT NULL DEFAULT '',
+    short_name     TEXT NOT NULL DEFAULT '',
+    author         TEXT NOT NULL DEFAULT '',
+    likes          INTEGER NOT NULL DEFAULT 0,
+    kind           TEXT NOT NULL DEFAULT 'study',
+    is_strategy    BOOLEAN NOT NULL DEFAULT FALSE,
+    access         TEXT,
+    script_id      TEXT NOT NULL,
+    version        TEXT NOT NULL DEFAULT '',
+    image_id       TEXT NOT NULL DEFAULT '',
+    url            TEXT NOT NULL DEFAULT '',
+    pine_source    TEXT NOT NULL DEFAULT '',
+    catalog_kind   TEXT NOT NULL DEFAULT 'community',
+    top_rank       INTEGER,
+    trending_rank  INTEGER,
+    builtin_rank   INTEGER,
+    captured_at    DATE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Older installations only had the community columns.
+ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS short_name   TEXT NOT NULL DEFAULT '';
+ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS is_strategy  BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS catalog_kind TEXT NOT NULL DEFAULT 'community';
+ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS builtin_rank INTEGER;
+ALTER TABLE tradingview_scripts ALTER COLUMN access TYPE TEXT USING access::text;
+
+-- ── User-authored Python indicators and strategies ──────────────────────────
+-- Source is stored per version; only an `active` version is ever executed, and
+-- execution happens in an isolated worker (backend/runtime/sandbox.py).
+
+CREATE TABLE IF NOT EXISTS python_scripts (
+    script_key     TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL DEFAULT 'indicator',
+    name           TEXT NOT NULL,
+    source         TEXT NOT NULL,
+    source_hash    TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'draft',
+    version        INTEGER NOT NULL DEFAULT 1,
+    author         TEXT NOT NULL DEFAULT '',
+    requires       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    meta           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    inputs_schema  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    outputs_schema JSONB NOT NULL DEFAULT '[]'::jsonb,
+    error          TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE python_scripts ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS python_script_versions (
+    script_key  TEXT NOT NULL REFERENCES python_scripts(script_key) ON DELETE CASCADE,
+    version     INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (script_key, version)
+);
+
+CREATE TABLE IF NOT EXISTS script_alerts (
+    id          BIGSERIAL PRIMARY KEY,
+    script_key  TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    bar_index   INTEGER NOT NULL DEFAULT 0,
+    bar_time    TEXT NOT NULL DEFAULT '',
+    message     TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS script_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    script_key  TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'queued',
+    market      TEXT NOT NULL DEFAULT '',
+    symbol      TEXT NOT NULL DEFAULT '',
+    started_at  TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    duration_ms INTEGER,
+    error       TEXT NOT NULL DEFAULT '',
+    stats       JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
 -- ── Indexes ────────────────────────────────────────────────────────────────
 CREATE INDEX IF NOT EXISTS idx_factor_registry_status     ON factor_registry (status);
 CREATE INDEX IF NOT EXISTS idx_factor_registry_type       ON factor_registry (factor_type);
@@ -621,3 +713,9 @@ CREATE INDEX IF NOT EXISTS idx_trade_audit_account      ON trade_audit (account_
 CREATE INDEX IF NOT EXISTS idx_broker_accounts_status ON broker_accounts (status);
 CREATE INDEX IF NOT EXISTS idx_market_bars_scan ON market_bars (interval, ts);
 CREATE INDEX IF NOT EXISTS idx_market_instruments_symbol ON market_instruments (market, symbol);
+CREATE INDEX IF NOT EXISTS idx_tv_scripts_top      ON tradingview_scripts (top_rank) WHERE top_rank IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tv_scripts_trending ON tradingview_scripts (trending_rank) WHERE trending_rank IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tv_scripts_builtin  ON tradingview_scripts (catalog_kind, builtin_rank) WHERE builtin_rank IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_python_scripts_status ON python_scripts (kind, status);
+CREATE INDEX IF NOT EXISTS idx_script_runs_script  ON script_runs (script_key, id DESC);
+CREATE INDEX IF NOT EXISTS idx_script_alerts_key   ON script_alerts (script_key, id DESC);

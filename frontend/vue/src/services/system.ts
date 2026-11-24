@@ -10,4 +10,8 @@ export const systemApi = {
   settings: () => api.get('/system/settings'),
   getSection: (section: string) => api.get(`/system/settings/${section}`),
   updateSection: (section: string, data: unknown) => api.put(`/system/settings/${section}`, data),
+
+  sandbox: () => api.get('/indicator/sandbox', { timeout: 30000 }),
+  sandboxTest: (workers: number, bars: number) =>
+    api.post('/indicator/sandbox/test', { workers, bars }, { timeout: 120000 }),
 }

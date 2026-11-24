@@ -10,6 +10,7 @@ const { addToast } = useToast()
 const TABS = [
   { key: 'factor', label: 'Factor' },
   { key: 'system', label: 'System' },
+  { key: 'runtime', label: 'Runtime' },
 ] as const
 
 type TabKey = (typeof TABS)[number]['key']
@@ -18,6 +19,33 @@ const activeTab = ref<TabKey>('factor')
 const sections = reactive<Record<string, any>>({})
 const loading = ref(false)
 const saving = ref(false)
+
+const sandboxInfo = ref<any>(null)
+const sandboxTest = ref<any>(null)
+const testing = ref(false)
+const testWorkers = ref(4)
+const testBars = ref(160)
+
+async function loadSandbox() {
+  try {
+    sandboxInfo.value = (await systemApi.sandbox()) as any
+  } catch {
+    sandboxInfo.value = null
+  }
+}
+
+async function runSandboxTest() {
+  testing.value = true
+  sandboxTest.value = null
+  try {
+    sandboxTest.value = (await systemApi.sandboxTest(testWorkers.value, testBars.value)) as any
+    await loadSandbox()
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || 'Sandbox test failed', 'error')
+  } finally {
+    testing.value = false
+  }
+}
 
 async function loadSettings() {
   loading.value = true
@@ -35,6 +63,7 @@ async function save() {
   saving.value = true
   try {
     await systemApi.updateSection(activeTab.value, sections[activeTab.value])
+    if (activeTab.value === 'runtime') await loadSandbox()
     addToast(`${activeTab.value} settings saved`, 'success')
   } catch (e: unknown) {
     addToast((e as any)?.response?.data?.detail || 'Save failed', 'error')
@@ -109,7 +138,7 @@ function fmtUptime(sec: number | undefined) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadSettings(), loadHealth()])
+  await Promise.all([loadSettings(), loadHealth(), loadSandbox()])
 })
 </script>
 
@@ -202,6 +231,63 @@ onMounted(async () => {
           :field="String(key)"
         />
       </div>
+
+      <div v-if="activeTab === 'runtime' && !loading" class="runtime-panel">
+        <div class="runtime-head">
+          <span class="badge" :class="sandboxInfo?.effective === 'bwrap' ? 'green' : 'amber'">
+            {{ sandboxInfo?.effective || 'unknown' }}
+          </span>
+          <span class="note">
+            requested {{ sandboxInfo?.requested || '—' }} · active
+            {{ sandboxInfo?.active ?? 0 }} / {{ sandboxInfo?.max_concurrency ?? '—' }} ·
+            queue {{ sandboxInfo?.queue_timeout_seconds ?? '—' }}s
+          </span>
+          <span v-if="sandboxInfo?.warning" class="err">{{ sandboxInfo.warning }}</span>
+        </div>
+
+        <table v-if="sandboxInfo" class="af runtime-table">
+          <tbody>
+            <tr>
+              <td class="lbl">Limits</td>
+              <td class="mono">
+                CPU {{ sandboxInfo.limits?.cpu_seconds }}s · RAM
+                {{ sandboxInfo.limits?.memory_mb }}MB · bars
+                {{ sandboxInfo.limits?.max_points }}
+              </td>
+            </tr>
+            <tr>
+              <td class="lbl">Timeouts</td>
+              <td class="mono">
+                indicator {{ sandboxInfo.timeouts?.indicator }}s · strategy
+                {{ sandboxInfo.timeouts?.strategy }}s
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="test-row">
+          <label class="test-field">
+            <span class="field-label">Workers</span>
+            <input v-model.number="testWorkers" class="input" type="number" min="1" max="16" />
+          </label>
+          <label class="test-field">
+            <span class="field-label">Bars</span>
+            <input v-model.number="testBars" class="input" type="number" min="20" max="2000" />
+          </label>
+          <button class="btn btn-primary btn-sm" :disabled="testing" @click="runSandboxTest">
+            {{ testing ? 'Testing…' : 'Run test' }}
+          </button>
+        </div>
+
+        <div v-if="sandboxTest" class="test-result mono">
+          {{ sandboxTest.workers }} workers · {{ sandboxTest.wall_ms }} ms wall ·
+          {{ sandboxTest.per_run_ms }} ms/run · {{ sandboxTest.throughput_per_second }} runs/s
+        </div>
+        <p class="note">
+          The probe uses the same worker and limiter as real scripts. Raise Max concurrency above
+          the worker count to see raw capacity; keep it below the CPU count for interactive use.
+        </p>
+      </div>
     </div>
   </div>
 </template>
@@ -223,4 +309,10 @@ onMounted(async () => {
 .err { color: var(--red); font-size: 12px; }
 .note { margin-top: 8px; font-size: 11px; color: var(--text2); }
 .placeholder { padding: 32px; text-align: center; color: var(--text2); font-size: 13px; }
+.runtime-panel { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.runtime-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.runtime-table { margin-top: 8px; }
+.test-row { display: flex; align-items: flex-end; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.test-field { display: flex; flex-direction: column; gap: 4px; width: 110px; }
+.test-result { margin-top: 8px; font-size: 12px; color: var(--text); }
 </style>
