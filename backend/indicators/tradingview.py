@@ -6,7 +6,7 @@ Two sources are captured into ``tradingview_popular.json`` and seeded into
 - the desktop client's standard catalogues — 143 built-in indicators and 45
   candlestick patterns, the scripts its indicator dialog inserts;
 - the community lists it ranks — the all-time most popular 50 and the current
-  trending 50, with their metadata and Pine source where the author published it.
+  trending 50, with metadata only; the Pine source is not stored.
 
 These entries are references, not computations: a script is Pine, while this
 module computes TDX-flavoured indicators in ``compute.py``. The two languages
@@ -39,13 +39,13 @@ _BUILTIN_KINDS = ("standard", "candlestick")
 _META_COLUMNS = """
     script_key, name, title, short_name, author, likes, kind, is_strategy, access,
     script_id, version, image_id, url, catalog_kind, top_rank, trending_rank,
-    builtin_rank, captured_at, (pine_source <> '') AS has_source
+    builtin_rank, captured_at
 """
 
 _SEED_SQL = """
     INSERT INTO tradingview_scripts (
         script_key, name, title, short_name, author, likes, kind, is_strategy, access,
-        script_id, version, image_id, url, pine_source, catalog_kind,
+        script_id, version, image_id, url, catalog_kind,
         top_rank, trending_rank, builtin_rank, captured_at
     ) VALUES %s
     ON CONFLICT (script_key) DO UPDATE SET
@@ -61,7 +61,6 @@ _SEED_SQL = """
         version = EXCLUDED.version,
         image_id = EXCLUDED.image_id,
         url = EXCLUDED.url,
-        pine_source = EXCLUDED.pine_source,
         catalog_kind = EXCLUDED.catalog_kind,
         top_rank = EXCLUDED.top_rank,
         trending_rank = EXCLUDED.trending_rank,
@@ -107,7 +106,6 @@ def _row_meta(row: dict[str, Any]) -> dict[str, Any]:
         "catalog_kind": catalog_kind,
         "lists": lists,
         "ranks": ranks,
-        "has_source": bool(row.get("has_source")),
         "port_key": port_key,
         "computable": port_key is not None,
     }
@@ -162,7 +160,6 @@ def _catalog_from_snapshot() -> dict[str, Any]:
             item, script.get("name") or "", script.get("catalog_kind") or "community"
         )
         return {key: value for key, value in script.items() if key != "pine_source"} | {
-            "has_source": bool(script.get("pine_source")),
             "port_key": port_key,
             "computable": port_key is not None,
         }
@@ -210,18 +207,26 @@ def lists() -> list[dict[str, Any]]:
 
 
 def get(key: str) -> dict[str, Any] | None:
-    """One script with its Pine source, from the database when available."""
+    """One script's metadata, from the database when available."""
     try:
         row = db.execute_one(
-            f"SELECT {_META_COLUMNS}, pine_source FROM tradingview_scripts WHERE script_key = %s",
+            f"SELECT {_META_COLUMNS} FROM tradingview_scripts WHERE script_key = %s",
             (key,),
         )
         if row is not None:
-            return {**_row_meta(row), "pine_source": row.get("pine_source") or ""}
+            return _row_meta(row)
     except Exception:
         pass
-    scripts = _snapshot().get("scripts", {})
-    return cast(dict[str, Any], scripts[key]) if key in scripts else None
+    script = _snapshot().get("scripts", {}).get(key)
+    if script is None:
+        return None
+    port_key = tradingview_ports.resolve(
+        key, script.get("name") or "", script.get("catalog_kind") or "community"
+    )
+    return {name: value for name, value in script.items() if name != "pine_source"} | {
+        "port_key": port_key,
+        "computable": port_key is not None,
+    }
 
 
 def seed() -> int:
@@ -248,7 +253,6 @@ def seed() -> int:
                 script.get("version") or "",
                 script.get("image_id") or "",
                 script.get("url") or "",
-                script.get("pine_source") or "",
                 catalog_kind,
                 ranks.get("top"),
                 ranks.get("trending"),

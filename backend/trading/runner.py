@@ -243,7 +243,7 @@ def _prepare_step(account: dict, trade_date=None) -> dict:
     strategy_id = str(account.get("strategy_id") or "")
     python_key = strategy_id.split(":", 1)[1] if strategy_id.startswith("python:") else ""
     spec = None
-    if not instance_id and python_key:
+    if python_key:
         script = script_registry.get_script(python_key)
         if script is None or script.get("kind") != "strategy":
             raise TradingError(f"unknown Python strategy '{python_key}'")

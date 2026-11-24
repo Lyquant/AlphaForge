@@ -100,10 +100,6 @@ export interface TradingViewScriptMeta {
   computable: boolean
 }
 
-export interface TradingViewScript extends TradingViewScriptMeta {
-  pine_source: string
-}
-
 export interface TradingViewList {
   key: string
   label: string
@@ -200,8 +196,6 @@ export interface AlertBody {
 export const indicatorsApi = {
   catalog: () => api.get('/indicator/catalog', { timeout: 60000 }),
   tradingview: () => api.get('/indicator/tradingview', { timeout: 60000 }),
-  tradingviewScript: (key: string) =>
-    api.get(`/indicator/tradingview/${encodeURIComponent(key)}`, { timeout: 60000 }),
   symbols: (market: string, q = '', limit = 50) =>
     api.get('/indicator/symbols', { params: { market, q, limit } }),
   custom: (limit = 50, offset = 0, q = '') =>

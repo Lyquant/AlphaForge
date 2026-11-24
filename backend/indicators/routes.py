@@ -778,7 +778,7 @@ def tradingview_catalog():
 
 @router.get("/tradingview/{key}", dependencies=[Depends(require_scope(SCOPE_READ))])
 def tradingview_script(key: str):
-    """One imported script with its Pine source."""
+    """One imported script's metadata (Pine source is not stored)."""
     script = tradingview.get(key)
     if script is None:
         raise HTTPException(status_code=404, detail=f"unknown TradingView script '{key}'")

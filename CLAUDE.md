@@ -122,7 +122,7 @@ PostgreSQL-only scale:
 | Position reservations | `position_reservations`, `trading/reservations.py` | Reserved shares are never sold by a paper step. |
 | Indicator signal alerts | `indicator_alerts`, `indicator_alert_events`, `indicators/alerts.py` | Version-bound single-symbol or universe alerts; 1–4 AND/OR conditions; scheduler and in-app notifications. |
 | User Python scripts | `python_scripts`, `script_runs`, `script_alerts`, `backend/runtime/` | Sandboxed indicator and strategy scripts with versions, validation, activation, backtests and per-run alerts; process isolation by default, optional bubblewrap. |
-| TradingView library | `tradingview_scripts`, `indicators/tradingview.py` | Captured community/built-in catalog (288 scripts) with Pine source; `tradingview_ports.py` maps supported scripts onto built-ins so they can be charted. |
+| TradingView library | `tradingview_scripts`, `indicators/tradingview.py` | Captured community/built-in catalog (288 scripts) metadata only (no Pine source stored); `tradingview_ports.py` maps supported scripts onto built-ins so they can be charted. |
 | Experiment ledger | `experiment_ledger`, `backend/ledger/` | One row per backtest run with human verdict/notes; `make ledger-collect` / `ledger-summary`. |
 | Trading runtime | `scripts/run_trader.py`, `trading/runtime.py` | Enqueues a deduplicated `trading_tick`; workers match orders and plan due instances (`AUTO_PLAN_MODE`, default `paper_pending`). |
 | Instance schedule | `strategy_instances.next_run_at`, `config.schedule_time` | Weekday HH:MM (default 18:30); start pauses/stops the schedule. |
@@ -756,9 +756,10 @@ catalog reads.
 
 A captured catalog of 288 TradingView scripts (community top/trending plus
 built-in lists), seeded on startup into `tradingview_scripts`. The chart's
-`Indicators & strategies` dialog has a `TradingView library` browser that shows
-the Pine source and adds a script when `tradingview_ports.resolve()` maps it to a
-native indicator; otherwise it stays reference-only. `GET
+`Indicators & strategies` dialog has a `TradingView library` browser that lists
+the catalog metadata and adds a script when `tradingview_ports.resolve()` maps it
+to a native indicator; otherwise it stays reference-only. Pine source is neither
+stored nor served. `GET
 /api/indicator/tradingview[/{key}]` exposes the catalog and source.
 
 ### Strategies module — `backend/strategies/`

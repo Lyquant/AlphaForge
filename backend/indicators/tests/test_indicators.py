@@ -239,26 +239,26 @@ def test_tradingview_library_has_every_captured_list():
     popular = ranked["top"]["scripts"]
     assert len({script["key"] for script in popular}) == 50
     assert popular[0]["key"].startswith("tv-")
-    assert popular[0]["has_source"] is True
 
     builtin = ranked["standard"]["scripts"][0]
     assert builtin["key"].startswith("tvb-")
     assert builtin["catalog_kind"] == "standard"
-    assert builtin["has_source"] is False
 
 
-def test_tradingview_script_detail_includes_source():
+def test_tradingview_script_detail_is_metadata_only():
     from backend.indicators import tradingview
 
     script = tradingview.get("tv-supertrend")
     assert script is not None
-    assert "study(" in script["pine_source"]
+    assert script["port_key"] == "supertrend"
+    assert "pine_source" not in script
+    assert "has_source" not in script
     assert tradingview.get("does-not-exist") is None
 
     builtin = tradingview.get("tvb-supertrend")
     assert builtin is not None
     assert builtin["catalog_kind"] == "standard"
-    assert builtin["pine_source"] == ""
+    assert "pine_source" not in builtin
     assert builtin["ranks"] == {"standard": 118}
 
 

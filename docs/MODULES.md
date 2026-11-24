@@ -156,7 +156,7 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 
 当前内置指标：MA、EMA、WMA、BOLL、MACD、RSI、KDJ、WR、CCI、ROC、PSY、MFI、BIAS、ATR、STD、OBV、Volume MA，另有
 Supertrend、Squeeze Momentum 等 TradingView 移植实现。TradingView 社区/内置脚本库（288 条）通过图表内的
-「TradingView library」浏览；可移植的脚本用 `tradingview_ports.py` 映射到原生实现后即可加到图上，其余仅作 Pine 源码参考。
+「TradingView library」浏览；可移植的脚本用 `tradingview_ports.py` 映射到原生实现后即可加到图上，其余仅作元数据参考（不保存 Pine 源码）。
 
 用户也可以用 Python 写指标：`backend/runtime/` 提供沙箱执行、版本、校验、激活与运行告警；图表的
 「Python indicator」按钮打开编辑器，保存并激活后会出现在指标目录与添加弹窗中。

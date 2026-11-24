@@ -757,7 +757,6 @@ CREATE TABLE IF NOT EXISTS tradingview_scripts (
     version        TEXT NOT NULL DEFAULT '',
     image_id       TEXT NOT NULL DEFAULT '',
     url            TEXT NOT NULL DEFAULT '',
-    pine_source    TEXT NOT NULL DEFAULT '',
     catalog_kind   TEXT NOT NULL DEFAULT 'community',
     top_rank       INTEGER,
     trending_rank  INTEGER,
@@ -772,6 +771,7 @@ ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS is_strategy  BOOLEAN NO
 ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS catalog_kind TEXT NOT NULL DEFAULT 'community';
 ALTER TABLE tradingview_scripts ADD COLUMN IF NOT EXISTS builtin_rank INTEGER;
 ALTER TABLE tradingview_scripts ALTER COLUMN access TYPE TEXT USING access::text;
+ALTER TABLE tradingview_scripts DROP COLUMN IF EXISTS pine_source;
 
 -- ── User-authored Python indicators and strategies ──────────────────────────
 -- Source is stored per version; only an `active` version is ever executed, and
@@ -1163,6 +1163,7 @@ SELECT 'inst-' || substr(md5(a.account_id), 1, 10), a.strategy_id,
        CASE WHEN a.status = 'active' THEN 'running' ELSE 'stopped' END, a.account_id
 FROM trade_accounts a
 WHERE a.strategy_id <> '' AND a.instance_id = ''
+  AND a.strategy_id NOT LIKE 'python:%'
 ON CONFLICT DO NOTHING;
 UPDATE trade_accounts a SET instance_id = i.instance_id
 FROM strategy_instances i
@@ -1210,6 +1211,10 @@ WHERE a.instance_id = i.instance_id AND (i.account_id = '' OR i.account_id IS NU
 UPDATE strategy_instances
 SET next_run_at = NOW(), updated_at = NOW()
 WHERE status = 'running' AND next_run_at IS NULL;
+
+-- Python strategies bind to accounts directly, never through a registry instance.
+UPDATE trade_accounts SET instance_id = '' WHERE strategy_id LIKE 'python:%';
+DELETE FROM strategy_instances WHERE source_id LIKE 'python:%';
 
 -- ── Job queue v6: multi-lane durable queue ─────────────────────────────────
 -- One active job per slot is gone; concurrency is now a per-type worker

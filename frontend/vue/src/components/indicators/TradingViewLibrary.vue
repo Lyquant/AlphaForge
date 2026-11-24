@@ -3,11 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import AfModal from '../AfModal.vue'
 import { t } from '../../i18n'
 import { indicatorsApi } from '../../services/indicators'
-import type {
-  TradingViewCatalog,
-  TradingViewScript,
-  TradingViewScriptMeta,
-} from '../../services/indicators'
+import type { TradingViewCatalog, TradingViewScriptMeta } from '../../services/indicators'
 import { useToast } from '../../stores/toast'
 
 const emit = defineEmits<{
@@ -20,8 +16,7 @@ const catalog = ref<TradingViewCatalog | null>(null)
 const loading = ref(false)
 const query = ref('')
 const activeList = ref('top')
-const detail = ref<TradingViewScript | null>(null)
-const detailLoading = ref(false)
+const detail = ref<TradingViewScriptMeta | null>(null)
 
 const lists = computed(() => catalog.value?.lists || [])
 
@@ -47,16 +42,8 @@ async function load() {
   }
 }
 
-async function selectRow(row: TradingViewScriptMeta) {
-  detailLoading.value = true
-  detail.value = null
-  try {
-    detail.value = (await indicatorsApi.tradingviewScript(row.key)) as unknown as TradingViewScript
-  } catch {
-    detail.value = null
-  } finally {
-    detailLoading.value = false
-  }
+function selectRow(row: TradingViewScriptMeta) {
+  detail.value = row
 }
 
 function add(row: TradingViewScriptMeta) {
@@ -115,15 +102,16 @@ onMounted(() => {
       </div>
 
       <div class="tv-detail">
-        <div v-if="!detail && !detailLoading" class="sub">
-          {{ t('Pick a script to read its Pine source.') }}
+        <div v-if="!detail" class="sub">
+          {{ t('Select a script to add it to the chart.') }}
         </div>
-        <div v-else-if="detailLoading" class="sub">{{ t('Loading…') }}</div>
-        <template v-else-if="detail">
+        <template v-else>
           <div class="tv-detail-head">
             <div>
               <div class="tv-title">{{ detail.name }}</div>
-              <div class="sub">{{ detail.author }} · {{ detail.lists.join(', ') }}</div>
+              <div class="sub">
+                {{ detail.author }} · {{ detail.lists.join(', ') }} · ♥ {{ detail.likes }}
+              </div>
             </div>
             <button
               v-if="detail.computable && detail.port_key"
@@ -134,8 +122,7 @@ onMounted(() => {
             </button>
             <span v-else class="badge gray">{{ t('Reference only') }}</span>
           </div>
-          <pre v-if="detail.pine_source" class="tv-source mono">{{ detail.pine_source }}</pre>
-          <div v-else class="sub">{{ t('Only metadata was captured for this built-in script.') }}</div>
+          <div class="sub">{{ t('Only metadata is stored for this script.') }}</div>
         </template>
       </div>
     </div>
@@ -163,5 +150,4 @@ onMounted(() => {
 .tv-detail { overflow: auto; border-left: 1px solid var(--border); padding-left: 10px; }
 .tv-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .tv-title { font-size: 12px; font-weight: 600; }
-.tv-source { white-space: pre-wrap; font-size: 10px; line-height: 1.5; background: #0f172a; color: #e2e8f0; padding: 8px; border-radius: 6px; margin: 0; }
 </style>
