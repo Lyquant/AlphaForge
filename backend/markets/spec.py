@@ -27,10 +27,11 @@ from dataclasses import dataclass, field
 # Canonical intervals, shortest first. Storage supports all of them; a market
 # advertises the subset it can currently deliver in ``available_intervals``.
 INTERVALS = ("1m", "5m", "15m", "30m", "1H", "4H", "1d", "1w")
+EASTMONEY_INTERVALS = ("1m", "5m", "15m", "30m", "1H", "1d")
 
 MARKET_TYPES = ("spot", "swap", "future")
 
-SOURCE_QLIB = "qlib"  # external read-only daily_bar (A-share)
+SOURCE_DAILY_BAR = "daily_bar"  # 17-field back-adjusted store (A-share daily)
 SOURCE_BARS = "market_bars"  # AlphaForge's own multi-asset store
 
 LIVE = "live"  # data flows today
@@ -141,12 +142,14 @@ REGISTRY: dict[str, MarketSpec] = {
         currency="CNY",
         timezone="Asia/Shanghai",
         status=LIVE,
-        data_source=SOURCE_QLIB,
+        data_source=SOURCE_DAILY_BAR,
         exchanges=(
             Exchange("XSHG", "Shanghai"),
             Exchange("XSHE", "Shenzhen"),
             Exchange("BSE", "Beijing"),
         ),
+        intervals=EASTMONEY_INTERVALS,
+        available_intervals=EASTMONEY_INTERVALS,
         fields=_CN_FIELDS,
         symbol_regex=r"^[0-9]{6}\.(SH|SZ|BJ)$",
         symbol_example="600000.SH",
@@ -163,7 +166,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "slippage_bps": 10.0,
         },
         providers=("baostock", "tushare"),
-        note="Served from the external qlib_cn store; the app keeps it read-only.",
+        note="Served from the daily_bar store; the app reads it only.",
     ),
     "us": MarketSpec(
         key="us",
@@ -178,6 +181,8 @@ REGISTRY: dict[str, MarketSpec] = {
             Exchange("NYSE", "NYSE"),
             Exchange("AMEX", "NYSE American"),
         ),
+        intervals=EASTMONEY_INTERVALS,
+        available_intervals=EASTMONEY_INTERVALS,
         fields=_EQUITY_FIELDS,
         symbol_regex=r"^[A-Z0-9][A-Z0-9.\-]{0,9}$",
         symbol_example="AAPL",
@@ -198,9 +203,11 @@ REGISTRY: dict[str, MarketSpec] = {
         asset_class="equity",
         currency="HKD",
         timezone="Asia/Hong_Kong",
-        status=PLANNED,
+        status=INGESTIBLE,
         data_source=SOURCE_BARS,
         exchanges=(Exchange("XHKG", "Hong Kong"),),
+        intervals=EASTMONEY_INTERVALS,
+        available_intervals=EASTMONEY_INTERVALS,
         fields=_EQUITY_FIELDS,
         symbol_regex=r"^[0-9]{5}\.HK$",
         symbol_example="00700.HK",
@@ -212,8 +219,8 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 10.0,
             "slippage_bps": 10.0,
         },
-        providers=(),
-        note="No provider wired yet.",
+        providers=("eastmoney",),
+        note="Daily bars via Eastmoney public klines; no realtime HK feed is required.",
     ),
     "crypto": MarketSpec(
         key="crypto",
@@ -221,11 +228,11 @@ REGISTRY: dict[str, MarketSpec] = {
         asset_class="crypto",
         currency="USDT",
         timezone="UTC",
-        status=PLANNED,
+        status=INGESTIBLE,
         data_source=SOURCE_BARS,
-        exchanges=(Exchange("BINANCE", "Binance"), Exchange("OKX", "OKX")),
+        exchanges=(Exchange("BINANCE", "Binance"), Exchange("GATE", "Gate.io")),
         intervals=INTERVALS,
-        available_intervals=(),
+        available_intervals=INTERVALS,
         market_types=("spot", "swap"),
         fields=("open", "high", "low", "close", "volume", "amount"),
         symbol_regex=r"^[A-Z0-9]{2,10}/[A-Z0-9]{2,10}$",
@@ -239,8 +246,8 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 0.0,
             "slippage_bps": 5.0,
         },
-        providers=("binance", "okx"),
-        note="Exchange endpoints are blocked from this network; no data until that changes.",
+        providers=("binance", "gate"),
+        note="Public Binance market data via data-api.binance.vision; Gate.io is the fallback. No API key needed.",
     ),
     "forex": MarketSpec(
         key="forex",
@@ -252,7 +259,7 @@ REGISTRY: dict[str, MarketSpec] = {
         data_source=SOURCE_BARS,
         exchanges=(Exchange("FX", "Interbank"),),
         intervals=INTERVALS,
-        available_intervals=("1d",),
+        available_intervals=EASTMONEY_INTERVALS,
         market_types=("spot",),
         fields=_PRICE_FIELDS,
         symbol_regex=r"^[A-Z]{6}$",
@@ -282,7 +289,7 @@ REGISTRY: dict[str, MarketSpec] = {
             Exchange("CBOT", "CBOT"),
         ),
         intervals=INTERVALS,
-        available_intervals=("1d",),
+        available_intervals=EASTMONEY_INTERVALS,
         market_types=("future",),
         fields=("open", "high", "low", "close", "volume", "amount"),
         symbol_regex=r"^[A-Z0-9]{2,12}$",
@@ -297,6 +304,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "slippage_bps": 5.0,
         },
         providers=("eastmoney",),
+        universes=("all", "metals"),
         note="Covers metals and energy continuous contracts (COMEX/NYMEX).",
     ),
 }
@@ -322,8 +330,8 @@ def market_keys() -> list[str]:
 
 def check_interval(market: str, interval: str) -> str:
     spec = get_market(market)
-    if interval not in spec.intervals:
-        raise MarketError(f"interval '{interval}' is not valid for {spec.label}")
+    if interval not in spec.available_intervals:
+        raise MarketError(f"interval '{interval}' is not available for {spec.label}")
     return interval
 
 
@@ -371,6 +379,7 @@ __all__ = [
     "DEFAULT_MARKET",
     "Exchange",
     "INGESTIBLE",
+    "EASTMONEY_INTERVALS",
     "INTERVALS",
     "LIVE",
     "MARKET_TYPES",
@@ -379,7 +388,7 @@ __all__ = [
     "PLANNED",
     "REGISTRY",
     "SOURCE_BARS",
-    "SOURCE_QLIB",
+    "SOURCE_DAILY_BAR",
     "available_fields",
     "bars_per_year",
     "check_interval",

@@ -1,11 +1,11 @@
-"""Seed the csi300 membership table from a Qlib-format instruments file.
+"""Seed the csi300 membership table from a tab-separated instruments file.
 
 Usage:
     PYTHONPATH=. .venv/bin/python scripts/seed_market_membership.py \
-        --csi300 /path/to/qlib_cn/instruments/csi300.txt
+        --csi300 /path/to/csi300.txt
 
 The file is tab-separated: ts_code, in_date, out_date. It is read once here;
-the running service only reads `market_membership`.
+the running service only reads `universe_membership`.
 """
 
 from __future__ import annotations
@@ -27,11 +27,30 @@ def parse_line(line: str) -> tuple[str, date, date | None] | None:
     return code, in_date, out_date
 
 
+def seed_rows(
+    rows: list[tuple[str, date, date | None]], universe: str, source: str
+) -> int:
+    """Write membership rows for the A-share market (idempotent)."""
+    from backend.core.db import execute_values, transaction
+
+    with transaction() as conn:
+        execute_values(
+            conn.cursor(),
+            "INSERT INTO universe_membership "
+            "(market, universe, symbol, in_date, out_date, source) "
+            "VALUES %s "
+            "ON CONFLICT (market, universe, symbol, in_date) DO UPDATE SET "
+            "out_date=EXCLUDED.out_date, source=EXCLUDED.source",
+            [("cn_a", universe, code, in_date, out_date, source) for code, in_date, out_date in rows],
+        )
+    return len(rows)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Seed csi300 membership")
     parser.add_argument("--csi300", required=True, help="Path to csi300.txt")
     parser.add_argument("--market", default="csi300")
-    parser.add_argument("--source", default="qlib_csi300_static")
+    parser.add_argument("--source", default="csi300_static")
     args = parser.parse_args(argv)
 
     path = Path(args.csi300)
@@ -44,23 +63,15 @@ def main(argv: list[str]) -> int:
         print("error: no membership rows found", file=sys.stderr)
         return 1
 
-    from backend.core.db import close, execute_values, init_pool, init_schema, transaction
+    from backend.core.db import close, init_pool, init_schema
 
     try:
         init_pool()
         if not init_schema():
             print("error: could not initialize the metadata schema", file=sys.stderr)
             return 1
-        with transaction() as conn:
-            execute_values(
-                conn.cursor(),
-                "INSERT INTO market_membership (market, ts_code, in_date, out_date, source) "
-                "VALUES %s "
-                "ON CONFLICT (market, ts_code, in_date) DO UPDATE SET "
-                "out_date=EXCLUDED.out_date, source=EXCLUDED.source",
-                [(args.market, code, in_date, out_date, args.source) for code, in_date, out_date in rows],
-            )
-        print(f"seeded {len(rows)} rows into market_membership ({args.market})")
+        seed_rows(rows, args.market, args.source)
+        print(f"seeded {len(rows)} rows into universe_membership ({args.market})")
         return 0
     finally:
         close()

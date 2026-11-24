@@ -7,7 +7,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from backend.auth_tokens import SCOPE_READ, SCOPE_REGISTER, require_scope
+from backend.auth_tokens import SCOPE_FACTOR_WRITE, SCOPE_READ, require_scope
 from backend.core.db import execute, execute_one, query
 from backend.core.market_db import init_market_pool, is_available
 from backend.factors.engine.compute import (
@@ -91,7 +91,7 @@ def compute_all(
     start_date: str = "",
     end_date: str = "",
     with_analysis: bool = False,
-    _=Depends(require_scope(SCOPE_REGISTER)),
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
 ):
     job = _start_job("all", market, universe, interval, "", start_date, end_date, with_analysis)
     return {"status": "started", "job_id": job["id"]}
@@ -106,7 +106,7 @@ def compute_single(
     start_date: str = "",
     end_date: str = "",
     with_analysis: bool = False,
-    _=Depends(require_scope(SCOPE_REGISTER)),
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
 ):
     row = execute_one(
         "SELECT expression FROM factor_registry WHERE factor_name=%s AND deleted_at IS NULL",
@@ -142,7 +142,7 @@ def compute_missing(
 
 
 @router.post("/compute/cancel")
-def cancel_compute(_=Depends(require_scope(SCOPE_REGISTER))):
+def cancel_compute(_=Depends(require_scope(SCOPE_FACTOR_WRITE))):
     job = cancel_active()
     if not job:
         raise HTTPException(status_code=400, detail="No running compute")
@@ -180,7 +180,7 @@ def get_compute_job(job_id: str, _=Depends(require_scope(SCOPE_READ))):
 
 
 @router.delete("/compute/jobs/{job_id}")
-def delete_compute_job(job_id: str, _=Depends(require_scope(SCOPE_REGISTER))):
+def delete_compute_job(job_id: str, _=Depends(require_scope(SCOPE_FACTOR_WRITE))):
     reclaim_stale()
     changed = execute(
         "DELETE FROM compute_jobs WHERE id=%s AND status NOT IN ('queued','running')",

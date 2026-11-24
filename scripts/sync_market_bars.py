@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 from backend.core.db import init_pool, init_schema
 from backend.markets import instruments, spec, store, universes
-from backend.markets.providers import eastmoney
+from backend.markets.providers import binance, eastmoney
 
 
 def _parse_date(value: str | None, fallback: date) -> date:
@@ -24,7 +24,7 @@ def _parse_date(value: str | None, fallback: date) -> date:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--market", required=True, help="us | forex | futures")
+    parser.add_argument("--market", required=True, help="us | forex | futures | crypto")
     parser.add_argument("--symbols", default="", help="comma-separated symbols")
     parser.add_argument("--universe", default="", help="sync a named universe instead")
     parser.add_argument("--interval", default="1d")
@@ -38,7 +38,11 @@ def main() -> int:
     if market.key == "cn_a":
         print("cn_a syncs through the Data module, not this script", file=sys.stderr)
         return 2
-    if market.providers and "eastmoney" not in market.providers:
+    if market.key == "crypto":
+        provider = "binance"
+    elif "eastmoney" in market.providers:
+        provider = "eastmoney"
+    else:
         print(f"{market.key} has no provider on this machine", file=sys.stderr)
         return 2
 
@@ -46,7 +50,10 @@ def main() -> int:
     init_schema()
 
     if args.list:
-        rows = eastmoney.list_instruments(market.key, limit=args.limit)
+        if provider == "binance":
+            rows = binance.list_instruments(limit=args.limit)
+        else:
+            rows = eastmoney.list_instruments(market.key, limit=args.limit)
         written = instruments.upsert_instruments(rows)
         print(f"seeded {written} {market.label} instruments")
         return 0
@@ -69,10 +76,16 @@ def main() -> int:
         record = instruments.get_instrument(market.key, symbol)
         meta = (record or {}).get("meta") or {}
         exchange_id = (record or {}).get("exchange_id") or ""
-        secid = eastmoney.secid_for(market.key, symbol, exchange_id, meta)
+        secid = ""
         try:
-            frame = eastmoney.fetch_daily(secid, start, end)
-        except eastmoney.ProviderError as exc:
+            if provider == "binance":
+                pair = binance.exchange_symbol(symbol)
+                secid = pair
+                frame = binance.fetch_daily(pair, start, end, interval=args.interval)
+            else:
+                secid = eastmoney.secid_for(market.key, symbol, exchange_id, meta)
+                frame = eastmoney.fetch_daily(secid, start, end)
+        except (eastmoney.ProviderError, binance.BinanceError) as exc:
             failed += 1
             print(f"  {symbol}: {exc}", file=sys.stderr)
             continue
@@ -105,12 +118,16 @@ def main() -> int:
                         "symbol": symbol,
                         "exchange_id": exchange_id,
                         "currency": market.currency,
-                        "source": "eastmoney",
-                        "meta": {"eastmoney_secid": secid},
+                        "source": provider,
+                        "meta": (
+                            {"binance_symbol": secid}
+                            if provider == "binance"
+                            else {"eastmoney_secid": secid}
+                        ),
                     }
                 ]
             )
-        written += store.upsert_bars(rows, source="eastmoney")
+        written += store.upsert_bars(rows, source=provider)
         print(f"  {symbol}: {len(rows)} bars")
 
     print(

@@ -11,7 +11,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -37,15 +37,26 @@ PORT = int(os.getenv("DASHBOARD_PORT", "8200"))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from backend.core.config import app_env, schema_auto_init, validate_startup
     from backend.core.db import close, init_pool, init_schema
     from backend.core.market_db import close_market_pool, init_market_pool
 
+    problems = validate_startup()
+    if problems:
+        message = "Refusing to start: " + "; ".join(problems)
+        logger.error(message)
+        raise RuntimeError(message)
+    logger.info("Starting AlphaForge in %s mode", app_env())
+
     try:
         init_pool()
-        if init_schema():
-            logger.info("PostgreSQL initialized and ready")
+        if schema_auto_init():
+            if init_schema():
+                logger.info("PostgreSQL initialized and ready")
+            else:
+                logger.error("PostgreSQL schema initialization failed")
         else:
-            logger.error("PostgreSQL schema initialization failed")
+            logger.info("Schema auto-init disabled; expecting scripts/migrate.py")
     except Exception as e:
         logger.error("PostgreSQL unavailable: %s", e)
 
@@ -67,11 +78,43 @@ async def lifespan(app: FastAPI):
         logger.warning("Broker seed skipped: %s", e)
 
     try:
+        from backend.markets.quotes import seed_defaults as seed_quote_feeds
+
+        seeded = seed_quote_feeds()
+        if seeded:
+            logger.info("Seeded %s default quote feeds", seeded)
+    except Exception as e:
+        logger.warning("Quote feed seed skipped: %s", e)
+
+    try:
+        from backend.markets.history import seed_defaults as seed_history_feeds
+
+        seeded = seed_history_feeds()
+        if seeded:
+            logger.info("Seeded %s default history feeds", seeded)
+    except Exception as e:
+        logger.warning("History feed seed skipped: %s", e)
+
+    try:
         from backend.datafeed.scheduler import SCHEDULER
 
         SCHEDULER.start()
     except Exception as e:
         logger.warning("Data scheduler unavailable: %s", e)
+
+    try:
+        from backend.core.retention import start_thread as start_retention
+
+        start_retention()
+    except Exception as e:
+        logger.warning("Retention thread unavailable: %s", e)
+
+    try:
+        from backend.indicators.alerts import start_scheduler as start_alert_scheduler
+
+        start_alert_scheduler()
+    except Exception as e:
+        logger.warning("Indicator alert scheduler unavailable: %s", e)
 
     logger.info("AlphaForge Dashboard started")
     yield
@@ -120,17 +163,28 @@ app.add_middleware(
 )
 
 # ── Request ID Middleware ──
-# Injects X-Request-ID into every request and logs it.
+# Injects X-Request-ID into every request and logs it. Registered last so it is
+# the outermost middleware: auth and rate-limit denials carry the id too.
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        from backend.core.logging import generate_request_id
-        rid = generate_request_id()
-        response = await call_next(request)
+        from backend.core.logging import generate_request_id, set_request_id
+
+        rid = (request.headers.get("X-Request-ID") or "").strip()
+        if rid:
+            token = set_request_id(rid)
+        else:
+            rid = generate_request_id()
+            token = None
+        try:
+            response = await call_next(request)
+        finally:
+            if token is not None:
+                from backend.core.logging import request_id_ctx
+
+                request_id_ctx.reset(token)
         response.headers["X-Request-ID"] = rid
         return response
-
-app.add_middleware(RequestIDMiddleware)
 
 # ── Token Auth Middleware ──
 # Per-project API tokens. REQUIRE_API_TOKEN=false (default): middleware is
@@ -152,7 +206,7 @@ logger.info(
 # ── Rate Limiting Middleware ──
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Simple in-memory rate limiter for all API endpoints.
+    """Rate limiter; in-process by default, PostgreSQL-backed when configured.
 
     Limits:
     - Write endpoints (POST/PUT/DELETE/PATCH): 60 req/min
@@ -161,64 +215,65 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     WRITE_LIMIT = 60
     READ_LIMIT = 300
-    WINDOW = 60  # seconds
-    MAX_KEYS = 10_000  # Cap memory usage
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._requests: dict[str, list[float]] = {}
-        import time
-        self._time = time.time
-
-    def _cleanup(self):
-        """Remove expired keys to cap memory usage."""
-        now = self._time()
-        cutoff = now - self.WINDOW
-        expired = [k for k, v in self._requests.items() if not v or max(v) < cutoff]
-        for k in expired:
-            del self._requests[k]
-        # If still too many, evict oldest
-        if len(self._requests) > self.MAX_KEYS:
-            by_oldest = sorted(self._requests.keys(), key=lambda k: min(self._requests[k], default=now))
-            to_evict = len(self._requests) - self.MAX_KEYS
-            for k in by_oldest[:to_evict]:
-                del self._requests[k]
+    WINDOW = 60
 
     async def dispatch(self, request: Request, call_next):
-        ip = request.client.host if request.client else "unknown"
         path = request.url.path
-        method = request.method
-
-        # Skip non-API paths
         if not path.startswith("/api/"):
             return await call_next(request)
+        if path in ("/api/system/ready", "/api/system/metrics"):
+            return await call_next(request)
 
-        key = f"{ip}:{method}:{path}"
-        now = self._time()
+        from backend.auth_tokens import request_identity
+        from backend.core.logging import get_request_id
+        from backend.core.ratelimit import check
 
-        # Periodic cleanup to cap memory usage
-        if len(self._requests) > self.MAX_KEYS // 2:
-            self._cleanup()
-
-        # Clean old entries
-        if key in self._requests:
-            self._requests[key] = [t for t in self._requests[key] if t > now - self.WINDOW]
-        else:
-            self._requests[key] = []
-
-        limit = self.WRITE_LIMIT if method in ("POST", "PUT", "DELETE", "PATCH") else self.READ_LIMIT
-
-        if len(self._requests[key]) >= limit:
+        try:
+            ident = request_identity(request)
+        except Exception:  # noqa: BLE001 - a token-store outage must not 500 every request
+            ident = None
+        project = (ident.project_name if ident else "") or "anonymous"
+        ip = request.client.host if request.client else "unknown"
+        if os.getenv("TRUST_PROXY_HEADERS", "false").lower() in ("1", "true", "yes"):
+            forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            if forwarded:
+                ip = forwarded
+        bucket = "|".join(path.split("/")[:3])
+        write = request.method in ("POST", "PUT", "DELETE", "PATCH")
+        limit = self.WRITE_LIMIT if write else self.READ_LIMIT
+        # Reads and writes share a path prefix; separate counters so busy quote
+        # polling cannot exhaust the much smaller write allowance.
+        allowed, _count = check(
+            f"{project}:{ip}:{bucket}:{'w' if write else 'r'}", limit, self.WINDOW
+        )
+        if not allowed:
             return JSONResponse(
                 status_code=429,
                 content={"detail": f"Rate limit exceeded. Max {limit} requests per {self.WINDOW}s."},
-                headers={"Retry-After": str(self.WINDOW)},
+                headers={
+                    "Retry-After": str(self.WINDOW),
+                    "X-Request-ID": get_request_id(),
+                },
             )
-
-        self._requests[key].append(now)
         return await call_next(request)
 
+
+class MetricsMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        import time
+
+        from backend.core.metrics import observe
+
+        started = time.perf_counter()
+        response = await call_next(request)
+        route = request.scope.get("route")
+        template = getattr(route, "path", None) or "unmatched"
+        observe(request.method, template, response.status_code, time.perf_counter() - started)
+        return response
+
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(MetricsMiddleware)
+app.add_middleware(RequestIDMiddleware)
 logger.info("Rate limiting enabled (write: 60/min, read: 300/min)")
 
 
@@ -301,7 +356,61 @@ def ready():
         **({"error": market["error"]} if market.get("error") else {}),
     }
 
+    try:
+        from backend.core.schema_version import SCHEMA_VERSION, current_version
+
+        current = current_version()
+        checks["schema"] = {
+            "status": "ok" if current == SCHEMA_VERSION else "degraded",
+            "current": current,
+            "expected": SCHEMA_VERSION,
+        }
+    except Exception as e:  # noqa: BLE001
+        checks["schema"] = {"status": "down", "error": str(e)}
+
+    if os.getenv("WORKER_MODE", "inline").strip().lower() == "external":
+        try:
+            from backend.core.jobs import worker_status
+
+            workers = worker_status()
+            fresh = [
+                worker
+                for worker in workers
+                if worker.get("age_seconds") is not None
+                and float(worker["age_seconds"]) <= 120
+            ]
+            covered: set[str] = set()
+            for worker in fresh:
+                covered.update(
+                    part.strip()
+                    for part in str(worker.get("types") or "").split(",")
+                    if part.strip()
+                )
+                if worker.get("role"):
+                    covered.add(str(worker["role"]))
+            required = [
+                part.strip()
+                for part in os.getenv("WORKER_REQUIRED_TYPES", "backtest").split(",")
+                if part.strip()
+            ]
+            missing = [job_type for job_type in required if job_type not in covered]
+            checks["worker"] = {
+                "status": "ok" if fresh and not missing else "down",
+                "count": len(fresh),
+                "required_types": required,
+                "missing_types": missing,
+                "last_poll_age_seconds": (
+                    float(fresh[0]["age_seconds"]) if fresh else None
+                ),
+            }
+        except Exception as e:  # noqa: BLE001
+            checks["worker"] = {"status": "down", "error": str(e)}
+
     ready_ok = checks["database"].get("status") == "ok"
+    if checks["schema"].get("status") != "ok":
+        ready_ok = False
+    if checks.get("worker", {}).get("status") == "down":
+        ready_ok = False
     payload = {
         "status": "ok" if ready_ok else "degraded",
         "version": "2.0.0",
@@ -363,12 +472,24 @@ try:
 except ImportError as e:
     logger.warning(f"Trading routes not available: {e}")
 
+try:
+    from backend.agent.routes import router as agent_router
+    app.include_router(agent_router)
+except ImportError as e:
+    logger.warning(f"Agent routes not available: {e}")
+
 # System monitoring API
 try:
     from backend.system.routes import router as system_router
     app.include_router(system_router)
 except ImportError as e:
     logger.warning(f"System routes not available: {e}")
+
+try:
+    from backend.system.search import router as search_router
+    app.include_router(search_router)
+except ImportError as e:
+    logger.warning(f"Search routes not available: {e}")
 
 # System health monitor
 try:
@@ -384,14 +505,48 @@ try:
 except ImportError as e:
     logger.warning(f"System settings routes not available: {e}")
 
+# Cross-module job queue (Task Center)
+try:
+    from backend.core.job_routes import router as jobs_router
+    app.include_router(jobs_router)
+except ImportError as e:
+    logger.warning(f"Job routes not available: {e}")
+
 
 # ═══════════════════════════════════════════════════════════
 # SPA Fallback — must be AFTER all API routes
 # ═══════════════════════════════════════════════════════════
 
+
+def _route_paths(routes) -> set[str]:
+    """Collect paths from FastAPI's lazily included routers too."""
+    paths: set[str] = set()
+    for route in routes:
+        path = getattr(route, "path", None)
+        if path:
+            paths.add(path)
+        nested = getattr(route, "original_router", None)
+        if nested is not None:
+            paths.update(_route_paths(getattr(nested, "routes", [])))
+    return paths
+
+
+_ROUTE_PATHS = _route_paths(app.router.routes)
+
+
 @app.get("/{path:path}")
-async def spa_fallback(path: str):
-    if path.startswith("api/") or path.startswith("assets/"):
+async def spa_fallback(path: str, request: Request):
+    if path.startswith("assets/"):
+        raise HTTPException(status_code=404)
+    if path.startswith("api/"):
+        # The catch-all otherwise swallows Starlette's slash redirect for
+        # collection endpoints such as /api/jobs and /api/strategy.
+        target = "/" + path + "/"
+        if target in _ROUTE_PATHS:
+            query = request.url.query
+            return RedirectResponse(
+                target + (f"?{query}" if query else ""), status_code=307
+            )
         raise HTTPException(status_code=404)
     vue_index = vue_dist / "index.html"
     if vue_index.exists():

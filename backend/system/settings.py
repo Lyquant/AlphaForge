@@ -64,14 +64,23 @@ _DEFAULT_SYSTEM: dict[str, Any] = {
 }
 
 _DEFAULT_DATA: dict[str, Any] = {
-    "providers": {"primary": "baostock", "fallback": "tushare"},
-    "schedule": {"enabled": True, "time": "18:20"},
+    "providers": {
+        "primary": "baostock",
+        "fallback": "tushare",
+        "enabled": ["baostock", "tushare"],
+    },
+    "schedule": {"enabled": True, "time": "18:20", "max_concurrency": 1},
     "sync": {
         "datasets": ["daily", "adj_factor", "daily_basic", "trade_cal", "stock_basic",
                      "namechange", "index_daily"],
+        "lookback_days": 30,
+        "batch_size": 200,
         "overlap_days": 30,
     },
-    "market": {"benchmark": "000300.SH"},
+    "market": {
+        "benchmark": "000300.SH",
+        "universes": ["all", "stocks", "csi300"],
+    },
 }
 
 _DEFAULTS = {

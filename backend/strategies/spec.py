@@ -9,7 +9,7 @@ once in the registry with its parameters versioned.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from backend.factors.engine.errors import ExpressionError
 from backend.factors.engine.parser import compile_expression
@@ -18,6 +18,7 @@ DIRECTIONS = ("higher_is_long", "lower_is_long")
 REBALANCES = ("daily", "weekly", "monthly")
 SELECTION_MODES = ("top_n", "quantile")
 WEIGHTINGS = ("equal", "score", "inverse_vol")
+ENGINES = ("expression", "code", "pool")
 
 LOT_SIZE = 100
 
@@ -69,6 +70,7 @@ class Constraints:
     max_weight: float = 0.1
     max_holdings: int = 50
     min_amount: float = 0.0
+    max_sector_weight: float = 1.0
     skip_limit_moved: bool = True
 
     def validate(self) -> None:
@@ -78,6 +80,8 @@ class Constraints:
             raise StrategyError("constraints.max_holdings must be at least 1")
         if float(self.min_amount) < 0:
             raise StrategyError("constraints.min_amount must not be negative")
+        if not 0 < float(self.max_sector_weight) <= 1:
+            raise StrategyError("constraints.max_sector_weight must be within (0, 1]")
 
 
 @dataclass
@@ -118,6 +122,7 @@ class StrategySpec:
     market: str = "cn_a"
     universe: str = "stocks"
     interval: str = "1d"
+    benchmark: str = ""
     factor_name: str = ""
     direction: str = "higher_is_long"
     rebalance: str = "weekly"
@@ -125,16 +130,42 @@ class StrategySpec:
     weighting: str = "equal"
     constraints: Constraints = field(default_factory=Constraints)
     cost_model: CostModel = field(default_factory=CostModel)
+    engine: str = "expression"
+    code: str = ""
+    code_hash: str = ""
+    manifest: dict = field(default_factory=dict)
+    params: dict = field(default_factory=dict)
+    factor_pool_id: str = ""
+    factor_pool_version: int = 0
 
     def validate(self) -> None:
         if not self.name.strip():
             raise StrategyError("strategy name must not be empty")
-        if not self.expression.strip():
-            raise StrategyError("strategy expression must not be empty")
-        try:
-            compile_expression(self.expression)
-        except ExpressionError as exc:
-            raise StrategyError(f"invalid expression: {exc}") from exc
+        if self.engine not in ENGINES:
+            raise StrategyError(f"engine must be one of {list(ENGINES)}")
+        if self.engine == "code":
+            from backend.strategies.code_runtime import validate_code
+
+            if not self.code.strip():
+                raise StrategyError("strategy code must not be empty")
+            issues = validate_code(self.code)
+            if issues:
+                first = issues[0]
+                raise StrategyError(
+                    f"line {first['line']}: {first['message']}"
+                )
+            if not self.manifest:
+                raise StrategyError("strategy code has not been compiled")
+        elif self.engine == "pool":
+            if not self.factor_pool_id.strip():
+                raise StrategyError("a pool strategy needs factor_pool_id")
+        else:
+            if not self.expression.strip():
+                raise StrategyError("strategy expression must not be empty")
+            try:
+                compile_expression(self.expression)
+            except ExpressionError as exc:
+                raise StrategyError(f"invalid expression: {exc}") from exc
         if self.direction not in DIRECTIONS:
             raise StrategyError(f"direction must be one of {list(DIRECTIONS)}")
         if self.rebalance not in REBALANCES:
@@ -144,6 +175,8 @@ class StrategySpec:
         from backend.markets import spec as market_spec
         from backend.markets import universes
 
+        if self.interval != "1d":
+            raise StrategyError("strategies and backtests currently run on daily bars only")
         try:
             market_spec.check_interval(market_spec.get_market(self.market).key, self.interval)
         except market_spec.MarketError as exc:
@@ -155,6 +188,63 @@ class StrategySpec:
         self.selection.validate()
         self.constraints.validate()
         self.cost_model.validate()
+
+    def with_overrides(self, overrides: dict | None) -> StrategySpec:
+        """Return a validated copy with grid/parameter overrides applied.
+
+        Supported keys: ``top_n``, ``quantile``, ``selection_mode``,
+        ``weighting``, ``direction``, ``rebalance``, ``max_weight``,
+        ``max_holdings``, ``min_amount``, ``skip_limit_moved`` and
+        ``params.<name>`` for code strategies.
+        """
+        overrides = dict(overrides or {})
+        if not overrides:
+            return self
+        if self.engine == "code":
+            invalid = [key for key in overrides if not key.startswith("params.")]
+            if invalid:
+                raise StrategyError(
+                    "code strategies only accept 'params.<name>' overrides; "
+                    f"got {invalid}"
+                )
+        selection = replace(self.selection)
+        constraints = replace(self.constraints)
+        params = dict(self.params)
+        simple: dict = {}
+        for key, value in overrides.items():
+            if key.startswith("params."):
+                params[key[len("params."):]] = value
+            elif key == "top_n":
+                selection.top_n = int(value)
+            elif key == "quantile":
+                selection.quantile = float(value)
+            elif key == "selection_mode":
+                selection.mode = str(value)
+            elif key == "weighting":
+                simple["weighting"] = str(value)
+            elif key == "direction":
+                simple["direction"] = str(value)
+            elif key == "rebalance":
+                simple["rebalance"] = str(value)
+            elif key == "max_weight":
+                constraints.max_weight = float(value)
+            elif key == "max_holdings":
+                constraints.max_holdings = int(value)
+            elif key == "min_amount":
+                constraints.min_amount = float(value)
+            elif key == "skip_limit_moved":
+                constraints.skip_limit_moved = bool(value)
+            else:
+                raise StrategyError(f"unknown override '{key}'")
+        spec = replace(
+            self,
+            selection=selection,
+            constraints=constraints,
+            params=params,
+            **simple,
+        )
+        spec.validate()
+        return spec
 
     # ── serialization ────────────────────────────────────────────────
 
@@ -173,6 +263,13 @@ class StrategySpec:
             "weighting": self.weighting,
             "constraints": asdict(self.constraints),
             "cost_model": asdict(self.cost_model),
+            "engine": self.engine,
+            "code": self.code,
+            "code_hash": self.code_hash,
+            "manifest": self.manifest,
+            "params": self.params,
+            "factor_pool_id": self.factor_pool_id,
+            "factor_pool_version": self.factor_pool_version,
         }
 
     @classmethod
@@ -187,6 +284,7 @@ class StrategySpec:
             market=str(payload.get("market") or "cn_a"),
             universe=str(payload.get("universe") or "stocks"),
             interval=str(payload.get("interval") or "1d"),
+            benchmark=str(payload.get("benchmark") or "").strip(),
             factor_name=str(payload.get("factor_name") or ""),
             direction=str(payload.get("direction") or "higher_is_long"),
             rebalance=str(payload.get("rebalance") or "weekly"),
@@ -200,6 +298,7 @@ class StrategySpec:
                 max_weight=_float_or(constraints.get("max_weight"), 0.1),
                 max_holdings=_int_or(constraints.get("max_holdings"), 50),
                 min_amount=_float_or(constraints.get("min_amount"), 0.0),
+                max_sector_weight=_float_or(constraints.get("max_sector_weight"), 1.0),
                 skip_limit_moved=bool(constraints.get("skip_limit_moved", True)),
             ),
             cost_model=CostModel(
@@ -208,6 +307,13 @@ class StrategySpec:
                 stamp_duty_bps=_float_or(cost_model.get("stamp_duty_bps"), 5.0),
                 slippage_bps=_float_or(cost_model.get("slippage_bps"), 10.0),
             ),
+            engine=str(payload.get("engine") or "expression"),
+            code=str(payload.get("code") or ""),
+            code_hash=str(payload.get("code_hash") or ""),
+            manifest=dict(payload.get("manifest") or {}),
+            params=dict(payload.get("params") or {}),
+            factor_pool_id=str(payload.get("factor_pool_id") or ""),
+            factor_pool_version=_int_or(payload.get("factor_pool_version"), 0),
         )
 
 
@@ -216,6 +322,7 @@ SPEC_SCHEMA: dict = {
     "rebalances": list(REBALANCES),
     "selection_modes": list(SELECTION_MODES),
     "weightings": list(WEIGHTINGS),
+    "engines": list(ENGINES),
     "defaults": StrategySpec(name="", expression="").to_dict(),
     "cost_model": {
         "commission_bps": 2.5,
@@ -228,6 +335,7 @@ SPEC_SCHEMA: dict = {
 
 __all__ = [
     "DIRECTIONS",
+    "ENGINES",
     "LOT_SIZE",
     "REBALANCES",
     "SELECTION_MODES",

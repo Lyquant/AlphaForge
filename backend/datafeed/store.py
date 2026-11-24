@@ -385,9 +385,44 @@ def upsert_mirror(dataset_name: str, df: pd.DataFrame) -> int:
     return len(payload)
 
 
+def _clean_adjusted(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop no-trade placeholders and reject impossible OHLC before COPY."""
+    if "close" not in df.columns:
+        return df
+    clean = df[df["close"].notna()].copy()
+    if clean.empty:
+        return clean
+    clean = clean.drop_duplicates(["ts_code", "trade_date"], keep="last")
+    for column in ("open", "high", "low", "close"):
+        if column not in clean.columns:
+            continue
+        bad = clean[clean[column].notna() & (clean[column] <= 0)]
+        if not bad.empty:
+            row = bad.iloc[0]
+            raise ValueError(
+                f"invalid {column} for {row['ts_code']} {row['trade_date']}: {row[column]}"
+            )
+    if {"open", "high", "low", "close"} <= set(clean.columns):
+        bad = clean[
+            (clean["high"] < clean["low"])
+            | (clean["high"] < clean[["open", "close"]].max(axis=1))
+            | (clean["low"] > clean[["open", "close"]].min(axis=1))
+        ]
+        if not bad.empty:
+            row = bad.iloc[0]
+            raise ValueError(
+                f"invalid OHLC for {row['ts_code']} {row['trade_date']}: "
+                f"O={row['open']} H={row['high']} L={row['low']} C={row['close']}"
+            )
+    return clean
+
+
 def upsert_adjusted(df: pd.DataFrame) -> int:
     """Write the 17-field adjusted bars into the adjusted database."""
     if df is None or df.empty:
+        return 0
+    df = _clean_adjusted(df)
+    if df.empty:
         return 0
     cols = ["ts_code", "trade_date", *FIELDS, *RAW_COLS]
     payload = df[[c for c in cols if c in df.columns]].copy()

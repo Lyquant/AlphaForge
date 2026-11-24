@@ -100,7 +100,9 @@ def test_cost_model_costs():
 def test_rebalance_dates_frequency():
     index = pd.date_range("2026-01-01", periods=40, freq="B")
     assert len(signals.rebalance_dates(index, "daily")) == 40
-    assert len(signals.rebalance_dates(index, "weekly")) == 8
+    weekly = sorted(signals.rebalance_dates(index, "weekly"))
+    assert len(weekly) == 9
+    assert len({(s.isocalendar().year, s.isocalendar().week) for s in weekly}) == 9
     monthly = sorted(signals.rebalance_dates(index, "monthly"))
     assert len(monthly) == 2
     # The first trading day of each month in the window.
@@ -227,3 +229,79 @@ def test_registry_keeps_the_market_dimensions():
         assert (spec.market, spec.universe, spec.interval) == ("us", "all", "1d")
     finally:
         service.delete_strategy(row["strategy_id"])
+
+
+def test_weekly_rebalance_dates_are_calendar_anchored():
+    index = pd.date_range("2025-11-03", periods=80, freq="B")
+    start = pd.Timestamp("2026-01-05")
+    short = signals.rebalance_dates(index[-50:], "weekly", start=start)
+    long = signals.rebalance_dates(index, "weekly", start=start)
+    assert short == long
+    assert start in long
+    assert all(stamp >= start for stamp in long)
+    weeks = {(stamp.isocalendar().year, stamp.isocalendar().week) for stamp in long}
+    assert len(weeks) == len(long)
+
+
+def test_monthly_rebalance_deploys_when_the_window_starts_mid_month():
+    index = pd.date_range("2025-11-03", periods=80, freq="B")
+    start = pd.Timestamp("2026-01-14")
+    dates = signals.rebalance_dates(index, "monthly", start=start)
+    assert start in dates
+    assert pd.Timestamp("2026-02-02") in dates
+
+
+def test_is_rebalance_day_uses_calendar_anchors_not_every_tick():
+    from backend.factors.engine.panel import Panel
+    from backend.strategies import service
+
+    index = pd.date_range("2026-01-05", periods=10, freq="B")  # two full weeks
+    close = pd.DataFrame(1.0, index=index, columns=["A"])
+    panel = Panel(
+        market="cn_a",
+        fields={"close": close},
+        index=index,
+        columns=["A"],
+        analysis_start=index[0],
+        analysis_end=index[-1],
+    )
+    spec = make_spec(rebalance="weekly")
+    assert service.is_rebalance_day(spec, panel, index[0])
+    assert not service.is_rebalance_day(spec, panel, index[1])
+    assert service.is_rebalance_day(spec, panel, index[5])
+
+
+def test_sector_cap_limits_each_industry_and_keeps_cash_when_needed():
+    weights = pd.DataFrame([[0.5, 0.3, 0.2]], columns=["A", "B", "C"])
+    capped = signals._apply_sector_cap(
+        weights, {"A": "bank", "B": "bank", "C": "tech"}, 0.4
+    )
+    assert float(capped[["A", "B"]].sum(axis=1).iloc[0]) <= 0.4 + 1e-9
+    assert float(capped["C"].iloc[0]) <= 0.4 + 1e-9
+    assert float(capped.sum(axis=1).iloc[0]) <= 1.0 + 1e-9
+
+
+def test_spec_carries_benchmark_and_sector_cap():
+    spec = StrategySpec.from_dict(
+        {
+            "name": "sector",
+            "expression": "$close",
+            "benchmark": "000300.SH",
+            "constraints": {"max_sector_weight": 0.25},
+        }
+    )
+    spec.validate()
+    assert spec.benchmark == "000300.SH"
+    assert spec.constraints.max_sector_weight == 0.25
+
+
+def test_spec_rejects_invalid_sector_cap():
+    spec = StrategySpec.from_dict(
+        {
+            "name": "sector",
+            "expression": "$close",
+            "constraints": {"max_sector_weight": 1.5},
+        }
+    )
+    with pytest.raises(StrategyError):
+        spec.validate()

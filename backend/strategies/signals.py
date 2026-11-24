@@ -17,19 +17,42 @@ from backend.strategies.spec import StrategySpec
 TRADING_DAYS_PER_YEAR = 252
 
 
-def rebalance_dates(index: pd.DatetimeIndex, frequency: str) -> set[pd.Timestamp]:
-    """The dates on which the portfolio is re-formed."""
+def rebalance_dates(
+    index: pd.DatetimeIndex,
+    frequency: str,
+    start: pd.Timestamp | None = None,
+) -> set[pd.Timestamp]:
+    """The dates on which the portfolio is re-formed.
+
+    Anchors are calendar-based (first trading day of each ISO week / month),
+    never "every fifth bar from the first loaded bar": the panel usually starts
+    before the analysis window to provide expression lookback, and anchoring on
+    that prefix silently shifts every rebalance date with the lookback length.
+    ``start`` (the analysis window start) is always included so a backtest that
+    begins mid-week or mid-month deploys instead of sitting in cash.
+    """
     if len(index) == 0:
         return set()
     if frequency == "daily":
         return set(index)
+    window_start = start if start is not None else index[0]
+    window = index[index >= window_start]
+    if len(window) == 0:
+        return set()
     if frequency == "weekly":
-        # Every fifth trading day, anchored on the first date of the window.
-        return {index[i] for i in range(0, len(index), 5)}
-    if frequency == "monthly":
         seen: set[tuple[int, int]] = set()
-        dates: set[pd.Timestamp] = set()
-        for stamp in index:
+        dates: set[pd.Timestamp] = {window[0]}
+        for stamp in window:
+            iso = stamp.isocalendar()
+            key = (int(iso.year), int(iso.week))
+            if key not in seen:
+                seen.add(key)
+                dates.add(stamp)
+        return dates
+    if frequency == "monthly":
+        seen = set()
+        dates = {window[0]}
+        for stamp in window:
             key = (stamp.year, stamp.month)
             if key not in seen:
                 seen.add(key)
@@ -98,6 +121,70 @@ def _apply_cap(weights: pd.DataFrame, cap: float) -> pd.DataFrame:
     return pd.DataFrame(values, index=weights.index, columns=weights.columns)
 
 
+def _apply_sector_cap(
+    weights: pd.DataFrame, sectors: dict[str, str] | None, cap: float
+) -> pd.DataFrame:
+    """Cap each sector's total weight, spreading the excess across sectors.
+
+    Symbols without a sector are left as their own bucket so missing industry
+    data never silently becomes one giant "unknown" sector.
+    """
+    if not sectors or cap >= 1 or weights.empty:
+        return weights
+    columns = list(weights.columns)
+    groups: dict[str, list[int]] = {}
+    for index, symbol in enumerate(columns):
+        sector = sectors.get(str(symbol)) or f"#{symbol}"
+        groups.setdefault(sector, []).append(index)
+    if len(groups) <= 1:
+        return weights
+    values = weights.to_numpy(dtype=float).copy()
+    for row in range(values.shape[0]):
+        row_values = values[row]
+        if not np.isfinite(row_values).any():
+            continue
+        totals = np.zeros(len(groups), dtype=float)
+        members = list(groups.values())
+        for group_index, indexes in enumerate(members):
+            totals[group_index] = float(np.nansum(row_values[indexes]))
+        if totals.sum() <= 0:
+            continue
+        target = totals.copy()
+        for _ in range(60):
+            over = target > cap + 1e-12
+            if not over.any():
+                break
+            excess = float((target[over] - cap).sum())
+            target[over] = cap
+            room = (~over) & (target > 0)
+            if not room.any():
+                break
+            pool = float(target[room].sum())
+            if pool <= 0:
+                break
+            target[room] += excess * target[room] / pool
+        target = np.minimum(target, cap)
+        for group_index, indexes in enumerate(members):
+            total = totals[group_index]
+            if total <= 0:
+                continue
+            values[row, indexes] = np.nan_to_num(row_values[indexes], nan=0.0) * (
+                target[group_index] / total
+            )
+    return pd.DataFrame(values, index=weights.index, columns=weights.columns)
+
+
+def cap_weights(
+    weights: pd.Series, sectors: dict[str, str] | None, cap: float
+) -> pd.Series:
+    """Sector cap for a single target-weight row (code strategies)."""
+    if not sectors or cap >= 1 or weights.empty:
+        return weights
+    frame = weights.to_frame().T
+    capped = _apply_sector_cap(frame, sectors, cap)
+    return capped.iloc[0]
+
+
 def target_weights(
     spec: StrategySpec,
     values: pd.DataFrame,
@@ -105,6 +192,7 @@ def target_weights(
     liquidity: pd.DataFrame | None = None,
     limit_up: pd.DataFrame | None = None,
     volatility: pd.DataFrame | None = None,
+    sectors: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Target weights per date (rows) and instrument (columns).
 
@@ -151,6 +239,9 @@ def target_weights(
         weights = keep.astype(float).div(counts.replace(0, np.nan), axis=0).fillna(0.0)
 
     weights = _apply_cap(weights, float(spec.constraints.max_weight))
+    weights = _apply_sector_cap(
+        weights, sectors, float(spec.constraints.max_sector_weight)
+    )
     weights = weights.where(keep, 0.0)
     return weights
 

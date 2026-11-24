@@ -50,6 +50,10 @@ export const factorsApi = {
       computation_cost_hint?: string
       license?: string
       q?: string
+      batch_id?: string
+      source?: string
+      market?: string
+      universe?: string
       sort_by?: string
       sort_dir?: string
       include_deleted?: boolean
@@ -63,9 +67,26 @@ export const factorsApi = {
     return api.get('/factor/', { params: cleaned })
   },
   detail: (factorName: string) => api.get(`/factor/${encodeURIComponent(factorName)}`),
+  miningRuns: (params: { market?: string; universe?: string; limit?: number; offset?: number } = {}) =>
+    api.get('/factor/mining/runs', { params }),
+  screen: (body: {
+    market: string
+    universe: string
+    interval: string
+    expression?: string
+    factor_name?: string
+    direction?: string
+    top_n?: number
+    min_amount?: number
+  }) => api.post('/factor/screen', body, { timeout: 120000 }),
+  // One call for the list page's IC columns; the detail endpoint is per factor.
+  metricsSummary: (market = '', universe = '') =>
+    api.get('/factor/metrics/summary', { params: { market, universe } }),
   register: (params: RegisterFactorParams) => api.post('/factor/', null, { params }),
   updateStatus: (factorName: string, status: string) =>
     api.patch(`/factor/status/${encodeURIComponent(factorName)}`, null, { params: { status } }),
+  updateExpression: (factorName: string, expression: string) =>
+    api.patch(`/factor/${encodeURIComponent(factorName)}/expression`, { expression }),
   setTier: (factorName: string, tier: string) =>
     api.patch(`/factor/tier/${encodeURIComponent(factorName)}`, null, { params: { tier } }),
   remove: (factorName: string, hard = false) =>

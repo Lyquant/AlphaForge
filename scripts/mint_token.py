@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 
 
 def main(argv: list[str]) -> int:
@@ -34,6 +35,12 @@ def main(argv: list[str]) -> int:
         help=f"Comma-separated scopes (default: {','.join(ALL_SCOPES)})",
     )
     p.add_argument("--token", default=None, help="Custom token (default: random)")
+    p.add_argument(
+        "--days",
+        type=int,
+        default=90,
+        help="Days until expiry (default: 90; 0 = never expires)",
+    )
     args = p.parse_args(argv)
 
     scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
@@ -41,6 +48,7 @@ def main(argv: list[str]) -> int:
     if invalid:
         print(f"invalid scope(s): {invalid}; valid: {list(ALL_SCOPES)}", file=sys.stderr)
         return 2
+    expires_at = datetime.now(UTC) + timedelta(days=args.days) if args.days > 0 else None
 
     try:
         init_pool()
@@ -48,12 +56,15 @@ def main(argv: list[str]) -> int:
             print("error: PostgreSQL unavailable; check DATABASE_URL", file=sys.stderr)
             return 1
 
-        created = _get_store().create(args.project_name, scopes, token_cleartext=args.token)
+        created = _get_store().create(
+            args.project_name, scopes, token_cleartext=args.token, expires_at=expires_at
+        )
         payload = {
             "project_name": created["project_name"],
             "scopes": created["scopes"],
             "token": created["token"],
             "created_at": created["created_at"],
+            "expires_at": created["expires_at"],
         }
         print(json.dumps(payload, indent=2))
         print(

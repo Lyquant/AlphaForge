@@ -37,6 +37,27 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _CACHE_TTL = float(os.getenv("ANALYSIS_CACHE_TTL", "600"))
+_MIN_SYMBOLS = int(os.getenv("ANALYSIS_MIN_SYMBOLS", "20"))
+_MIN_DATES = int(os.getenv("ANALYSIS_MIN_DATES", "20"))
+
+
+def _require_sample(symbols: int, dates: int) -> None:
+    if symbols < _MIN_SYMBOLS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"analysis needs at least {_MIN_SYMBOLS} symbols; "
+                f"the selected universe has {symbols}"
+            ),
+        )
+    if dates < _MIN_DATES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"analysis needs at least {_MIN_DATES} trading days; "
+                f"the selected window has {dates}"
+            ),
+        )
 _ANALYSIS_SEMAPHORE = threading.BoundedSemaphore(int(os.getenv("ANALYSIS_CONCURRENCY", "2")))
 _cache_lock = threading.Lock()
 _report_cache: dict[tuple, tuple[float, dict]] = {}
@@ -222,6 +243,10 @@ def analyze(
             processors_hash,
         )
         if cached is not None:
+            _require_sample(
+                int(cached.get("symbol_count") or 0),
+                int(cached.get("date_count") or 0),
+            )
             payload = _with_metadata(cached, row, factor_name)
             with _cache_lock:
                 _report_cache[key] = (time.time(), payload)
@@ -237,6 +262,7 @@ def analyze(
                 close=panel.close(),
                 forward_period=forward_period,
             )
+            _require_sample(len(panel.columns), int(payload.get("stats", {}).get("total_dates") or 0))
     except ExpressionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (MarketDataError, UniverseError) as exc:

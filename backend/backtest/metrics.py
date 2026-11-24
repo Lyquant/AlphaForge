@@ -33,6 +33,7 @@ def compute_metrics(
     years: float | None = None,
     turnover: float = 0.0,
     avg_holdings: float = 0.0,
+    periods_per_year: int = TRADING_DAYS_PER_YEAR,
 ) -> dict:
     """The metric block shown on the backtest detail page.
 
@@ -47,7 +48,10 @@ def compute_metrics(
             "cagr": 0.0,
             "volatility": 0.0,
             "sharpe": 0.0,
+            "sortino": 0.0,
             "max_drawdown": 0.0,
+            "max_drawdown_days": 0,
+            "recovery_days": 0,
             "calmar": 0.0,
             "win_rate": 0.0,
             "trade_count": 0,
@@ -71,30 +75,68 @@ def compute_metrics(
     cagr = (end_value / start_value) ** (1.0 / years) - 1.0 if start_value > 0 else 0.0
 
     returns = equity.pct_change().dropna()
-    volatility = float(returns.std(ddof=1) * np.sqrt(TRADING_DAYS_PER_YEAR)) if len(returns) > 1 else 0.0
-    daily_rf = risk_free / TRADING_DAYS_PER_YEAR
+    bars = max(int(periods_per_year), 1)
+    volatility = float(returns.std(ddof=1) * np.sqrt(bars)) if len(returns) > 1 else 0.0
+    daily_rf = risk_free / bars
     sharpe = (
-        float((returns.mean() - daily_rf) / returns.std(ddof=1) * np.sqrt(TRADING_DAYS_PER_YEAR))
+        float((returns.mean() - daily_rf) / returns.std(ddof=1) * np.sqrt(bars))
         if len(returns) > 1 and returns.std(ddof=1) > 0
+        else 0.0
+    )
+    downside = returns - daily_rf
+    downside = downside[downside < 0]
+    downside_dev = float(np.sqrt((downside**2).mean())) if len(downside) else 0.0
+    sortino = (
+        float((returns.mean() - daily_rf) / downside_dev * np.sqrt(bars))
+        if downside_dev > 0
         else 0.0
     )
 
     drawdown = drawdown_series(equity)
+    max_drawdown_days = 0
+    recovery_days = 0
+    if not drawdown.empty:
+        underwater = (drawdown < 0).to_numpy()
+        run = 0
+        for flag in underwater:
+            run = run + 1 if flag else 0
+            max_drawdown_days = max(max_drawdown_days, run)
+        trough_pos = int(np.argmin(drawdown.to_numpy()))
+        peak_value = float(equity.iloc[: trough_pos + 1].max()) if trough_pos >= 0 else 0.0
+        if trough_pos >= 0 and trough_pos < len(equity) - 1:
+            recovered = equity.iloc[trough_pos + 1 :]
+            hit = recovered[recovered >= peak_value]
+            recovery_days = (
+                int(recovered.index.get_loc(hit.index[0]) + 1)
+                if len(hit)
+                else int(len(recovered))
+            )
     max_drawdown = float(drawdown.min()) if not drawdown.empty else 0.0
     calmar = float(cagr / abs(max_drawdown)) if max_drawdown < 0 else 0.0
 
     filled = [t for t in trades if t.get("status") == "filled"]
-    closed: dict[str, float] = {}
-    for trade in filled:
-        code = str(trade.get("ts_code"))
-        amount = float(trade.get("amount", 0.0))
-        cost = float(trade.get("cost", 0.0))
-        if trade.get("side") == "sell":
-            closed[code] = closed.get(code, 0.0) + amount - cost
-        else:
-            closed[code] = closed.get(code, 0.0) - (amount + cost)
-    winners = [value for value in closed.values() if value > 0]
-    win_rate = len(winners) / len(closed) if closed else 0.0
+    sells = [t for t in filled if t.get("side") == "sell"]
+    if sells and all("pnl" in trade for trade in sells):
+        closed_count = len(sells)
+        win_rate = sum(1 for trade in sells if float(trade["pnl"]) > 0) / closed_count
+    else:
+        closed: dict[str, float] = {}
+        for trade in filled:
+            code = str(trade.get("symbol") or trade.get("ts_code") or "")
+            if not code:
+                continue
+            amount = float(trade.get("amount", 0.0))
+            cost = float(trade.get("cost", 0.0))
+            if trade.get("side") == "sell":
+                closed[code] = closed.get(code, 0.0) + amount - cost
+            else:
+                closed[code] = closed.get(code, 0.0) - (amount + cost)
+        closed_count = len(closed)
+        win_rate = (
+            sum(1 for value in closed.values() if value > 0) / closed_count
+            if closed_count
+            else 0.0
+        )
 
     turnover = float(turnover)
 
@@ -103,11 +145,17 @@ def compute_metrics(
         "cagr": cagr,
         "volatility": volatility,
         "sharpe": sharpe,
+        "sortino": sortino,
         "max_drawdown": max_drawdown,
+        "max_drawdown_days": max_drawdown_days,
+        "recovery_days": recovery_days,
+        "positive_days": float((returns > 0).mean()) if len(returns) else 0.0,
+        "best_day": float(returns.max()) if len(returns) else 0.0,
+        "worst_day": float(returns.min()) if len(returns) else 0.0,
         "calmar": calmar,
         "win_rate": win_rate,
         "trade_count": len(filled),
-        "closed_positions": len(closed),
+        "closed_positions": closed_count,
         "turnover": turnover,
         "turnover_annual": turnover / years if years else turnover,
         "avg_holdings": avg_holdings,
@@ -129,14 +177,14 @@ def compute_metrics(
                 beta = float(aligned.cov().loc["strategy", "benchmark"] / variance)
                 alpha = float(
                     (aligned["strategy"].mean() - beta * aligned["benchmark"].mean())
-                    * TRADING_DAYS_PER_YEAR
+                    * bars
                 )
                 active = aligned["strategy"] - aligned["benchmark"]
                 tracking = float(active.std(ddof=1))
                 metrics["beta"] = beta
                 metrics["alpha"] = alpha
                 metrics["information_ratio"] = (
-                    float(active.mean() / tracking * np.sqrt(TRADING_DAYS_PER_YEAR))
+                    float(active.mean() / tracking * np.sqrt(bars))
                     if tracking > 0
                     else 0.0
                 )

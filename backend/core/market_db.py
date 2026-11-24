@@ -1,8 +1,8 @@
 """Read-only access to the market-data PostgreSQL database.
 
 The registry's own metadata lives in ``DATABASE_URL``. Market bars live in a
-separate, externally maintained database configured by ``MARKET_DATABASE_URL``
-(for example ``.../qlib_cn``). This module keeps a small read-only pool and
+separate, independently maintained database configured by
+``MARKET_DATABASE_URL``. This module keeps a small read-only pool and
 never opens a transaction that writes.
 """
 
@@ -36,7 +36,7 @@ def market_dsn() -> str:
     if not dsn:
         raise MarketDataError(
             "MARKET_DATABASE_URL is not set; point it at the PostgreSQL market-data "
-            "database (for example postgresql://user:<password>@host:5432/qlib_cn)"
+            "database (for example postgresql://user:<password>@host:5432/market)"
         )
     return dsn
 
@@ -77,6 +77,22 @@ def _get_pool() -> ConnectionPool:
 
 def init_market_pool() -> None:
     _get_pool()
+
+
+def pool_stats() -> dict:
+    pool = _pool
+    if pool is None:
+        return {}
+    try:
+        stats = pool.get_stats()
+    except Exception:
+        return {}
+    return {
+        "size": int(getattr(stats, "pool_size", 0) or 0),
+        "available": int(getattr(stats, "pool_available", 0) or 0),
+        "waiting": int(getattr(stats, "requests_waiting", 0) or 0),
+        "errors": int(getattr(stats, "requests_errors", 0) or 0),
+    }
 
 
 @contextmanager

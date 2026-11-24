@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { t } from '../i18n'
 import { brokersApi } from '../services/brokers'
 import type { BrokerBody, BrokerOption, BrokerRow } from '../services/brokers'
+import { formatApiError } from '../services/client'
 import { useToast } from '../stores/toast'
 
 const { addToast } = useToast()
@@ -11,6 +13,7 @@ const brokerOptions = ref<BrokerOption[]>([])
 const modes = ref<string[]>(['paper', 'live'])
 const markets = ref<string[]>([])
 const loading = ref(false)
+const loadError = ref('')
 const busy = ref(false)
 const showForm = ref(false)
 const editing = ref<string | null>(null)
@@ -30,8 +33,29 @@ function blank(): BrokerBody {
   }
 }
 
+/** Translate a backend code when a key exists, otherwise show the code. */
+function codeLabel(prefix: string, value: string): string {
+  const key = `${prefix}.${value}`
+  const label = t(key)
+  return label === key ? value : label
+}
+
+function marketLabel(value: string) {
+  return codeLabel('market', value)
+}
+
+function modeLabel(value: string) {
+  return codeLabel('mode', value)
+}
+
+function errorText(error: unknown, fallback: string) {
+  const message = formatApiError(error)
+  return message && message !== 'Unknown error' ? message : t(fallback)
+}
+
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     const res = (await brokersApi.list()) as any
     rows.value = res.brokers || []
@@ -39,7 +63,7 @@ async function load() {
     modes.value = res.modes || modes.value
     markets.value = res.markets || markets.value
   } catch (e: any) {
-    addToast(e?.response?.data?.detail || 'Failed to load broker accounts', 'error')
+    loadError.value = errorText(e, 'Failed to load broker accounts')
   } finally {
     loading.value = false
   }
@@ -67,22 +91,22 @@ function startEdit(row: BrokerRow) {
 
 async function save() {
   if (!form.value.name.trim()) {
-    addToast('Give the connection a name', 'error')
+    addToast(t('Give the connection a name'), 'error')
     return
   }
   busy.value = true
   try {
     if (editing.value) {
       await brokersApi.update(editing.value, form.value)
-      addToast('Connection updated', 'success')
+      addToast(t('Connection updated'), 'success')
     } else {
       await brokersApi.create(form.value)
-      addToast('Connection added', 'success')
+      addToast(t('Connection added'), 'success')
     }
     showForm.value = false
     await load()
   } catch (e: any) {
-    addToast(e?.response?.data?.detail || 'Could not save the connection', 'error')
+    addToast(errorText(e, 'Could not save the connection'), 'error')
   } finally {
     busy.value = false
   }
@@ -93,18 +117,18 @@ async function toggle(row: BrokerRow) {
     await brokersApi.update(row.broker_id, { status: row.status === 'active' ? 'disabled' : 'active' })
     await load()
   } catch (e: any) {
-    addToast(e?.response?.data?.detail || 'Could not update the connection', 'error')
+    addToast(errorText(e, 'Could not update the connection'), 'error')
   }
 }
 
 async function remove(row: BrokerRow) {
-  if (!window.confirm(`Delete connection "${row.name}"?`)) return
+  if (!window.confirm(t('Delete connection "{name}"?', { name: row.name }))) return
   try {
     await brokersApi.remove(row.broker_id)
-    addToast('Connection deleted', 'success')
+    addToast(t('Connection deleted'), 'success')
     await load()
   } catch (e: any) {
-    addToast(e?.response?.data?.detail || 'Could not delete the connection', 'error')
+    addToast(errorText(e, 'Could not delete the connection'), 'error')
   }
 }
 
@@ -115,7 +139,7 @@ async function check(row: BrokerRow) {
   } catch (e: any) {
     checks.value = {
       ...checks.value,
-      [row.broker_id]: { ok: false, detail: e?.response?.data?.detail || 'check failed' },
+      [row.broker_id]: { ok: false, detail: errorText(e, 'check failed') },
     }
   }
 }
@@ -127,117 +151,109 @@ onMounted(load)
   <div>
     <div class="page-header">
       <div>
-        <h2>Accounts</h2>
-        <span class="sub">Broker and exchange connections used by execution · credentials stay in the environment</span>
+        <h2>{{ t('Broker connections') }}</h2>
+        <span class="sub">{{ t('Broker and exchange connections used by execution · credentials stay in the environment') }}</span>
       </div>
       <div class="header-actions">
-        <button class="btn btn-primary btn-sm" @click="startCreate">New connection</button>
+        <button class="btn btn-primary btn-sm" @click="startCreate">{{ t('New connection') }}</button>
       </div>
     </div>
 
+    <div v-if="loadError" class="app-error-banner">
+      <span>{{ loadError }}</span>
+      <button class="btn btn-xs" @click="load">{{ t('Retry') }}</button>
+    </div>
+
     <div class="card notice">
-      <strong>Secrets are not stored here.</strong>
-      A connection records the <em>name</em> of the environment variable that holds its key
-      (for example <code>BROKER_CITIC_KEY</code>). The value lives in the process environment or a
-      secrets manager, so the database and git never contain it, and rotating a key needs no
-      redeploy of this page.
+      <strong>{{ t('Secrets are not stored here.') }}</strong>
+      {{ t('A connection records the') }} <em>{{ t('name') }}</em> {{ t('of the environment variable that holds its key (for example') }} <code>BROKER_CITIC_KEY</code>{{ t('). The value lives in the process environment or a secrets manager, so the database and git never contain it, and rotating a key needs no redeploy of this page.') }}
     </div>
 
     <div v-if="showForm" class="card form-card">
       <div class="detail-head">
-        <h3>{{ editing ? 'Edit connection' : 'New connection' }}</h3>
-        <button class="btn btn-xs" @click="showForm = false">Cancel</button>
+        <h3>{{ editing ? t('Edit connection') : t('New connection') }}</h3>
+        <button class="btn btn-xs" @click="showForm = false">{{ t('Cancel') }}</button>
       </div>
 
       <div class="form-grid">
         <div class="field">
-          <label>Name</label>
-          <input v-model="form.name" class="param-input" placeholder="CITIC main" />
+          <label>{{ t('Name') }}</label>
+          <input v-model="form.name" class="param-input" :placeholder="t('CITIC main')" />
         </div>
         <div class="field">
-          <label>Broker</label>
+          <label>{{ t('Broker') }}</label>
           <select v-model="form.broker" class="select-sm">
             <option v-for="b in brokerOptions" :key="b.value" :value="b.value">{{ b.label }}</option>
           </select>
         </div>
         <div class="field">
-          <label>Market</label>
+          <label>{{ t('Market') }}</label>
           <select v-model="form.market" class="select-sm">
-            <option v-for="m in markets" :key="m" :value="m">{{ m }}</option>
+            <option v-for="m in markets" :key="m" :value="m">{{ marketLabel(m) }}</option>
           </select>
         </div>
         <div class="field">
-          <label>Mode</label>
+          <label>{{ t('Mode') }}</label>
           <select v-model="form.mode" class="select-sm">
-            <option v-for="m in modes" :key="m" :value="m">{{ m }}</option>
+            <option v-for="m in modes" :key="m" :value="m">{{ modeLabel(m) }}</option>
           </select>
         </div>
         <div class="field">
-          <label>Credential env var</label>
+          <label>{{ t('Credential env var') }}</label>
           <input v-model="form.credential_env" class="param-input mono" placeholder="BROKER_CITIC_KEY" />
         </div>
         <div class="field">
-          <label>Endpoint (optional)</label>
+          <label>{{ t('Endpoint (optional)') }}</label>
           <input v-model="form.endpoint" class="param-input mono" placeholder="https://…" />
         </div>
         <div class="field wide">
-          <label>Note</label>
+          <label>{{ t('Note') }}</label>
           <input v-model="form.note" class="param-input" />
         </div>
       </div>
 
+      <div v-if="form.mode === 'live'" class="notice warn">
+        {{ t('No live broker adapter is installed. A live connection can be stored for configuration, but it cannot place orders or run a live account.') }}
+      </div>
       <div class="sub" style="margin:8px 0 10px">
-        A live connection must name the environment variable holding its key. The paper broker needs
-        none — its fills happen inside this system.
+        {{ t('A live connection must name the environment variable holding its key. The paper broker needs none — its fills happen inside this system.') }}
       </div>
       <button class="btn btn-primary btn-sm" :disabled="busy" @click="save">
-        {{ busy ? 'Saving…' : editing ? 'Update' : 'Add connection' }}
+        {{ busy ? t('Saving…') : editing ? t('Update') : t('Add connection') }}
       </button>
     </div>
 
     <div class="card">
-      <h3>Connections</h3>
-      <div v-if="loading" class="placeholder"><p>Loading…</p></div>
-      <table v-else class="af">
-        <thead>
-          <tr>
-            <th>Name</th><th>Broker</th><th>Market</th><th>Mode</th>
-            <th>Credential</th><th>Status</th><th>Note</th><th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.broker_id">
-            <td>{{ row.name }}</td>
-            <td>{{ row.broker_label }}</td>
-            <td><span class="badge blue">{{ row.market }}</span></td>
-            <td><span class="badge" :class="row.mode === 'live' ? 'amber' : 'gray'">{{ row.mode }}</span></td>
-            <td>
-              <span class="mono">{{ row.credential_env || '—' }}</span>
-              <div class="sub-label" :class="row.credentials_present ? 'ok' : 'muted'">
-                {{ row.credentials_hint }}
-              </div>
-            </td>
-            <td><span class="badge" :class="row.status === 'active' ? 'green' : 'gray'">{{ row.status }}</span></td>
-            <td class="muted">{{ row.note || '—' }}</td>
-            <td class="row-actions">
-              <button class="btn btn-xs" @click="check(row)">Check</button>
-              <button class="btn btn-xs" @click="startEdit(row)">Edit</button>
-              <button class="btn btn-xs" @click="toggle(row)">
-                {{ row.status === 'active' ? 'Disable' : 'Enable' }}
-              </button>
-              <button class="btn btn-xs btn-danger" @click="remove(row)">Delete</button>
-            </td>
-          </tr>
-          <tr v-if="!rows.length">
-            <td colspan="8" class="empty">No connections configured.</td>
-          </tr>
-        </tbody>
-      </table>
+      <h3>{{ t('Connections') }}</h3>
+      <div v-if="loading" class="placeholder"><p>{{ t('Loading…') }}</p></div>
+      <div v-else-if="rows.length" class="conn-list">
+        <div v-for="row in rows" :key="row.broker_id" class="conn-row">
+          <div class="conn-main">
+            <span class="conn-name">{{ row.name }}</span>
+            <span class="badge blue">{{ marketLabel(row.market) }}</span>
+            <span class="badge gray">{{ modeLabel(row.mode) }}</span>
+            <span class="badge" :class="row.status === 'active' ? 'green' : 'gray'">{{ t(row.status) }}</span>
+            <span class="conn-broker">{{ row.broker_label }}</span>
+            <span v-if="row.credential_env" class="mono conn-credential">{{ row.credential_env }}</span>
+            <span class="sub-label" :class="row.credentials_present ? 'ok' : 'muted'">{{ row.credentials_hint }}</span>
+          </div>
+          <div v-if="row.note" class="conn-note">{{ row.note }}</div>
+          <div class="row-actions">
+            <button class="btn btn-xs" @click="check(row)">{{ t('Check') }}</button>
+            <button class="btn btn-xs" @click="startEdit(row)">{{ t('Edit') }}</button>
+            <button class="btn btn-xs" @click="toggle(row)">
+              {{ row.status === 'active' ? t('Disable') : t('Enable') }}
+            </button>
+            <button class="btn btn-xs btn-danger" @click="remove(row)">{{ t('Delete') }}</button>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!loadError" class="empty-state">{{ t('No connections configured.') }}</div>
 
       <template v-for="(result, id) in checks" :key="id">
         <div class="check-line">
           <span class="badge" :class="result.ok ? 'green' : 'amber'">
-            {{ result.ok ? 'ready' : 'not ready' }}
+            {{ result.ok ? t('ready') : t('not ready') }}
           </span>
           <span class="mono">{{ rows.find(r => r.broker_id === id)?.name }}</span>
           <span class="sub">{{ result.detail }}</span>
@@ -272,19 +288,23 @@ onMounted(load)
 }
 .field label { display: block; font-size: 10px; color: var(--text2); margin-bottom: 2px; }
 .field.wide { grid-column: 1 / -1; }
-.param-input, .select-sm {
-  width: 100%;
-  padding: 4px 6px;
+.param-input, .select-sm { width: 100%; }
+.conn-list { display: flex; flex-direction: column; gap: 8px; }
+.conn-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 5px;
-  font-size: 12px;
-  color: var(--text);
-  outline: none;
-  background: var(--card);
+  border-radius: 6px;
 }
-.param-input:focus { border-color: var(--primary); }
+.conn-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.conn-name { font-weight: 600; font-size: 12px; }
+.conn-broker { font-size: 11px; color: var(--text2); }
+.conn-credential { font-size: 11px; color: var(--text2); }
+.conn-note { flex-basis: 100%; font-size: 11px; color: var(--text2); }
 .param-input.mono { font-family: var(--mono); font-size: 11px; }
-.row-actions { display: flex; gap: 4px; }
 .sub-label { font-size: 10px; }
 .sub-label.ok { color: var(--green); }
 .sub-label.muted { color: var(--text2); opacity: 0.8; }

@@ -3,6 +3,7 @@
  * ToastNotification — Global toast stack rendered in MainLayout.
  * Powered by useToast store, triggered by axios interceptor or components.
  */
+import { t } from '../i18n'
 import { useToast } from '../stores/toast'
 
 const { toasts, removeToast } = useToast()
@@ -31,13 +32,15 @@ function toastIcon(type: string) {
     <div class="toast-container">
       <TransitionGroup name="toast">
         <div
-          v-for="t in toasts"
-          :key="t.id"
-          :class="['toast', toastClass(t.type)]"
-          @click="removeToast(t.id)"
+          v-for="toast in toasts"
+          :key="toast.id"
+          :class="['toast', toastClass(toast.type)]"
+          :title="t('Dismiss')"
+          :aria-label="t('Dismiss')"
+          @click="removeToast(toast.id)"
         >
-          <span class="toast-icon">{{ toastIcon(t.type) }}</span>
-          <span class="toast-msg">{{ t.message }}</span>
+          <span class="toast-icon">{{ toastIcon(toast.type) }}</span>
+          <span class="toast-msg">{{ toast.message }}</span>
         </div>
       </TransitionGroup>
     </div>

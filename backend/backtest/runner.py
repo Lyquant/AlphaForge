@@ -2,151 +2,414 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
-import threading
-import time
+import os
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 from psycopg.types.json import Jsonb
 
 from backend.backtest.engine import simulate
-from backend.core import jobs
+from backend.core import activity, events, jobs, worker
 from backend.core.db import execute, execute_values, query
-from backend.strategies import service
+from backend.strategies import service, signals
 from backend.strategies.spec import StrategyError
 
 logger = logging.getLogger(__name__)
 
-_ADVISORY_LOCK = 847301
-_SLOT = 2
-_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backtest")
 DEFAULT_INITIAL_CASH = 1_000_000.0
+BATCH_MAX_RUNS = int(os.getenv("BATCH_MAX_RUNS", "200"))
 
 
 def enqueue(
     strategy_id: str,
     *,
+    instance_id: str = "",
     start_date=None,
     end_date=None,
     name: str = "",
     initial_cash: float = DEFAULT_INITIAL_CASH,
+    overrides: dict | None = None,
+    parent_id: str = "",
+    batch_id: str = "",
+    priority: int = 50,
 ) -> dict:
-    """Queue a backtest for a strategy."""
-    strategy = service.get_strategy(strategy_id)
-    if not strategy:
-        raise StrategyError(f"unknown strategy '{strategy_id}'")
-    jobs.reclaim_stale_jobs()
+    """Queue a backtest for a strategy instance (or a source's latest version)."""
+    from backend.strategies import instances
+
+    if instance_id:
+        instance = instances.get(instance_id)
+        if not instance:
+            raise StrategyError(f"unknown instance '{instance_id}'")
+        source_id = instance["source_id"]
+        source_version = int(instance["source_version"])
+        market = instance["market"]
+        universe = instance["universe"]
+        interval = instance["interval"]
+        label = instance_id
+    else:
+        strategy = service.get_strategy(strategy_id)
+        if not strategy:
+            raise StrategyError(f"unknown strategy '{strategy_id}'")
+        source_id = strategy_id
+        source_version = instances.latest_source_version(strategy_id)
+        market = strategy["market"]
+        universe = strategy.get("universe") or "stocks"
+        interval = strategy.get("interval") or "1d"
+        label = source_id
+    jobs.reclaim_stale_jobs(job_types=["backtest"])
     job_id = jobs.new_job_id("bt")
     run_id = f"bt-{uuid.uuid4().hex[:10]}"
     result = jobs.enqueue_job(
         job_id,
         "backtest",
-        advisory_lock=_ADVISORY_LOCK,
-        factor_name=strategy_id,
-        market=strategy["market"],
+        factor_name=label,
+        market=market,
         start_date=start_date,
         end_date=end_date,
         params={
             "run_id": run_id,
-            "strategy_id": strategy_id,
+            "strategy_id": source_id,
+            "source_id": source_id,
+            "source_version": source_version,
+            "instance_id": instance_id,
             "name": name or "",
             "initial_cash": float(initial_cash),
-            "universe": strategy.get("universe") or "stocks",
-            "interval": strategy.get("interval") or "1d",
+            "universe": universe,
+            "interval": interval,
+            "overrides": dict(overrides or {}),
+            "batch_id": batch_id,
         },
-        slot=_SLOT,
+        priority=priority,
+        parent_id=parent_id,
     )
-    _EXECUTOR.submit(_run_job, job_id)
+    worker.submit(job_id)
     return {**result, "run_id": run_id}
 
 
-def _log(job_id: str, message: str, level: str = "info") -> None:
-    jobs.log_job(job_id, message, level)
+def expand_grid(grid: dict | None, max_runs: int = BATCH_MAX_RUNS) -> list[dict]:
+    """Cartesian product of ``{key: [values]}``; rejects empty or oversized grids."""
+    grid = dict(grid or {})
+    if not grid:
+        return [{}]
+    keys: list[str] = []
+    columns: list[list] = []
+    for key, value in grid.items():
+        values = value if isinstance(value, list) else [value]
+        if not values:
+            raise StrategyError(f"grid '{key}' has no values")
+        keys.append(str(key))
+        columns.append(values)
+    total = 1
+    for values in columns:
+        total *= len(values)
+    if total > max_runs:
+        raise StrategyError(f"grid expands to {total} runs; the limit is {max_runs}")
+    return [dict(zip(keys, combo, strict=True)) for combo in itertools.product(*columns)]
+
+
+def enqueue_batch(
+    strategy_id: str,
+    *,
+    instance_id: str = "",
+    grid: dict | None = None,
+    start_date=None,
+    end_date=None,
+    name: str = "",
+    initial_cash: float = DEFAULT_INITIAL_CASH,
+    max_runs: int = BATCH_MAX_RUNS,
+) -> dict:
+    """Queue one backtest per grid combination under a shared batch id."""
+    from backend.strategies import instances
+
+    if instance_id:
+        spec, _version = instances.resolve_spec(instance_id)
+        label = instance_id
+    else:
+        spec = service.load_spec(strategy_id)
+        label = strategy_id
+    combos = expand_grid(grid, max_runs)
+    for combo in combos:
+        spec.with_overrides(combo)
+
+    batch_id = f"btb-{uuid.uuid4().hex[:10]}"
+    jobs.create_batch(
+        batch_id,
+        "backtest",
+        label=name or label,
+        total=len(combos),
+        params={"grid": grid or {}, "strategy_id": strategy_id, "instance_id": instance_id},
+    )
+    job_ids: list[str] = []
+    try:
+        for combo in combos:
+            suffix = ", ".join(f"{key}={value}" for key, value in combo.items())
+            child_name = f"{name or spec.name} [{suffix}]" if suffix else name
+            result = enqueue(
+                strategy_id,
+                instance_id=instance_id,
+                start_date=start_date,
+                end_date=end_date,
+                name=child_name,
+                initial_cash=initial_cash,
+                overrides=combo,
+                parent_id=batch_id,
+                batch_id=batch_id,
+                priority=150,
+            )
+            job_ids.append(str(result["id"]))
+    except Exception:
+        jobs.cancel_batch(batch_id)
+        raise
+    return {
+        "batch_id": batch_id,
+        "total": len(combos),
+        "job_ids": job_ids,
+        "label": name or label,
+    }
 
 
 def _run_job(job_id: str) -> None:
-    worker_id = jobs.claim_job(job_id)
-    if not worker_id:
-        return
-    job = jobs.job_row(job_id)
-    if not job:
-        return
-    stop = threading.Event()
-    heartbeat = threading.Thread(
-        target=jobs.heartbeat_loop, args=(job_id, worker_id, stop), daemon=True
-    )
-    heartbeat.start()
-    started = time.time()
+    """Claim and run one backtest (inline executor / tests)."""
+    worker.execute_job(job_id)
+
+
+def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
+    """Handler entry point: ``job`` is already claimed by the worker."""
+    job_id = str(job["id"])
     status = "completed"
     error = None
     params = job.get("params") or {}
     run_id = str(params.get("run_id") or "")
-    try:
-        strategy_id = str(params.get("strategy_id") or job.get("factor_name") or "")
-        spec = service.load_spec(strategy_id)
-        _log(job_id, f"Loading signal for '{spec.name}' on {spec.market}")
-        jobs.update_job(job_id, worker_id, progress=10, current=spec.name)
+    strategy_id = ""
+    instance_id = str(params.get("instance_id") or "")
+    source_id = str(params.get("source_id") or params.get("strategy_id") or "")
+    source_version = int(params.get("source_version") or 0) or None
 
-        signal = service.compute_signal(
-            spec,
-            start=job.get("start_date"),
-            end=job.get("end_date"),
+    def should_stop() -> bool:
+        if not jobs.throttle(f"cancel:{job_id}", 2.0):
+            return False
+        return ctx.cancel_requested()
+
+    try:
+        from backend.strategies import instances
+
+        if instance_id:
+            spec, source_version = instances.resolve_spec(instance_id)
+            strategy_id = source_id or spec.name
+        else:
+            strategy_id = source_id or str(job.get("factor_name") or "")
+            spec = service.load_spec(strategy_id)
+        spec = spec.with_overrides(params.get("overrides") or {})
+        title = instance_id or strategy_id
+        activity.log(title, f"backtest {job_id} started", scope="backtest", ref_id=job_id)
+        events.emit(
+            "backtest.started",
+            {"job_id": job_id, "run_id": run_id, "strategy_id": strategy_id},
         )
-        jobs.update_job(job_id, worker_id, progress=45, current=spec.name)
+        ctx.log(f"Loading signal for '{spec.name}' on {spec.market}")
+        ctx.update(progress=10, current=spec.name)
+
+        def _progress(pos: int, total: int) -> None:
+            pct = 45 + int(45 * pos / max(total, 1))
+            if not ctx.update(progress=pct):
+                raise StrategyError("backtest cancelled")
 
         initial_cash = float(params.get("initial_cash") or DEFAULT_INITIAL_CASH)
-        result = simulate(spec, signal.panel, signal.weights, initial_cash=initial_cash)
-        jobs.update_job(job_id, worker_id, progress=75, current=spec.name)
+        if spec.engine == "code":
+            from backend.strategies import code_runtime
 
-        _persist(run_id, job, spec, result)
-        _log(
-            job_id,
-            "Completed: return {ret:.2%}, {trades} trades".format(
+            panel = service.load_code_panel(
+                spec, start=job.get("start_date"), end=job.get("end_date")
+            )
+            runtime = code_runtime.CodeRuntime(spec, panel, params=spec.params)
+
+            def _sink(message: str) -> None:
+                activity.log(strategy_id, message, scope="backtest", ref_id=job_id)
+
+            def provider(state, callbacks):
+                decision = runtime.decide(state, callbacks, log_sink=_sink)
+                cap = float(spec.constraints.max_sector_weight)
+                if decision is not None and cap < 1:
+                    from backend.markets import sectors as sector_data
+
+                    decision.weights = signals.cap_weights(
+                        decision.weights,
+                        sector_data.industry_map(spec.market),
+                        cap,
+                    )
+                return decision
+
+            try:
+                decisions = code_runtime.scheduled_dates(
+                    panel.index,
+                    spec.manifest,
+                    warmup=int((spec.manifest or {}).get("warmup") or 0),
+                    start=panel.analysis_start,
+                    end=panel.analysis_end,
+                )
+                benchmark = service.load_benchmark(
+                    spec, panel.analysis_start, panel.analysis_end
+                )
+                ctx.update(progress=45, current=spec.name)
+                result = simulate(
+                    spec,
+                    panel,
+                    None,
+                    initial_cash=initial_cash,
+                    target_provider=provider,
+                    decision_dates=decisions,
+                    benchmark_close=benchmark,
+                    should_stop=should_stop,
+                    progress_callback=_progress,
+                )
+            finally:
+                runtime.close()
+        else:
+            signal = service.compute_signal(
+                spec,
+                start=job.get("start_date"),
+                end=job.get("end_date"),
+            )
+            benchmark = service.load_benchmark(
+                spec, signal.panel.analysis_start, signal.panel.analysis_end
+            )
+            ctx.update(progress=45, current=spec.name)
+            result = simulate(
+                spec,
+                signal.panel,
+                signal.weights,
+                initial_cash=initial_cash,
+                benchmark_close=benchmark,
+                should_stop=should_stop,
+                progress_callback=_progress,
+            )
+        ctx.update(progress=75, current=spec.name)
+
+        if not ctx.alive():
+            ctx.log("job ownership lost; results were not persisted", "warning")
+            return
+        if result.equity.empty:
+            raise StrategyError("no market data in this window")
+
+        _persist(
+            run_id,
+            job,
+            spec,
+            result,
+            source_version=source_version or None,
+        )
+        activity.log(
+            strategy_id,
+            "backtest {run} completed: return {ret:.2%}, {trades} trades".format(
+                run=run_id,
                 ret=result.metrics.get("total_return", 0.0),
                 trades=result.metrics.get("trade_count", 0),
             ),
+            scope="backtest",
+            ref_id=job_id,
+        )
+        activity.notify(
+            strategy_id,
+            f"Backtest {run_id} completed",
+            body="return {ret:.2%}, {trades} trades".format(
+                ret=result.metrics.get("total_return", 0.0),
+                trades=result.metrics.get("trade_count", 0),
+            ),
+            kind="backtest",
+        )
+        events.emit(
+            "backtest.completed",
+            {
+                "job_id": job_id,
+                "run_id": run_id,
+                "strategy_id": strategy_id,
+                "total_return": result.metrics.get("total_return", 0.0),
+            },
+        )
+        ctx.log(
+            "Completed: return {ret:.2%}, {trades} trades".format(
+                ret=result.metrics.get("total_return", 0.0),
+                trades=result.metrics.get("trade_count", 0),
+            )
         )
     except StrategyError as exc:
-        status = "failed"
+        status = "cancelled" if ctx.cancel_requested() else "failed"
         error = str(exc)
-        _log(job_id, f"Backtest failed: {exc}", "error")
+        ctx.log(
+            f"Backtest {status}: {exc}",
+            "info" if status == "cancelled" else "error",
+        )
+        if status == "failed" and strategy_id:
+            activity.log(
+                strategy_id, f"backtest failed: {exc}", scope="backtest", ref_id=job_id, level="error"
+            )
+            activity.notify(strategy_id, f"Backtest {run_id} failed", body=str(exc), kind="risk")
     except Exception as exc:
         status = "failed"
         error = str(exc)
-        _log(job_id, f"Backtest failed: {exc}", "error")
+        ctx.log(f"Backtest failed: {exc}", "error")
         logger.exception("backtest job failed")
+        if strategy_id:
+            activity.log(
+                strategy_id, f"backtest failed: {exc}", scope="backtest", ref_id=job_id, level="error"
+            )
+            activity.notify(strategy_id, f"Backtest {run_id} failed", body=str(exc), kind="risk")
     finally:
-        stop.set()
         if run_id:
             execute(
                 "UPDATE backtest_runs SET status=%s, error=%s, finished_at=NOW() WHERE run_id=%s",
                 (status, error, run_id),
             )
-        jobs.finish_job(job_id, worker_id, status, error, time.time() - started)
+        ctx.finish(status, error)
 
 
 def _as_date(value) -> str:
     return str(pd.Timestamp(value).date().isoformat())
 
 
-def _persist(run_id: str, job: dict, spec, result) -> None:
+def poll_once(limit: int = 10) -> int:
+    """Run up to ``limit`` queued backtests (kept for scripts and tests)."""
+    ran = 0
+    for _ in range(max(1, int(limit))):
+        if not worker.run_once(["backtest"]):
+            break
+        ran += 1
+    return ran
+
+
+def _persist(
+    run_id: str, job: dict, spec, result, *, source_version: int | None = None
+) -> None:
     start = job.get("start_date")
     end = job.get("end_date")
     if not result.equity.empty:
         start = start or _as_date(result.equity.index[0])
         end = end or _as_date(result.equity.index[-1])
     name = (job.get("params") or {}).get("name") or f"{spec.name} {start}..{end}"
+    params = job.get("params") or {}
+    instance_id = str(params.get("instance_id") or "")
+    source_id = str(params.get("source_id") or job.get("factor_name") or "")
+    batch_id = str(params.get("batch_id") or "")
+    spec_payload = {**spec.to_dict(), "source_version": source_version}
+    spec_payload.pop("code", None)
     execute(
-        "INSERT INTO backtest_runs (run_id, strategy_id, name, market, universe, interval, "
-        "start_date, end_date, status, metrics, spec) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s) "
+        "INSERT INTO backtest_runs "
+        "(run_id, strategy_id, instance_id, source_id, source_version, name, market, "
+        "universe, interval, start_date, end_date, status, metrics, spec, "
+        "batch_id, params, job_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'running', %s, %s, "
+        "        %s, %s, %s) "
         "ON CONFLICT (run_id) DO UPDATE SET status='running', metrics=EXCLUDED.metrics, "
-        "spec=EXCLUDED.spec",
+        "spec=EXCLUDED.spec, batch_id=EXCLUDED.batch_id, params=EXCLUDED.params, "
+        "job_id=EXCLUDED.job_id",
         (
             run_id,
-            job.get("factor_name") or "",
+            source_id,
+            instance_id,
+            source_id,
+            source_version,
             name,
             spec.market,
             spec.universe,
@@ -154,7 +417,10 @@ def _persist(run_id: str, job: dict, spec, result) -> None:
             start,
             end,
             Jsonb(result.metrics),
-            Jsonb(spec.to_dict()),
+            Jsonb(spec_payload),
+            batch_id,
+            Jsonb(params.get("overrides") or {}),
+            str(job.get("id") or ""),
         ),
     )
     if not result.equity.empty:
@@ -206,13 +472,81 @@ def _persist(run_id: str, job: dict, spec, result) -> None:
         )
 
 
-def list_runs(limit: int = 50, strategy_id: str = "") -> list[dict]:
+_RUN_COLUMNS = (
+    "run_id, strategy_id, instance_id, source_id, source_version, name, market, "
+    "universe, interval, start_date, end_date, status, metrics, batch_id, params, "
+    "created_at, finished_at, error"
+)
+
+
+def _run_filters(
+    strategy_id: str = "",
+    *,
+    batch_id: str = "",
+    status: str = "",
+    q: str = "",
+    date_from=None,
+    date_to=None,
+) -> tuple[str, list]:
+    clauses = []
+    params: list = []
     if strategy_id:
-        return query(
-            "SELECT * FROM backtest_runs WHERE strategy_id=%s ORDER BY created_at DESC LIMIT %s",
-            (strategy_id, int(limit)),
-        )
-    return query("SELECT * FROM backtest_runs ORDER BY created_at DESC LIMIT %s", (int(limit),))
+        clauses.append("strategy_id=%s")
+        params.append(strategy_id)
+    if batch_id:
+        clauses.append("batch_id=%s")
+        params.append(batch_id)
+    if status:
+        clauses.append("status=%s")
+        params.append(status)
+    if q.strip():
+        clauses.append("name ILIKE %s")
+        params.append(f"%{q.strip()}%")
+    if date_from:
+        clauses.append("created_at >= %s")
+        params.append(date_from)
+    if date_to:
+        clauses.append("created_at < (%s::date + 1)")
+        params.append(date_to)
+    return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+
+def list_runs(
+    limit: int = 50,
+    strategy_id: str = "",
+    *,
+    offset: int = 0,
+    batch_id: str = "",
+    status: str = "",
+    q: str = "",
+    date_from=None,
+    date_to=None,
+) -> list[dict]:
+    where, params = _run_filters(
+        strategy_id, batch_id=batch_id, status=status, q=q, date_from=date_from, date_to=date_to
+    )
+    params.extend([max(1, min(500, int(limit))), max(0, int(offset))])
+    return query(
+        f"SELECT {_RUN_COLUMNS} FROM backtest_runs {where} "
+        "ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        tuple(params),
+    )
+
+
+def count_runs(
+    strategy_id: str = "",
+    *,
+    batch_id: str = "",
+    status: str = "",
+    q: str = "",
+    date_from=None,
+    date_to=None,
+) -> int:
+    where, params = _run_filters(
+        strategy_id, batch_id=batch_id, status=status, q=q, date_from=date_from, date_to=date_to
+    )
+    row = query(f"SELECT count(*) AS n FROM backtest_runs {where}", tuple(params))
+    return int(row[0]["n"]) if row else 0
 
 
 def get_run(run_id: str) -> dict | None:
@@ -220,25 +554,100 @@ def get_run(run_id: str) -> dict | None:
     return rows[0] if rows else None
 
 
-def run_equity(run_id: str, limit: int = 5000) -> list[dict]:
-    return query(
-        "SELECT * FROM backtest_equity WHERE run_id=%s ORDER BY trade_date LIMIT %s",
+def run_equity(run_id: str, limit: int = 5000, points: int = 0) -> list[dict]:
+    rows = query(
+        "SELECT trade_date, equity, cash, position_value, drawdown, benchmark, "
+        "turnover, holdings FROM backtest_equity WHERE run_id=%s "
+        "ORDER BY trade_date LIMIT %s",
         (run_id, int(limit)),
+    )
+    if points and len(rows) > points > 1:
+        stride = max(1, len(rows) // points)
+        sampled = rows[::stride]
+        if sampled[-1] is not rows[-1]:
+            sampled.append(rows[-1])
+        return sampled
+    return rows
+
+
+def run_trades(run_id: str, limit: int = 500, offset: int = 0) -> list[dict]:
+    return query(
+        "SELECT * FROM backtest_trades WHERE run_id=%s ORDER BY trade_date, id "
+        "LIMIT %s OFFSET %s",
+        (run_id, max(1, int(limit)), max(0, int(offset))),
     )
 
 
-def run_trades(run_id: str, limit: int = 500) -> list[dict]:
-    return query(
-        "SELECT * FROM backtest_trades WHERE run_id=%s ORDER BY trade_date, id LIMIT %s",
-        (run_id, int(limit)),
+def count_trades(run_id: str) -> int:
+    rows = query("SELECT count(*) AS n FROM backtest_trades WHERE run_id=%s", (run_id,))
+    return int(rows[0]["n"]) if rows else 0
+
+
+def count_trades_by_status(run_id: str) -> dict[str, int]:
+    rows = query(
+        "SELECT status, count(*) AS n FROM backtest_trades WHERE run_id=%s GROUP BY status",
+        (run_id,),
     )
+    counts = {str(row["status"]): int(row["n"]) for row in rows}
+    counts["total"] = sum(counts.values())
+    return counts
+
+
+OVERLAY_RUN_COLUMNS = (
+    "run_id",
+    "name",
+    "source_id",
+    "source_version",
+    "market",
+    "universe",
+    "interval",
+    "start_date",
+    "end_date",
+    "status",
+    "metrics",
+    "created_at",
+)
+
+
+def chart_overlay(run_id: str, symbol: str, points: int = 800) -> dict | None:
+    """Compact run payload for the indicator chart: equity plus one symbol's fills."""
+    run = get_run(run_id)
+    if not run:
+        return None
+    markers = query(
+        "SELECT trade_date, side, price, shares, reason FROM backtest_trades "
+        "WHERE run_id=%s AND symbol=%s AND status='filled' AND side IN ('buy','sell') "
+        "ORDER BY trade_date, id LIMIT 5000",
+        (run_id, symbol),
+    )
+    counts = query(
+        "SELECT side, count(*) AS n FROM backtest_trades "
+        "WHERE run_id=%s AND symbol=%s AND status='filled' GROUP BY side",
+        (run_id, symbol),
+    )
+    return {
+        "run": {key: run.get(key) for key in OVERLAY_RUN_COLUMNS},
+        "symbol": symbol,
+        "equity": run_equity(run_id, points=points),
+        "markers": markers,
+        "counts": {str(row["side"]): int(row["n"]) for row in counts},
+    }
 
 
 __all__ = [
+    "BATCH_MAX_RUNS",
     "DEFAULT_INITIAL_CASH",
+    "chart_overlay",
+    "count_runs",
+    "count_trades",
+    "count_trades_by_status",
     "enqueue",
+    "enqueue_batch",
+    "expand_grid",
     "get_run",
     "list_runs",
+    "poll_once",
+    "run_claimed",
     "run_equity",
     "run_trades",
 ]

@@ -1,43 +1,108 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { t, useI18n, type Locale } from '../i18n'
 import { systemApi } from '../services/system'
+import { formatApiError } from '../services/client'
 import { useToast } from '../stores/toast'
 import SettingsField from '../components/SettingsField.vue'
 import type { ResourceUsage, SystemInfo } from '../types'
 
 const { addToast } = useToast()
+const { locale, setLocale, availableLocales } = useI18n()
+
+function onLocaleChange(event: Event) {
+  setLocale((event.target as HTMLSelectElement).value as Locale)
+}
+
+const PAGE_TITLES: Record<string, string> = {
+  general: 'General',
+  factor: 'Factor defaults',
+  system: 'System & Health',
+}
+const pageTitle = computed(() => PAGE_TITLES[view.value] || 'Settings')
 
 const TABS = [
-  { key: 'factor', label: 'Factor' },
+  { key: 'factor', label: 'Factor defaults' },
   { key: 'system', label: 'System' },
 ] as const
 
+const view = computed(() => {
+  const raw = String(route.query.view || '')
+  if (raw === 'factor' || raw === 'system') return raw
+  const legacy = String(route.query.tab || '')
+  if (legacy === 'factor' || legacy === 'system') return legacy
+  return 'general'
+})
+
 type TabKey = (typeof TABS)[number]['key']
 
-const activeTab = ref<TabKey>('factor')
+const route = useRoute()
+const requestedTab = String(route.query.tab || '')
+const activeTab = ref<TabKey>(
+  TABS.some(tab => tab.key === requestedTab) ? (requestedTab as TabKey) : 'factor'
+)
+watch(view, value => {
+  if (value === 'factor' || value === 'system') activeTab.value = value
+}, { immediate: true })
+watch(
+  () => route.query.tab,
+  value => {
+    const key = String(value || '')
+    if (TABS.some(tab => tab.key === key)) activeTab.value = key as TabKey
+  }
+)
 const sections = reactive<Record<string, any>>({})
-const loading = ref(false)
+const loading = ref(true)
+const loadError = ref('')
 const saving = ref(false)
+const dirtyTabs = reactive<Record<TabKey, boolean>>({ factor: false, system: false })
+
+const currentTab = computed(() => TABS.find(tab => tab.key === activeTab.value))
+const currentSection = computed(() => sections[activeTab.value])
+const dirty = computed(() => dirtyTabs[activeTab.value])
+const canSave = computed(
+  () => !saving.value && !loading.value && !loadError.value && !!currentSection.value,
+)
+
+function markDirty() {
+  dirtyTabs[activeTab.value] = true
+}
+
+function errorText(error: unknown, fallback: string) {
+  const message = formatApiError(error)
+  return message && message !== 'Unknown error' ? message : t(fallback)
+}
+
+function shortVersion(value?: string) {
+  if (!value) return '—'
+  return value.split(' ').slice(0, 2).join(' ')
+}
 
 async function loadSettings() {
   loading.value = true
+  loadError.value = ''
   try {
     const resp = (await systemApi.settings()) as Record<string, any>
     for (const t of TABS) sections[t.key] = resp[t.key] ?? {}
-  } catch {
-    addToast('Failed to load settings', 'error')
+    for (const tab of TABS) dirtyTabs[tab.key] = false
+  } catch (e: any) {
+    loadError.value = errorText(e, 'Failed to load settings')
   } finally {
     loading.value = false
   }
 }
 
 async function save() {
+  if (!canSave.value) return
   saving.value = true
   try {
     await systemApi.updateSection(activeTab.value, sections[activeTab.value])
-    addToast(`${activeTab.value} settings saved`, 'success')
-  } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Save failed', 'error')
+    dirtyTabs[activeTab.value] = false
+    const tab = TABS.find(item => item.key === activeTab.value)
+    addToast(t('{section} settings saved', { section: t(tab?.label || activeTab.value) }), 'success')
+  } catch {
+    // The API client renders the error, including readable 422 field details.
   } finally {
     saving.value = false
   }
@@ -117,83 +182,114 @@ onMounted(async () => {
   <div>
     <div class="page-header">
       <div>
-        <h2>Settings</h2>
-        <span class="sub">Registry configuration and system health</span>
+        <h2>{{ t(pageTitle) }}</h2>
+        <span class="sub">{{ t('Registry configuration and system health') }}</span>
       </div>
+
     </div>
 
+    <div v-if="loadError" class="app-error-banner">
+      <span>{{ loadError }}</span>
+      <button class="btn btn-xs" @click="loadSettings">{{ t('Retry') }}</button>
+    </div>
+
+    <template v-if="view === 'system'">
     <!-- ── Health ── -->
     <div class="card health-banner">
-      <span class="badge" :class="statusBadge(overall)">{{ overall }}</span>
-      <span class="banner-text">Last checked {{ health.last_refresh ? health.last_refresh.slice(11, 19) : '—' }}</span>
-      <button class="btn btn-sm" :disabled="refreshing" @click="refreshHealth">{{ refreshing ? 'Refreshing…' : 'Refresh' }}</button>
+      <span class="badge" :class="statusBadge(overall)">{{ t(overall) }}</span>
+      <span class="banner-text">{{ t('Last checked {time}', { time: health.last_refresh ? health.last_refresh.slice(11, 19) : '—' }) }}</span>
+      <button class="btn btn-sm" :disabled="refreshing" @click="refreshHealth">{{ refreshing ? t('Refreshing…') : t('Refresh') }}</button>
     </div>
 
     <div class="grid grid-3">
       <div class="card">
-        <h3>Server <span class="badge" :class="statusBadge(server?.status || 'offline')">{{ server?.status || 'unknown' }}</span></h3>
+        <h3>{{ t('Server') }} <span class="badge" :class="statusBadge(server?.status || 'offline')">{{ t(server?.status || 'unknown') }}</span></h3>
         <table class="af">
           <tbody>
-            <tr><td class="lbl">Hostname</td><td>{{ server?.hostname || info?.hostname || '—' }}</td></tr>
-            <tr><td class="lbl">OS</td><td>{{ server?.os || (info ? `${info.os} ${info.os_version}` : '—') }}</td></tr>
-            <tr><td class="lbl">Python</td><td>{{ server?.python || info?.python_version || '—' }}</td></tr>
-            <tr><td class="lbl">CPU</td><td>{{ info?.cpu_cores ?? server?.cpu?.cpu_count ?? '—' }} cores<template v-if="resources"> — {{ resources.cpu_percent }}%</template></td></tr>
-            <tr><td class="lbl">Memory</td><td><template v-if="resources">{{ resources.memory_used_gb }} / {{ resources.memory_total_gb }} GB ({{ resources.memory_percent }}%)</template><template v-else>—</template></td></tr>
-            <tr><td class="lbl">Disk</td><td><template v-if="resources">{{ resources.disk_used_gb }} / {{ resources.disk_total_gb }} GB ({{ resources.disk_percent }}%)</template><template v-else>—</template></td></tr>
-            <tr><td class="lbl">Uptime</td><td>{{ fmtUptime(server?.uptime) }}</td></tr>
+            <tr><td class="lbl">{{ t('Hostname') }}</td><td>{{ server?.hostname || info?.hostname || '—' }}</td></tr>
+            <tr><td class="lbl">{{ t('OS') }}</td><td>{{ server?.os || (info ? `${info.os} ${info.os_version}` : '—') }}</td></tr>
+            <tr><td class="lbl">{{ t('Python') }}</td><td>{{ server?.python || info?.python_version || '—' }}</td></tr>
+            <tr><td class="lbl">{{ t('CPU') }}</td><td>{{ t('{n} cores', { n: info?.cpu_cores ?? server?.cpu?.cpu_count ?? '—' }) }}<template v-if="resources"> — {{ resources.cpu_percent }}%</template></td></tr>
+            <tr><td class="lbl">{{ t('Memory') }}</td><td><template v-if="resources">{{ resources.memory_used_gb }} / {{ resources.memory_total_gb }} GB ({{ resources.memory_percent }}%)</template><template v-else>—</template></td></tr>
+            <tr><td class="lbl">{{ t('Disk') }}</td><td><template v-if="resources">{{ resources.disk_used_gb }} / {{ resources.disk_total_gb }} GB ({{ resources.disk_percent }}%)</template><template v-else>—</template></td></tr>
+            <tr><td class="lbl">{{ t('Uptime') }}</td><td>{{ fmtUptime(server?.uptime) }}</td></tr>
           </tbody>
         </table>
       </div>
 
       <div class="card">
-        <h3>PostgreSQL <span class="badge" :class="statusBadge(database?.status || 'offline')">{{ database?.status || 'unknown' }}</span></h3>
+        <h3>{{ t('PostgreSQL') }} <span class="badge" :class="statusBadge(database?.status || 'offline')">{{ t(database?.status || 'unknown') }}</span></h3>
         <div v-if="database?.error" class="err">{{ database.error }}</div>
         <table class="af" v-else>
           <tbody>
-            <tr><td class="lbl">Backend</td><td>{{ database?.display_name || 'PostgreSQL' }}</td></tr>
-            <tr><td class="lbl">Version</td><td class="mono">{{ database?.details?.version || '—' }}</td></tr>
-            <tr><td class="lbl">Tables</td><td>{{ database?.details?.tables ?? '—' }}</td></tr>
-            <tr><td class="lbl">Registered factors</td><td>{{ database?.details?.factors ?? '—' }}</td></tr>
-            <tr><td class="lbl">IC summaries</td><td>{{ (database?.details?.ic_metrics ?? 0).toLocaleString() }}</td></tr>
+            <tr><td class="lbl">{{ t('Backend') }}</td><td>{{ database?.display_name || 'PostgreSQL' }}</td></tr>
+            <tr><td class="lbl">{{ t('Version') }}</td><td class="mono" :title="database?.details?.version">{{ shortVersion(database?.details?.version) }}</td></tr>
+            <tr><td class="lbl">{{ t('Tables') }}</td><td>{{ database?.details?.tables ?? '—' }}</td></tr>
+            <tr><td class="lbl">{{ t('Registered factors') }}</td><td>{{ database?.details?.factors ?? '—' }}</td></tr>
+            <tr><td class="lbl">{{ t('IC summaries') }}</td><td>{{ (database?.details?.ic_metrics ?? 0).toLocaleString() }}</td></tr>
           </tbody>
         </table>
-        <p class="note">PostgreSQL holds factor metadata, IC summaries and monitoring history. Factor values are never stored — IC results arrive through ingest or local computation.</p>
+        <p class="note">{{ t('PostgreSQL holds factor metadata, IC summaries and monitoring history. Factor values are never stored — IC results arrive through ingest or local computation.') }}</p>
       </div>
 
       <div class="card">
-        <h3>Market data <span class="badge" :class="statusBadge(marketData?.status || 'offline')">{{ marketData?.status || 'unknown' }}</span></h3>
+        <h3>{{ t('Market data') }} <span class="badge" :class="statusBadge(marketData?.status || 'offline')">{{ t(marketData?.status || 'unknown') }}</span></h3>
         <div v-if="marketData?.error" class="err">{{ marketData.error }}</div>
         <table class="af" v-else>
           <tbody>
-            <tr><td class="lbl">Backend</td><td>PostgreSQL (read-only)</td></tr>
-            <tr><td class="lbl">Database</td><td class="mono">{{ marketData?.details?.database || '—' }}</td></tr>
-            <tr><td class="lbl">Coverage</td><td>{{ marketData?.details?.min_date || '—' }} → {{ marketData?.details?.max_date || '—' }}</td></tr>
-            <tr><td class="lbl">Stocks</td><td>{{ (marketData?.details?.stocks ?? 0).toLocaleString() }}</td></tr>
+            <tr><td class="lbl">{{ t('Backend') }}</td><td>{{ t('PostgreSQL (read-only)') }}</td></tr>
+            <tr><td class="lbl">{{ t('Database') }}</td><td class="mono">{{ marketData?.details?.database || '—' }}</td></tr>
+            <tr><td class="lbl">{{ t('Coverage') }}</td><td>{{ marketData?.details?.min_date || '—' }} → {{ marketData?.details?.max_date || '—' }}</td></tr>
+            <tr><td class="lbl">{{ t('Stocks') }}</td><td>{{ (marketData?.details?.stocks ?? 0).toLocaleString() }}</td></tr>
           </tbody>
         </table>
-        <p class="note">The compute engine reads daily bars from this PostgreSQL database. Adjusted prices are already backward-adjusted.</p>
+        <p class="note">{{ t('The compute engine reads daily bars from this PostgreSQL database. Adjusted prices are already backward-adjusted.') }}</p>
       </div>
+    </div>
+    </template>
+
+    <div v-if="view === 'general'" class="card">
+      <div class="detail-head">
+        <div>
+          <h3>{{ t('General') }}</h3>
+          <span class="sub">{{ t('Interface preferences for this browser') }}</span>
+        </div>
+      </div>
+      <label class="lang-control">
+        <span>{{ t('Language') }}</span>
+        <select class="select-sm" :value="locale" @change="onLocaleChange">
+          <option v-for="item in availableLocales" :key="item.key" :value="item.key">{{ item.label }}</option>
+        </select>
+      </label>
     </div>
 
     <!-- ── Settings tabs ── -->
-    <div class="card">
-      <div class="tabs">
+    <div v-if="view !== 'general'" class="card">
+      <div class="tab-bar">
         <button
-          v-for="t in TABS"
-          :key="t.key"
-          class="tab"
-          :class="{ active: activeTab === t.key }"
-          @click="activeTab = t.key"
+          v-for="tab in TABS"
+          :key="tab.key"
+          class="tab-btn"
+          :class="{ active: activeTab === tab.key }"
+          @click="activeTab = tab.key"
         >
-          {{ t.label }}
+          {{ t(tab.label) }}
         </button>
-        <button class="btn btn-primary btn-sm save-btn" :disabled="saving || loading" @click="save">
-          {{ saving ? 'Saving…' : 'Save' }}
+        <button
+          class="btn btn-primary btn-sm save-btn"
+          :disabled="!canSave"
+          @click="save"
+        >
+          {{ saving ? t('Saving…') : t('Save {tab}', { tab: t(currentTab?.label || activeTab) }) }}
         </button>
+        <span v-if="dirty" class="dirty-mark" :title="t('Unsaved changes')">
+          ● {{ t('Unsaved changes') }}
+        </span>
       </div>
 
-      <div v-if="loading" class="placeholder"><p>Loading settings…</p></div>
-      <div v-else class="settings-grid">
+      <div v-if="loading" class="placeholder"><p>{{ t('Loading settings…') }}</p></div>
+      <div v-else-if="loadError" class="placeholder"><p>{{ loadError }}</p></div>
+      <div v-else class="settings-grid" @input="markDirty" @change="markDirty">
         <SettingsField
           v-for="(_, key) in sections[activeTab]"
           :key="`${activeTab}-${key}`"
@@ -208,17 +304,13 @@ onMounted(async () => {
 
 <style scoped>
 .page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+.lang-control { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); }
 .health-banner { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
 .banner-text { flex: 1; font-size: 12px; color: var(--text2); }
-.tabs { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 12px; }
-.tab {
-  padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--card); color: var(--text2); font-size: 12px; cursor: pointer;
-}
-.tab:hover { background: var(--hover); }
-.tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
 .save-btn { margin-left: auto; }
+.dirty-mark { margin-left: 8px; font-size: 11px; color: var(--amber); white-space: nowrap; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
+.grid .af td:last-child { white-space: normal; overflow-wrap: anywhere; }
 .lbl { color: var(--text2); width: 150px; }
 .err { color: var(--red); font-size: 12px; }
 .note { margin-top: 8px; font-size: 11px; color: var(--text2); }

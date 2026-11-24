@@ -13,6 +13,7 @@ from backend.datafeed import catalog, health, store
 from backend.datafeed.config import get_data_setting
 from backend.datafeed.providers.registry import provider_status, resolve_provider_chain
 from backend.datafeed.scheduler import SCHEDULER
+from backend.markets import history
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/data", tags=["data"])
@@ -30,6 +31,104 @@ class BackfillRequest(BaseModel):
     start_date: str
     end_date: str
     source: str = ""
+
+
+class HistoryFeedBody(BaseModel):
+    name: str
+    market: str
+    provider: str
+    interval: str = "1d"
+    symbols: str = ""
+    symbol_limit: int = 50
+    lookback_days: int = 1095
+    enabled: bool = True
+
+
+class HistoryFeedUpdate(BaseModel):
+    name: str | None = None
+    market: str | None = None
+    provider: str | None = None
+    interval: str | None = None
+    symbols: str | None = None
+    symbol_limit: int | None = None
+    lookback_days: int | None = None
+    enabled: bool | None = None
+
+
+class HistorySyncBody(BaseModel):
+    start_date: str = ""
+    end_date: str = ""
+
+
+def _history_date(value: str, field: str):
+    if not value:
+        return None
+    from datetime import date
+
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"invalid {field} '{value}'") from None
+
+
+@router.get("/history-feeds", dependencies=[Depends(require_scope(SCOPE_READ))])
+def list_history_feeds(market: str = ""):
+    return {
+        "feeds": history.list_feeds(market),
+        "providers": {key: list(value) for key, value in history.MARKET_PROVIDERS.items()},
+    }
+
+
+@router.post("/history-feeds", dependencies=[Depends(require_scope(SCOPE_DATA))])
+def create_history_feed(body: HistoryFeedBody):
+    try:
+        return {"feed": history.create_feed(
+            body.name,
+            body.market,
+            provider=body.provider,
+            interval=body.interval,
+            symbols=body.symbols,
+            symbol_limit=body.symbol_limit,
+            lookback_days=body.lookback_days,
+            enabled=body.enabled,
+        )}
+    except history.HistoryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.patch("/history-feeds/{feed_id}", dependencies=[Depends(require_scope(SCOPE_DATA))])
+def update_history_feed(feed_id: str, body: HistoryFeedUpdate):
+    try:
+        return {"feed": history.update_feed(feed_id, **body.model_dump(exclude_unset=True))}
+    except history.HistoryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.delete("/history-feeds/{feed_id}", dependencies=[Depends(require_scope(SCOPE_DATA))])
+def delete_history_feed(feed_id: str):
+    if not history.delete_feed(feed_id):
+        raise HTTPException(status_code=404, detail=f"unknown history feed '{feed_id}'")
+    return {"status": "deleted", "feed_id": feed_id}
+
+
+@router.post("/history-feeds/{feed_id}/sync", dependencies=[Depends(require_scope(SCOPE_DATA))])
+def sync_history_feed(feed_id: str, body: HistorySyncBody | None = None):
+    start = _history_date(body.start_date if body else "", "start_date")
+    end = _history_date(body.end_date if body else "", "end_date")
+    try:
+        return history.enqueue(feed_id, start=start, end=end)
+    except history.HistoryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except jobs.JobConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.get("/history-jobs/{job_id}", dependencies=[Depends(require_scope(SCOPE_READ))])
+def history_job(job_id: str):
+    row = history.job_status(job_id)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"unknown job '{job_id}'")
+    return row
 
 
 @router.get("/datasets", dependencies=[Depends(require_scope(SCOPE_READ))])
@@ -53,13 +152,22 @@ def list_runs(limit: int = 50, dataset: str = ""):
 
 
 @router.get("/jobs", dependencies=[Depends(require_scope(SCOPE_READ))])
-def list_jobs(limit: int = 50):
-    """Sync jobs (the same job table the compute jobs use)."""
-    rows = jobs.job_rows(limit=limit, job_type="sync")
+def list_jobs(limit: int = 50, job_type: str = ""):
+    """Data-module jobs: dataset syncs plus delegated market history syncs."""
+    kinds = [job_type] if job_type else ["sync", history.JOB_TYPE]
+    rows = []
+    for kind in kinds:
+        rows.extend(jobs.job_rows(limit=limit, job_type=kind))
+    rows.sort(
+        key=lambda r: r["created_at"].timestamp() if r.get("created_at") else 0.0,
+        reverse=True,
+    )
+    rows = rows[:limit]
     return {
         "jobs": [
             {
                 "id": r["id"],
+                "job_type": r.get("job_type") or "",
                 "status": r["status"],
                 "progress": int(r["progress"] or 0),
                 "total": int(r["total"] or 0),

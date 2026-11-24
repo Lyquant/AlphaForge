@@ -13,9 +13,14 @@ export interface Toast {
 
 const toasts = ref<Toast[]>([])
 let nextId = 0
+const recent = new Map<string, number>()
 
 export function useToast() {
   function addToast(message: string, type: Toast['type'] = 'info', duration = 4000) {
+    const key = `${type}:${message}`
+    const now = Date.now()
+    if (now - (recent.get(key) || 0) < 3000) return
+    recent.set(key, now)
     const id = nextId++
     toasts.value.push({ id, message, type, duration })
     if (duration > 0) {

@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 import pandas as pd
 
 from backend.core.db import execute, execute_values, query
-from backend.markets import instruments, spec
+from backend.markets import instruments, quality, spec
 
 logger = logging.getLogger(__name__)
 
@@ -46,20 +46,35 @@ def upsert_bars(rows: list[dict], source: str = "") -> int:
     """Write bars. Each row needs market, symbol, interval, ts and any OHLC fields."""
     if not rows:
         return 0
-    payload = []
+    prepared = []
     for row in rows:
         market = spec.get_market(row["market"]).key
         symbol = spec.normalize_symbol(market, row["symbol"])
         interval = str(row.get("interval") or "1d")
         spec.check_interval(market, interval)
-        values = [row.get(name) for name in BAR_COLUMNS]
-        values[BAR_COLUMNS.index("factor")] = 1.0 if row.get("factor") is None else row["factor"]
+        values = {name: row.get(name) for name in BAR_COLUMNS}
+        values["factor"] = 1.0 if row.get("factor") is None else row["factor"]
+        prepared.append(
+            {
+                "instrument_id": spec.instrument_id(market, symbol),
+                "market": market,
+                "symbol": symbol,
+                "interval": interval,
+                "ts": row["ts"],
+                **values,
+            }
+        )
+    checked, skipped = quality.prepare_rows(prepared)
+    if skipped:
+        logger.info("skipped %s empty bar rows before writing", skipped)
+    payload = []
+    for row in checked:
         payload.append(
             (
-                spec.instrument_id(market, symbol),
-                interval,
-                _ts(row["ts"]),
-                *values,
+                row["instrument_id"],
+                row["interval"],
+                row["ts"],
+                *[row.get(name) for name in BAR_COLUMNS],
                 source or str(row.get("source") or ""),
             )
         )

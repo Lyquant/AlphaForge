@@ -22,7 +22,7 @@ from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from backend.auth_tokens import SCOPE_INGEST, SCOPE_REGISTER, current_project, require_scope
+from backend.auth_tokens import SCOPE_FACTOR_WRITE, SCOPE_INGEST, current_project, require_scope
 from backend.factors.engine.parser import compile_expression
 from backend.factors.services import current_user
 
@@ -126,7 +126,7 @@ def _parse_date(value: str) -> date:
 
 
 @router.post("/batch", response_model=BatchRegisterResponse)
-def batch_register(body: BatchRegisterRequest, request: Request, _=Depends(require_scope(SCOPE_REGISTER))):
+def batch_register(body: BatchRegisterRequest, request: Request, _=Depends(require_scope(SCOPE_FACTOR_WRITE))):
     """Register a batch of factors in one call. Idempotent on batch_id."""
     from backend.core.db import execute, execute_one, query
 

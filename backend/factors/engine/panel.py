@@ -1,8 +1,8 @@
 """Load a date × instrument panel for a (market, universe, interval).
 
 The panel is the engine's only view of market data. Which store serves it is
-decided by ``backend.markets.bars``: A-share daily still comes from the
-external ``qlib_cn.daily_bar``, everything else from AlphaForge's own
+decided by ``backend.markets.bars``: A-share daily comes from the
+``daily_bar`` store, everything else from AlphaForge's own
 ``market_bars``. The contract downstream is unchanged — wide float32 panels
 indexed by bar time with one column per symbol.
 """
@@ -126,6 +126,7 @@ def load_panel(
     lookback: int = 0,
     forward: int = 1,
     years: int | None = None,
+    symbols: list[str] | None = None,
 ) -> Panel:
     """Load (or reuse) a panel with warm-up before ``start`` and rows after ``end``."""
     market_spec = spec.get_market(market)
@@ -147,7 +148,12 @@ def load_panel(
 
     load_start = bars.shift_start(market_spec.key, interval, start, lookback)
     load_end = bars.shift_end(market_spec.key, interval, end, max(forward, 0) + 2)
-    symbols = universes.resolve(market_spec.key, universe, interval, load_start, load_end)
+    if symbols is not None:
+        symbols = list(dict.fromkeys(str(s) for s in symbols if s))
+        if not symbols:
+            raise MarketDataError("an explicit symbol list must not be empty")
+    else:
+        symbols = universes.resolve(market_spec.key, universe, interval, load_start, load_end)
     key = _cache_key(
         market_spec.key, universe, interval, load_start, load_end, ordered_fields, symbols
     )

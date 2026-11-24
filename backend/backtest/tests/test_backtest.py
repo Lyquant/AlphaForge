@@ -82,6 +82,21 @@ def test_metrics_against_a_benchmark():
     assert result["excess_return"] == pytest.approx(result["total_return"] - 0.02)
 
 
+def test_metrics_win_rate_counts_symbols():
+    index = pd.date_range("2026-01-01", periods=5, freq="B")
+    equity = pd.Series([100.0, 101.0, 102.0, 101.0, 103.0], index=index)
+    trades = [
+        {"symbol": "000001.SZ", "side": "buy", "amount": 100.0, "cost": 0.0, "status": "filled"},
+        {"symbol": "000001.SZ", "side": "sell", "amount": 120.0, "cost": 0.0, "status": "filled"},
+        {"symbol": "000002.SZ", "side": "buy", "amount": 100.0, "cost": 0.0, "status": "filled"},
+        {"symbol": "000002.SZ", "side": "sell", "amount": 80.0, "cost": 0.0, "status": "filled"},
+        {"side": "buy", "amount": 10.0, "cost": 0.0, "status": "filled"},
+    ]
+    result = metrics.compute_metrics(equity, trades=trades, initial_cash=100.0, years=1.0)
+    assert result["closed_positions"] == 2
+    assert result["win_rate"] == pytest.approx(0.5)
+
+
 def test_drawdown_series_never_positive():
     index = pd.date_range("2026-01-01", periods=5, freq="B")
     equity = pd.Series([10.0, 12.0, 9.0, 11.0, 8.0], index=index)
@@ -166,3 +181,75 @@ def test_simulation_with_empty_weights():
     result = engine.simulate(make_spec(), panel, weights, initial_cash=50_000.0)
     assert result.equity["equity"].iloc[-1] == pytest.approx(50_000.0)
     assert result.trades == []
+
+
+def test_buy_never_overspends_when_commission_exceeds_minimum():
+    index = pd.date_range("2026-01-01", periods=4, freq="B")
+    close = pd.DataFrame({"AAA": 10.0}, index=index)
+    panel = Panel(
+        market="us",
+        fields={"open": close.copy(), "close": close},
+        index=index,
+        columns=["AAA"],
+        analysis_start=index[0],
+        analysis_end=index[-1],
+    )
+    spec = make_spec(
+        market="us",
+        universe="all",
+        constraints={"max_weight": 1.0, "max_holdings": 1},
+        cost_model={
+            "commission_bps": 2.5,
+            "min_commission": 5,
+            "stamp_duty_bps": 0,
+            "slippage_bps": 0,
+        },
+    )
+    weights = pd.DataFrame({"AAA": 1.0}, index=index)
+    result = engine.simulate(spec, panel, weights, initial_cash=1_000_000.0)
+    assert (result.equity["cash"] >= 0).all()
+    filled = [t for t in result.trades if t["status"] == "filled"]
+    assert len(filled) == 1
+    assert filled[0]["amount"] + filled[0]["cost"] <= 1_000_000.0
+
+
+def test_sell_records_realized_pnl():
+    panel = make_panel(days=8, drift=True)
+    spec = make_spec()
+    weights = weights_all_top(panel).copy()
+    weights.loc[panel.index[4]:, "A"] = 0.0
+    weights.loc[panel.index[4]:, "B"] = 1.0
+    result = engine.simulate(spec, panel, weights, initial_cash=100_000.0)
+    sells = [
+        t for t in result.trades
+        if t["side"] == "sell" and t["symbol"] == "A" and t["status"] == "filled"
+    ]
+    assert sells
+    assert "pnl" in sells[0]
+    assert sells[0]["pnl"] > 0
+    assert result.metrics["win_rate"] == pytest.approx(1.0)
+
+
+def test_metrics_annualize_with_market_bars_per_year():
+    index = pd.date_range("2026-01-01", periods=5, freq="B")
+    equity = pd.Series([100.0, 101.0, 100.0, 102.0, 101.0], index=index)
+    us = metrics.compute_metrics(equity, initial_cash=100.0, periods_per_year=252)
+    crypto = metrics.compute_metrics(equity, initial_cash=100.0, periods_per_year=365)
+    assert crypto["volatility"] > us["volatility"]
+    assert crypto["volatility"] / us["volatility"] == pytest.approx((365 / 252) ** 0.5)
+
+
+def test_simulation_caps_fills_at_the_participation_rate():
+    panel = make_panel(days=8)
+    volume = pd.DataFrame(1000.0, index=panel.index, columns=panel.columns)
+    panel.fields["volume"] = volume
+    result = engine.simulate(make_spec(), panel, weights_all_top(panel), initial_cash=100_000.0)
+    buys = [t for t in result.trades if t["side"] == "buy" and t["status"] == "filled"]
+    assert buys
+    assert all(t["shares"] <= 100 for t in buys)
+
+
+def test_expression_strategies_load_all_execution_flags():
+    from backend.strategies.service import TRADING_FIELDS
+
+    assert {"is_limit_up", "is_limit_down", "is_suspended"} <= TRADING_FIELDS

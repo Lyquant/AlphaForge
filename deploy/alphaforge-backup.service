@@ -1,0 +1,12 @@
+[Unit]
+Description=AlphaForge PostgreSQL backup
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=alphaforge
+Group=alphaforge
+WorkingDirectory=/opt/alphaforge
+EnvironmentFile=/etc/alphaforge/alphaforge.env
+Environment=BACKUP_DIR=/var/backups/alphaforge
+ExecStart=/opt/alphaforge/scripts/backup_db.sh

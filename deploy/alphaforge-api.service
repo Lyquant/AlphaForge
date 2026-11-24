@@ -1,0 +1,25 @@
+[Unit]
+Description=AlphaForge API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alphaforge
+Group=alphaforge
+WorkingDirectory=/opt/alphaforge
+EnvironmentFile=/etc/alphaforge/alphaforge.env
+ExecStartPre=/opt/alphaforge/.venv/bin/python scripts/migrate.py
+ExecStart=/opt/alphaforge/.venv/bin/python -m uvicorn backend.dashboard.app:app --host 127.0.0.1 --port 8200 --workers 2
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/alphaforge/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

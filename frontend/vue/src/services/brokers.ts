@@ -1,4 +1,8 @@
 import api from './client'
+import type { AxiosRequestConfig } from 'axios'
+
+/** The Accounts page renders its own translated error toast. */
+export const QUIET_CONFIG: AxiosRequestConfig = { skipGlobalErrorToast: true }
 
 export interface BrokerRow {
   broker_id: string
@@ -33,10 +37,13 @@ export interface BrokerBody {
 }
 
 export const brokersApi = {
-  list: () => api.get('/trading/brokers'),
-  create: (body: BrokerBody) => api.post('/trading/brokers', body),
-  update: (id: string, body: Partial<BrokerBody> & { status?: string }) =>
-    api.patch(`/trading/brokers/${encodeURIComponent(id)}`, body),
-  remove: (id: string) => api.delete(`/trading/brokers/${encodeURIComponent(id)}`),
-  check: (id: string) => api.post(`/trading/brokers/${encodeURIComponent(id)}/check`, null),
+  list: () => api.get('/trading/brokers', QUIET_CONFIG),
+  create: (body: BrokerBody, config?: AxiosRequestConfig) =>
+    api.post('/trading/brokers', body, { ...QUIET_CONFIG, ...config }),
+  update: (id: string, body: Partial<BrokerBody> & { status?: string }, config?: AxiosRequestConfig) =>
+    api.patch(`/trading/brokers/${encodeURIComponent(id)}`, body, { ...QUIET_CONFIG, ...config }),
+  remove: (id: string, config?: AxiosRequestConfig) =>
+    api.delete(`/trading/brokers/${encodeURIComponent(id)}`, { ...QUIET_CONFIG, ...config }),
+  check: (id: string) =>
+    api.post(`/trading/brokers/${encodeURIComponent(id)}/check`, null, QUIET_CONFIG),
 }

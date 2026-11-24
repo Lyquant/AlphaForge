@@ -13,6 +13,7 @@ import logging
 import os
 import threading
 
+from backend.core.leader import DATA_SCHEDULER, LeaderLock
 from backend.datafeed.config import get_data_setting
 from backend.datafeed.providers.registry import resolve_provider_chain
 
@@ -33,6 +34,7 @@ class SyncScheduler:
         self._thread: threading.Thread | None = None
         self._last_run: dt.datetime | None = None
         self._last_error: str | None = None
+        self._leader = LeaderLock(DATA_SCHEDULER, "data-scheduler")
 
     # ── lifecycle ────────────────────────────────────────────────────
 
@@ -54,6 +56,7 @@ class SyncScheduler:
         if thread is not None and thread.is_alive():
             thread.join(timeout=2)
         self._thread = None
+        self._leader.release()
 
     # ── loop ─────────────────────────────────────────────────────────
 
@@ -70,14 +73,21 @@ class SyncScheduler:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            if not self._leader.try_acquire():
+                self._stop.wait(30)
+                continue
             target = self._next_run()
             while not self._stop.is_set():
                 remaining = (target - dt.datetime.now()).total_seconds()
                 if remaining <= 0:
                     break
+                if not self._leader.try_acquire():
+                    break
                 self._stop.wait(min(remaining, 60))
             if self._stop.is_set():
                 return
+            if not self._leader.is_leader:
+                continue
             try:
                 self.run_once()
             except Exception as exc:  # pragma: no cover - the loop must survive

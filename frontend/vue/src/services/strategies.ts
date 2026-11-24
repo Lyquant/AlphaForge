@@ -10,6 +10,7 @@ export interface StrategyConstraints {
   max_weight: number
   max_holdings: number
   min_amount: number
+  max_sector_weight: number
   skip_limit_moved: boolean
 }
 
@@ -24,9 +25,10 @@ export interface StrategyBody {
   name: string
   expression: string
   description?: string
-  market?: string
-  universe?: string
-  interval?: string
+  market: string
+  universe: string
+  interval: string
+  benchmark?: string
   factor_name?: string
   direction?: string
   rebalance?: string
@@ -34,15 +36,41 @@ export interface StrategyBody {
   weighting?: string
   constraints?: StrategyConstraints
   cost_model?: StrategyCostModel
+  engine: 'expression' | 'code' | 'pool'
+  code: string
+  params: Record<string, unknown>
+  factor_pool_id?: string
+  factor_pool_version?: number
+}
+
+export interface StrategyManifest {
+  apiVersion: number
+  engine: string
+  universe: string[]
+  benchmark: string
+  frequency: string
+  fields: string[]
+  warmup: number
+  metadata: Record<string, unknown>
+  schedules: Array<Record<string, unknown>>
+  entrypoints: { initialize?: boolean; handle_data?: boolean }
+  indicators?: Array<{ key: string; params?: Record<string, number> }>
+  factors?: string[]
+  pools?: Array<{ id: string; version?: number }>
+  codeHash: string
+  warnings?: string[]
 }
 
 export interface StrategyRow {
+  factor_pool_id?: string
+  factor_pool_version?: number
   strategy_id: string
   strategy_name: string
   description: string
   market: string
   universe: string
   interval: string
+  benchmark: string
   expression: string
   factor_name: string
   direction: string
@@ -51,77 +79,84 @@ export interface StrategyRow {
   weighting: string
   constraints: StrategyConstraints
   cost_model: StrategyCostModel
+  engine: 'expression' | 'code' | 'pool'
+  code?: string
+  code_hash: string
+  manifest: StrategyManifest | Record<string, never>
+  params: Record<string, unknown>
   status: string
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface ValidateResult {
+  valid: boolean
+  manifest: StrategyManifest | null
+  errors: Array<{ line: number; column: number; message: string; kind: string }>
+  warnings: string[]
+  code_hash: string
+}
+
+export interface StrategyInstance {
+  instance_id: string
+  source_id: string
+  source_version: number
+  name: string
+  market: string
+  universe: string
+  interval: string
+  execution_mode: string
+  status: 'running' | 'paused' | 'stopped'
+  account_id: string
+  params: Record<string, unknown>
+  config: Record<string, unknown>
+  last_run_at: string | null
+  next_run_at: string | null
   created_at: string | null
   updated_at: string | null
 }
 
 export const strategiesApi = {
   schema: () => api.get('/strategy/schema'),
-  list: (status = '') => api.get('/strategy/', { params: { status } }),
+  list: (params: Record<string, any> = {}) =>
+    api.get('/strategy/', { params: { limit: 500, ...params } }),
   get: (id: string) => api.get(`/strategy/${encodeURIComponent(id)}`),
   create: (body: StrategyBody) => api.post('/strategy/', body),
   update: (id: string, body: StrategyBody) => api.put(`/strategy/${encodeURIComponent(id)}`, body),
   remove: (id: string) => api.delete(`/strategy/${encodeURIComponent(id)}`),
+  validateExpression: (expression: string) =>
+    api.post('/strategy/validate-expression', { expression }),
+  validate: (body: { code: string; market?: string; interval?: string; params?: Record<string, unknown> }) =>
+    api.post('/strategy/validate', body, { timeout: 60000 }),
+  templates: () => api.get('/strategy/templates'),
+  contract: () => api.get('/strategy/contract'),
+  versions: (id: string, limit = 50) =>
+    api.get(`/strategy/${encodeURIComponent(id)}/versions`, { params: { limit } }),
+  version: (id: string, version: number) =>
+    api.get(`/strategy/${encodeURIComponent(id)}/versions/${version}`),
+  restoreVersion: (id: string, version: number) =>
+    api.post(`/strategy/${encodeURIComponent(id)}/versions/${version}/restore`),
+  logs: (id: string, scope = '', limit = 100) =>
+    api.get(`/strategy/${encodeURIComponent(id)}/logs`, { params: { scope, limit } }),
+  notifications: (unreadOnly = false, limit = 100) =>
+    api.get('/strategy/notifications', { params: { unread_only: unreadOnly, limit } }),
+  markRead: (id: number) => api.post(`/strategy/notifications/${id}/read`),
+  markAllRead: (account_id = '') =>
+    api.post('/strategy/notifications/read-all', null, { params: { account_id } }),
+  instances: (sourceId = '', params: Record<string, unknown> = {}) =>
+    api.get('/strategy/instances', { params: { source_id: sourceId, ...params } }),
+  createInstance: (sourceId: string, body: Record<string, unknown>) =>
+    api.post(`/strategy/${encodeURIComponent(sourceId)}/instances`, body),
+  updateInstance: (id: string, body: Record<string, unknown>) =>
+    api.patch(`/strategy/instances/${encodeURIComponent(id)}`, body),
+  deleteInstance: (id: string) =>
+    api.delete(`/strategy/instances/${encodeURIComponent(id)}`),
+  startInstance: (id: string) =>
+    api.post(`/strategy/instances/${encodeURIComponent(id)}/start`),
+  pauseInstance: (id: string) =>
+    api.post(`/strategy/instances/${encodeURIComponent(id)}/pause`),
+  stopInstance: (id: string) =>
+    api.post(`/strategy/instances/${encodeURIComponent(id)}/stop`),
   preview: (id: string, body: { start_date?: string; end_date?: string; top?: number }) =>
     api.post(`/strategy/${encodeURIComponent(id)}/preview`, body, { timeout: 120000 }),
-}
-
-export interface BacktestRun {
-  run_id: string
-  strategy_id: string
-  name: string
-  market: string
-  universe: string
-  interval: string
-  start_date: string | null
-  end_date: string | null
-  status: string
-  metrics: Record<string, number>
-  spec: Record<string, unknown>
-  error: string | null
-  created_at: string | null
-  finished_at: string | null
-}
-
-export const backtestApi = {
-  runs: (limit = 50, strategy_id = '') =>
-    api.get('/backtest/runs', { params: { limit, strategy_id } }),
-  run: (body: { strategy_id: string; start_date?: string; end_date?: string; initial_cash?: number }) =>
-    api.post('/backtest/run', body, { timeout: 60000 }),
-  jobs: (limit = 20) => api.get('/backtest/jobs', { params: { limit } }),
-  cancel: () => api.post('/backtest/cancel'),
-  get: (runId: string) => api.get(`/backtest/runs/${encodeURIComponent(runId)}`, { timeout: 60000 }),
-}
-
-export interface TradeAccount {
-  account_id: string
-  name: string
-  mode: string
-  broker: string
-  initial_cash: number
-  cash: number
-  status: string
-  strategy_id: string
-  max_order_value: number
-  max_positions: number
-  created_at: string | null
-}
-
-export const tradingApi = {
-  accounts: () => api.get('/trading/accounts'),
-  account: (id: string) => api.get(`/trading/accounts/${encodeURIComponent(id)}`),
-  createAccount: (body: {
-    name: string
-    initial_cash?: number
-    strategy_id?: string
-    max_order_value?: number
-    max_positions?: number
-  }) => api.post('/trading/accounts', body),
-  updateAccount: (id: string, body: Record<string, unknown>) =>
-    api.patch(`/trading/accounts/${encodeURIComponent(id)}`, body),
-  removeAccount: (id: string) => api.delete(`/trading/accounts/${encodeURIComponent(id)}`),
-  run: (id: string) => api.post(`/trading/accounts/${encodeURIComponent(id)}/run`, null, { timeout: 180000 }),
-  orders: (account_id = '', limit = 200) => api.get('/trading/orders', { params: { account_id, limit } }),
-  audit: (account_id = '', limit = 100) => api.get('/trading/audit', { params: { account_id, limit } }),
 }

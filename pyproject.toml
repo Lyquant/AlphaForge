@@ -2,7 +2,7 @@
 name = "alphaforge"
 version = "2.0.0"
 description = "Standalone cross-project factor registry and management UI"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.15"
 dependencies = [
     "fastapi>=0.104.0",
     "uvicorn[standard]>=0.24.0",
@@ -16,6 +16,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+agent = [
+    "mcp>=2.0",
+]
 dev = [
     "ruff>=0.1.0",
     "mypy>=1.5.0",

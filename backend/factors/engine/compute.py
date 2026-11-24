@@ -8,12 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-from backend.core import jobs
+from backend.core import jobs, worker
 from backend.core.db import execute_values, query, transaction
 from backend.factors.engine import analysis_cache
 from backend.factors.engine.ast import fields, forward_lookahead, lookback
@@ -26,24 +23,25 @@ from backend.factors.engine.processors import apply_processors
 
 logger = logging.getLogger(__name__)
 
-_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="factor-compute")
 _STALE_SECONDS = int(os.getenv("COMPUTE_STALE_SECONDS", "120"))
 _JOB_TIMEOUT_SECONDS = int(os.getenv("COMPUTE_JOB_TIMEOUT_SECONDS", "7200"))
-_ADVISORY_LOCK = 847300
-_SLOT = 1
 _REAP_INTERVAL = 10.0
+_JOB_TYPES = ("all", "single", "missing")
 
 # Kept for the routes' import; the shared implementation raises this.
 ComputeConflict = jobs.JobConflict
 
 
 def active_job() -> dict | None:
-    return jobs.active_job()
+    rows = jobs.job_rows(status="active", types=_JOB_TYPES, limit=1)
+    return rows[0] if rows else None
 
 
 def reclaim_stale() -> int:
-    """Fail jobs whose worker stopped heartbeating or queued too long."""
-    return jobs.reclaim_stale_jobs(_STALE_SECONDS, _JOB_TIMEOUT_SECONDS)
+    """Fail or requeue factor jobs whose worker stopped heartbeating."""
+    return jobs.reclaim_stale_jobs(
+        _STALE_SECONDS, _JOB_TIMEOUT_SECONDS, job_types=_JOB_TYPES
+    )
 
 
 def enqueue(
@@ -56,26 +54,27 @@ def enqueue(
     end_date: date | None = None,
     with_analysis: bool = False,
 ) -> dict:
-    """Insert a queued job, enforcing a single active job across workers."""
+    """Insert a queued job; a worker picks it up (or runs it inline in dev)."""
     reclaim_stale()
     job_id = jobs.new_job_id(f"cj-{job_type}")
     result = jobs.enqueue_job(
         job_id,
         job_type,
-        advisory_lock=_ADVISORY_LOCK,
         factor_name=factor_name,
         market=market,
         start_date=start_date,
         end_date=end_date,
         with_analysis=with_analysis,
         params={"universe": universe, "interval": interval},
+        priority=100,
     )
-    _EXECUTOR.submit(_run_job, job_id)
+    worker.submit(job_id)
     return result
 
 
 def cancel_active() -> dict | None:
-    return jobs.cancel_active_job(slot=_SLOT)
+    job = active_job()
+    return jobs.cancel_job(str(job["id"])) if job else None
 
 
 def _log(job_id: str, message: str, level: str = "info") -> None:
@@ -202,19 +201,14 @@ def _persist_ic(
 
 
 def _run_job(job_id: str) -> None:
-    worker_id = jobs.claim_job(job_id)
-    if not worker_id:
-        return
-    job = jobs.job_row(job_id)
-    if not job:
-        return
-    stop = threading.Event()
-    heartbeat = threading.Thread(
-        target=jobs.heartbeat_loop, args=(job_id, worker_id, stop), daemon=True
-    )
-    heartbeat.start()
+    """Claim and run one factor job (tests and legacy callers)."""
+    worker.execute_job(job_id)
+
+
+def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
+    """Handler entry point: ``job`` is already claimed by the worker."""
+    job_id = ctx.job_id
     cancel = _cancel_checker(job_id)
-    started = time.time()
     status = "completed"
     error = None
     try:
@@ -222,16 +216,8 @@ def _run_job(job_id: str) -> None:
             job["job_type"], job["market"], _universe(job), job["factor_name"]
         )
         if not factors:
-            _log(job_id, "No factors matched the job", "warning")
-            jobs.update_job(
-                job_id,
-                worker_id,
-                progress=100,
-                total=0,
-                computed=0,
-                skipped=0,
-                current="",
-            )
+            ctx.log("No factors matched the job", "warning")
+            ctx.update(progress=100, total=0, computed=0, skipped=0, current="")
             return
 
         compiled = []
@@ -248,9 +234,9 @@ def _run_job(job_id: str) -> None:
                 lookahead = max(lookahead, forward_lookahead(ast))
                 max_forward_period = max(max_forward_period, int(row.get("forward_period") or 1))
             except Exception as exc:
-                _log(job_id, f"{row['factor_name']}: {exc}", "error")
+                ctx.log(f"{row['factor_name']}: {exc}", "error")
 
-        _log(job_id, f"Loading panel market={job['market']} fields={sorted(field_union)}")
+        ctx.log(f"Loading panel market={job['market']} fields={sorted(field_union)}")
         panel = load_panel(
             job["market"],
             _universe(job),
@@ -270,8 +256,8 @@ def _run_job(job_id: str) -> None:
                 )
             return label_cache[period]
 
-        if not jobs.update_job(
-            job_id, worker_id, progress=10, total=len(compiled), computed=0, skipped=0, current=""
+        if not ctx.update(
+            progress=10, total=len(compiled), computed=0, skipped=0, current=""
         ):
             raise ComputeCancelled("job is no longer owned by this worker")
 
@@ -279,7 +265,7 @@ def _run_job(job_id: str) -> None:
         skipped = 0
         total = len(compiled)
         for index, (row, ast) in enumerate(compiled):
-            if cancel() or not jobs.job_is_alive(job_id, worker_id):
+            if cancel() or not ctx.alive():
                 raise ComputeCancelled("cancelled by request or job lost")
             name = row["factor_name"]
             try:
@@ -295,25 +281,23 @@ def _run_job(job_id: str) -> None:
                     "date_count": int(values.notna().any(axis=1).sum()),
                     "total_values": int(values.notna().sum().sum()),
                 }
-                if summary["n_dates"] and jobs.job_is_alive(job_id, worker_id):
+                if summary["n_dates"] and ctx.alive():
                     _persist_ic(name, job["market"], _universe(job), ic, summary, coverage)
                     computed += 1
                     if job.get("with_analysis"):
                         _store_analysis(row, name, job, panel, values, period)
                 else:
                     skipped += 1
-                    _log(job_id, f"{name}: no valid IC dates", "warning")
+                    ctx.log(f"{name}: no valid IC dates", "warning")
             except ComputeCancelled:
                 raise
             except Exception as exc:
                 skipped += 1
-                _log(job_id, f"{name}: {exc}", "error")
+                ctx.log(f"{name}: {exc}", "error")
                 logger.warning("factor compute failed: %s: %s", name, exc)
 
             progress = 10 + int(85 * (index + 1) / max(total, 1))
-            if not jobs.update_job(
-                job_id,
-                worker_id,
+            if not ctx.update(
                 progress=progress,
                 total=total,
                 computed=computed,
@@ -322,21 +306,20 @@ def _run_job(job_id: str) -> None:
             ):
                 raise ComputeCancelled("job is no longer owned by this worker")
 
-        jobs.update_job(
-            job_id, worker_id, progress=100, total=total, computed=computed, skipped=skipped, current=""
+        ctx.update(
+            progress=100, total=total, computed=computed, skipped=skipped, current=""
         )
-        _log(job_id, f"Completed: {computed} computed, {skipped} skipped")
+        ctx.log(f"Completed: {computed} computed, {skipped} skipped")
     except ComputeCancelled:
         status = "cancelled"
-        _log(job_id, "Cancelled", "warning")
+        ctx.log("Cancelled", "warning")
     except Exception as exc:
         status = "failed"
         error = str(exc)
-        _log(job_id, f"Job failed: {exc}", "error")
+        ctx.log(f"Job failed: {exc}", "error")
         logger.exception("compute job failed")
     finally:
-        stop.set()
-        jobs.finish_job(job_id, worker_id, status, error, time.time() - started)
+        ctx.finish(status, error)
 
 
 def _load_factors(
@@ -395,7 +378,7 @@ def progress_payload() -> dict:
         reclaim_stale()
     job = active_job()
     if job is None:
-        rows = jobs.job_rows(limit=1)
+        rows = jobs.job_rows(types=_JOB_TYPES, limit=1)
         job = rows[0] if rows else None
     last = jobs.query("SELECT max(computed_at) AS ts FROM factor_ic_metrics")
     if not job:
@@ -441,4 +424,5 @@ __all__ = [
     "enqueue",
     "progress_payload",
     "reclaim_stale",
+    "run_claimed",
 ]

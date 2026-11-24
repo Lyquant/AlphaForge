@@ -12,21 +12,17 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import threading
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
 
-from backend.core import jobs
+from backend.core import jobs, worker
 from backend.core.db import execute, execute_one, query
 from backend.datafeed import store
 from backend.datafeed.fields import FIELDS, RAW_COLS, build_fields_from_daily, factor_chain
 
 logger = logging.getLogger(__name__)
 
-_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="data-sync")
-_ADVISORY_LOCK = 847301
 JOB_TYPE = "sync"
 
 
@@ -98,11 +94,18 @@ def start_run(dataset: str, source: str, mode: str) -> int:
     return int(row["id"]) if row else 0
 
 
-def finish_run(run_id: int, status: str, rows: int, error: str | None = None, note: str = "") -> None:
+def finish_run(
+    run_id: int,
+    status: str,
+    rows: int,
+    error: str | None = None,
+    note: str = "",
+    source: str = "",
+) -> None:
     execute(
-        "UPDATE data_sync_runs SET status=%s, finished_at=NOW(), rows_loaded=%s, error=%s, note=%s "
-        "WHERE id=%s",
-        (status, int(rows), error, note, int(run_id)),
+        "UPDATE data_sync_runs SET status=%s, finished_at=NOW(), rows_loaded=%s, error=%s, "
+        "note=%s, source=COALESCE(NULLIF(%s, ''), source) WHERE id=%s",
+        (status, int(rows), error, note, source, int(run_id)),
     )
 
 
@@ -340,11 +343,10 @@ def run_sync(
     mode: str = "incremental",
     start: str | None = None,
     end: str | None = None,
-) -> None:
+) -> str:
     """Fetch every requested dataset, falling back to the next source on error."""
     from backend.datafeed.providers.registry import get_provider
 
-    started = dt.datetime.now(dt.UTC)
     total = len(datasets)
     computed = 0
     skipped = 0
@@ -352,7 +354,7 @@ def run_sync(
     status = "completed"
 
     for index, dataset in enumerate(datasets):
-        if not jobs.job_is_alive(job_id, worker_id):
+        if not jobs.job_is_alive(job_id, worker_id) or jobs.cancel_requested(job_id):
             status = "cancelled"
             break
         jobs.update_job(
@@ -367,7 +369,9 @@ def run_sync(
         run_id = start_run(dataset, source_chain[0] if source_chain else "", mode)
         rows = 0
         failure: str | None = None
+        last_attempted = source_chain[0] if source_chain else ""
         for source in source_chain or ["baostock"]:
+            last_attempted = source
             provider = get_provider(source)
             if provider is None:
                 failure = f"unknown source '{source}'"
@@ -384,7 +388,7 @@ def run_sync(
                         last_error=None,
                         rows_loaded=rows,
                     )
-                    finish_run(run_id, "completed", rows, note=f"source={source}")
+                    finish_run(run_id, "completed", rows, note=f"source={source}", source=source)
                     computed += 1
                     failure = None
                     break
@@ -395,12 +399,12 @@ def run_sync(
         if failure:
             set_state(
                 dataset,
-                source=source_chain[0] if source_chain else "",
+                source=last_attempted,
                 last_run_at=dt.datetime.now(dt.UTC).isoformat(),
                 last_status="failed",
                 last_error=failure,
             )
-            finish_run(run_id, "failed", rows, error=failure)
+            finish_run(run_id, "failed", rows, error=failure, source=last_attempted)
             skipped += 1
             error = error or failure
         jobs.log_job(job_id, f"{dataset}: {rows} rows" if not failure else f"{dataset}: {failure}")
@@ -423,6 +427,31 @@ def run_sync(
         f"datasets={len(datasets)} ok={computed} skipped={skipped}",
     )
     logger.info("data sync finished: %d ok, %d skipped", computed, skipped)
+    return status
+
+
+def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
+    params = job.get("params") or {}
+    start = str(job["start_date"]) if job.get("start_date") else None
+    end = str(job["end_date"]) if job.get("end_date") else None
+    try:
+        status = run_sync(
+            ctx.job_id,
+            ctx.worker_id,
+            list(params.get("datasets") or []),
+            list(params.get("sources") or []),
+            str(params.get("mode") or "incremental"),
+            start,
+            end,
+        )
+        error = None if status != "failed" else "one or more datasets failed"
+    except Exception as exc:  # noqa: BLE001 - report the failure on the job
+        status = "failed"
+        error = str(exc)
+        ctx.log(f"sync failed: {exc}", "error")
+        logger.exception("data sync job failed")
+    finally:
+        ctx.finish(status, error)
 
 
 def enqueue_sync(
@@ -432,22 +461,20 @@ def enqueue_sync(
     start: str | None = None,
     end: str | None = None,
 ) -> dict:
-    """Queue a sync job; only one sync job may be active at a time."""
-    jobs.reclaim_stale_jobs()
+    """Queue a sync job; workers enforce the per-type concurrency limit."""
     job_id = jobs.new_job_id("cj-sync")
     result = jobs.enqueue_job(
         job_id,
         JOB_TYPE,
-        advisory_lock=_ADVISORY_LOCK,
-        slot=3,
         factor_name=",".join(datasets)[:120],
         market=",".join(source_chain)[:60],
         total=len(datasets),
         start_date=start,
         end_date=end,
         params={"datasets": list(datasets), "sources": list(source_chain), "mode": mode},
+        priority=200,
     )
-    _EXECUTOR.submit(_sync_worker, job_id, datasets, source_chain, mode, start, end)
+    worker.submit(job_id)
     return result
 
 
@@ -459,28 +486,8 @@ def _sync_worker(
     start: str | None,
     end: str | None,
 ) -> None:
-    worker_id = jobs.claim_job(job_id)
-    if not worker_id:
-        return
-    stop = threading.Event()
-    heartbeat = threading.Thread(
-        target=jobs.heartbeat_loop, args=(job_id, worker_id, stop), daemon=True
-    )
-    heartbeat.start()
-    started = dt.datetime.now(dt.UTC)
-    status = "completed"
-    error = None
-    try:
-        run_sync(job_id, worker_id, datasets, source_chain, mode, start, end)
-    except Exception as exc:
-        status = "failed"
-        error = str(exc)
-        jobs.log_job(job_id, f"sync failed: {exc}", "error")
-        logger.exception("data sync job failed")
-    finally:
-        stop.set()
-        duration = (dt.datetime.now(dt.UTC) - started).total_seconds()
-        jobs.finish_job(job_id, worker_id, status, error, duration)
+    """Legacy inline entry point; delegates to the shared worker."""
+    worker.execute_job(job_id)
 
 
 __all__ = [
@@ -488,6 +495,7 @@ __all__ = [
     "enqueue_sync",
     "finish_run",
     "known_symbols",
+    "run_claimed",
     "run_history",
     "run_sync",
     "set_state",

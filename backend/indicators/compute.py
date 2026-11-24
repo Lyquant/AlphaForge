@@ -15,10 +15,17 @@ from backend.indicators import catalog
 from backend.markets import bars as market_bars
 from backend.markets import instruments
 from backend.markets import spec as market_spec
+from backend.markets.errors import MarketDataError
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_LOOKBACK_DAYS = 400
+# A 1m panel over 400 days is ~140k rows for a chart that shows thousands.
+_INTRADAY_LOOKBACK_DAYS = {"1m": 1, "5m": 7, "15m": 14, "30m": 30, "1H": 90, "4H": 365}
+
+
+def _lookback_days(interval: str) -> int:
+    return _INTRADAY_LOOKBACK_DAYS.get(interval, _DEFAULT_LOOKBACK_DAYS)
 
 
 class IndicatorError(ValueError):
@@ -108,7 +115,7 @@ def _rsi(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     loss = (-delta).clip(lower=0.0)
     avg_gain = _wilder(gain, n)
     avg_loss = _wilder(loss, n)
-    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    rs = avg_gain / avg_loss
     rsi = 100.0 - 100.0 / (1.0 + rs)
     rsi = rsi.where(avg_loss.ne(0.0) | avg_gain.ne(0.0), 100.0)
     rsi.iloc[:1] = np.nan
@@ -121,8 +128,9 @@ def _kdj(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     d_period = int(p["d_period"])
     highest = frame["high"].rolling(n, min_periods=n).max()
     lowest = frame["low"].rolling(n, min_periods=n).min()
-    span = (highest - lowest).replace(0.0, np.nan)
-    rsv = (frame["close"] - lowest) / span * 100.0
+    span = highest - lowest
+    rsv = (frame["close"] - lowest) / span.where(span != 0.0) * 100.0
+    rsv = rsv.where(span != 0.0, 50.0)
     k = _tdx_sma(rsv, k_period)
     d = _tdx_sma(k, d_period)
     return {"k": k, "d": d, "j": 3.0 * k - 2.0 * d}
@@ -165,7 +173,7 @@ def _mfi(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     direction = tp.diff()
     positive = flow.where(direction > 0, 0.0).rolling(n, min_periods=n).sum()
     negative = flow.where(direction < 0, 0.0).rolling(n, min_periods=n).sum()
-    ratio = positive / negative.replace(0.0, np.nan)
+    ratio = positive / negative
     mfi = 100.0 - 100.0 / (1.0 + ratio)
     mfi = mfi.where(positive.ne(0.0) | negative.ne(0.0), 100.0)
     return {"mfi": mfi}
@@ -179,7 +187,13 @@ def _bias(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
 
 def _atr(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     n = int(p["window"])
-    return {"atr": _wilder(_true_range(frame), n)}
+    tr = _true_range(frame)
+    atr = pd.Series(np.nan, index=tr.index, dtype=float)
+    if len(tr) >= n:
+        atr.iloc[n - 1] = float(tr.iloc[:n].mean())
+        for i in range(n, len(tr)):
+            atr.iloc[i] = (atr.iloc[i - 1] * (n - 1) + float(tr.iloc[i])) / n
+    return {"atr": atr}
 
 
 def _std(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
@@ -262,15 +276,18 @@ def load_bars(
     key = market_spec.get_market(market).key
     symbol = market_spec.normalize_symbol(key, symbol)
     if end is None:
-        end = market_bars.latest_bar_date(key, interval)
+        try:
+            end = market_bars.latest_bar_date(key, interval)
+        except MarketDataError:
+            end = date.today()
     if start is None:
-        start = end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
+        start = end - timedelta(days=_lookback_days(interval))
     if start > end:
         raise IndicatorError("start_date is after end_date")
 
     wanted: list[str] = [
         f
-        for f in ("open", "high", "low", "close", "volume", "amount")
+        for f in ("open", "high", "low", "close", "volume", "amount", "factor")
         if f in market_spec.available_fields(key)
     ]
     frame = market_bars.load_frame(key, [symbol], interval, start, end, wanted)

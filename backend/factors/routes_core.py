@@ -8,8 +8,9 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
 
-from backend.auth_tokens import SCOPE_REGISTER, current_project, require_scope
+from backend.auth_tokens import SCOPE_FACTOR_WRITE, current_project, require_scope
 from backend.factors.engine.errors import ExpressionError
 from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import SUPPORTED_PROCESSORS
@@ -51,6 +52,10 @@ def list_factors(
     computation_cost_hint: str = "",
     license: str = "",
     q: str = "",
+    batch_id: str = "",
+    source: str = "",
+    market: str = "",
+    universe: str = "",
     sort_by: str = "factor_name",
     sort_dir: str = "asc",
     include_deleted: bool = False,
@@ -60,7 +65,10 @@ def list_factors(
     All filter params are exact-match (CSV = OR). `q` does a substring search
     across factor_name, description, tags, theoretical_basis, reference, author.
     `sort_by` accepts: factor_name, author, category, status, tier, submission_status,
-    computation_cost_hint, license, created_at. `sort_dir` is asc or desc.
+    computation_cost_hint, license, created_at, ic_mean, ic_ir, ic_positive_ratio.
+    The IC columns are aggregated for the requested market/universe in the same
+    query, so a page can be sorted server-side without loading every factor.
+    `sort_dir` is asc or desc.
     """
     from backend.core.db import query
 
@@ -74,9 +82,13 @@ def list_factors(
         "computation_cost_hint": "computation_cost_hint",
         "license": "license",
         "created_at": "created_at",
+        "ic_mean": "m.ic_mean",
+        "ic_ir": "m.ic_ir",
+        "ic_positive_ratio": "m.ic_positive_ratio",
     }
     sort_col = sort_cols.get(sort_by, "factor_name")
     sort_direction = "DESC" if sort_dir.lower() == "desc" else "ASC"
+    nulls = "NULLS LAST" if sort_by in {"ic_mean", "ic_ir", "ic_positive_ratio"} else ""
 
     conds = ["1=1"] if include_deleted else ["deleted_at IS NULL"]
     params: list = []
@@ -98,11 +110,19 @@ def list_factors(
     _csv_eq("computation_cost_hint", computation_cost_hint)
     _csv_eq("license", license)
 
+    if batch_id.strip():
+        conds.append("factor_registry.batch_id = %s")
+        params.append(batch_id.strip())
+    if source.strip():
+        conds.append("factor_registry.source = %s")
+        params.append(source.strip())
+
     if q.strip():
         like = f"%{q.strip()}%"
         conds.append(
-            "(factor_name ILIKE %s OR description ILIKE %s OR tags::text ILIKE %s "
-            "OR theoretical_basis ILIKE %s OR reference ILIKE %s OR author ILIKE %s)"
+            "(factor_registry.factor_name ILIKE %s OR factor_registry.description ILIKE %s "
+            "OR factor_registry.tags::text ILIKE %s OR factor_registry.theoretical_basis ILIKE %s "
+            "OR factor_registry.reference ILIKE %s OR factor_registry.author ILIKE %s)"
         )
         params.extend([like] * 6)
 
@@ -111,13 +131,34 @@ def list_factors(
     total_row = query(f"SELECT COUNT(*) AS n FROM factor_registry {where}", tuple(params))
     total = int((total_row[0] if total_row else {}).get("n") or 0)
 
-    sql_params = list(params) + [limit, offset]
+    metric_params = [market, market, universe, universe]
+    sql_params = metric_params + list(params) + [limit, offset]
     rows = query(
-        f"SELECT factor_id, factor_name, category, description, status, tier, source, factor_type, expression, "
-        f"mined_by, miner_config_hash, batch_id, "
-        f"author, expected_direction, forward_period, submission_status, "
-        f"tags, rebalance_frequency, computation_cost_hint, license, created_at "
-        f"FROM factor_registry {where} ORDER BY {sort_col} {sort_direction}, factor_name ASC LIMIT %s OFFSET %s",
+        f"SELECT factor_registry.factor_id, factor_registry.factor_name, factor_registry.category, "
+        f"factor_registry.description, factor_registry.status, factor_registry.tier, "
+        f"factor_registry.source, factor_registry.factor_type, factor_registry.expression, "
+        f"factor_registry.mined_by, factor_registry.mined_at, "
+        f"factor_registry.miner_config_hash, factor_registry.batch_id, "
+        f"factor_registry.author, factor_registry.expected_direction, factor_registry.forward_period, "
+        f"factor_registry.submission_status, factor_registry.tags, factor_registry.rebalance_frequency, "
+        f"factor_registry.computation_cost_hint, factor_registry.license, factor_registry.created_at, "
+        f"factor_registry.deleted_at, m.ic_mean, m.ic_std, m.ic_ir, "
+        f"m.ic_positive_ratio, m.date_count, m.symbol_count, m.computed_at "
+        f"FROM factor_registry "
+        f"LEFT JOIN ("
+        f" SELECT factor_name, "
+        f" SUM(ic_mean * symbol_count) / NULLIF(SUM(symbol_count), 0) AS ic_mean, "
+        f" SUM(ic_std * symbol_count) / NULLIF(SUM(symbol_count), 0) AS ic_std, "
+        f" AVG(ic_ir) FILTER (WHERE symbol_count > 0) AS ic_ir, "
+        f" AVG(ic_positive_ratio) FILTER (WHERE symbol_count > 0) AS ic_positive_ratio, "
+        f" MAX(date_count) AS date_count, MAX(symbol_count) AS symbol_count, "
+        f" MAX(computed_at) AS computed_at "
+        f" FROM factor_ic_metrics "
+        f" WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s) "
+        f" GROUP BY factor_name"
+        f") m ON m.factor_name = factor_registry.factor_name "
+        f"{where} ORDER BY {sort_col} {sort_direction} {nulls}, factor_registry.factor_name ASC "
+        f"LIMIT %s OFFSET %s",
         tuple(sql_params),
     )
 
@@ -133,6 +174,7 @@ def list_factors(
             "factor_type": r.get("factor_type", "time_series"),
             "expression": r.get("expression") or "",
             "mined_by": r.get("mined_by") or "",
+            "mined_at": str(r["mined_at"]) if r.get("mined_at") else None,
             "miner_config_hash": r.get("miner_config_hash") or "",
             "batch_id": r.get("batch_id") or "",
             "author": r.get("author") or "",
@@ -144,7 +186,24 @@ def list_factors(
             "computation_cost_hint": r.get("computation_cost_hint") or "low",
             "license": r.get("license") or "internal",
             "created_at": str(r["created_at"]) if r["created_at"] else None,
+            "deleted_at": str(r["deleted_at"]) if r.get("deleted_at") else None,
+            "ic_mean": round(float(r["ic_mean"]), 4) if r.get("ic_mean") is not None else None,
+            "ic_std": round(float(r["ic_std"]), 4) if r.get("ic_std") is not None else None,
+            "ic_ir": round(float(r["ic_ir"]), 2) if r.get("ic_ir") is not None else None,
+            "ic_positive_ratio": round(float(r["ic_positive_ratio"]), 4)
+            if r.get("ic_positive_ratio") is not None
+            else None,
+            "date_count": int(r["date_count"]) if r.get("date_count") is not None else None,
+            "symbol_count": int(r["symbol_count"]) if r.get("symbol_count") is not None else None,
+            "computed_at": str(r["computed_at"]) if r.get("computed_at") else None,
         } for r in rows],
+        "authors": [
+            row["author"]
+            for row in query(
+                "SELECT DISTINCT author FROM factor_registry "
+                "WHERE deleted_at IS NULL AND author <> '' ORDER BY author"
+            )
+        ],
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -168,7 +227,7 @@ def register_factor(
     rebalance_frequency: str = "daily",
     computation_cost_hint: str = "low",
     license: str = "internal",
-    _=Depends(require_scope(SCOPE_REGISTER)),
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
 ):
     """Register a new factor with its expression and submission metadata.
 
@@ -192,29 +251,51 @@ def register_factor(
     if license not in LICENSES:
         raise HTTPException(status_code=400, detail=f"license must be one of {LICENSES}")
 
-    existing = execute_one("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
-    if existing:
+    existing = execute_one(
+        "SELECT factor_id, deleted_at FROM factor_registry WHERE factor_name = %s", (factor_name,)
+    )
+    if existing and not existing.get("deleted_at"):
         return {"status": "exists", "factor_name": factor_name, "id": existing["factor_id"]}
 
     proc_list = [p.strip() for p in processors.split(",") if p.strip()]
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-    try:
-        compile_expression(expression)
-    except ExpressionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
     unknown = [p for p in proc_list if p not in SUPPORTED_PROCESSORS]
     if unknown:
         raise HTTPException(
             status_code=400,
             detail=f"unknown processor(s): {unknown}; supported: {list(SUPPORTED_PROCESSORS)}",
         )
-    factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
+
     registered_by = current_project(request) or current_user()
     source_detail = {
         "source_type": source,
         "registered_at": datetime.now().isoformat(),
         "registered_by": registered_by,
     }
+
+    if existing:
+        # Re-registering a soft-deleted factor restores it and applies the new
+        # definition, instead of looking like a collision the operator cannot clear.
+        execute(
+            "UPDATE factor_registry SET expression = %s, processors = %s, category = %s, "
+            "description = %s, source = %s, source_detail = %s, author = %s, "
+            "expected_direction = %s, forward_period = %s, submission_status = 'pending', "
+            "theoretical_basis = %s, reference = %s, tags = %s, rebalance_frequency = %s, "
+            "computation_cost_hint = %s, license = %s, deleted_at = NULL, status = 'active', "
+            "reviewer = NULL, review_notes = NULL, updated_at = NOW() "
+            "WHERE factor_name = %s",
+            (expression, proc_list, category, description, source, source_detail, registered_by,
+             expected_direction, forward_period, theoretical_basis, reference, tag_list,
+             rebalance_frequency, computation_cost_hint, license, factor_name),
+        )
+        return {
+            "status": "restored",
+            "factor_name": factor_name,
+            "id": existing["factor_id"],
+            "expression": expression,
+        }
+
+    factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
     execute(
         "INSERT INTO factor_registry (factor_id, factor_name, category, description, source, source_detail, "
         "expression, processors, "
@@ -256,6 +337,47 @@ def update_factor_status(factor_name: str, status: str):
         )
 
     return {"factor_name": factor_name, "status": status}
+
+
+class ExpressionBody(BaseModel):
+    expression: str
+
+
+@router.patch("/{factor_name}/expression")
+def update_factor_expression(
+    factor_name: str,
+    body: ExpressionBody,
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
+    """Replace a factor's expression after validating it with the engine parser."""
+    from backend.core.db import execute, query
+
+    expression = body.expression.strip()
+    if not expression:
+        raise HTTPException(status_code=400, detail="expression must not be empty")
+    try:
+        compile_expression(expression)
+    except ExpressionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    rows = query(
+        "SELECT expression FROM factor_registry WHERE factor_name = %s AND deleted_at IS NULL",
+        (factor_name,),
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
+    previous = rows[0].get("expression") or ""
+    execute(
+        "UPDATE factor_registry SET expression = %s, updated_at = NOW() WHERE factor_name = %s",
+        (expression, factor_name),
+    )
+    with contextlib.suppress(Exception):
+        execute(
+            "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value) "
+            "VALUES (%s, 'expression', %s, %s)",
+            (factor_name, {"expression": previous}, {"expression": expression}),
+        )
+    return {"factor_name": factor_name, "expression": expression, "status": "updated"}
 
 
 @router.delete("/{factor_name}")
@@ -408,6 +530,41 @@ def review_factor(factor_name: str, decision: str = Query(...), notes: str = "")
     return {"factor_name": factor_name, "submission_status": new_status, "reviewer": reviewer}
 
 
+@router.get("/metrics/summary")
+def metrics_summary(market: str = "", universe: str = ""):
+    """IC summary for every factor at once.
+
+    The list page needs a metric per row; asking for the detail endpoint once
+    per factor turned a 158-row page into 158 round trips. The numbers mirror
+    what the detail endpoint aggregates (symbol-count weighted IC, mean ICIR
+    and hit rate over the stored libraries).
+    """
+    from backend.core.db import query
+
+    rows = query(
+        "SELECT factor_name, "
+        "SUM(ic_mean * symbol_count) / NULLIF(SUM(symbol_count), 0) AS ic_mean, "
+        "AVG(ic_ir) FILTER (WHERE symbol_count > 0) AS ic_ir, "
+        "AVG(ic_positive_ratio) FILTER (WHERE symbol_count > 0) AS hit_rate, "
+        "COUNT(*) AS n_libraries, "
+        "(ARRAY_AGG(ic_mean ORDER BY ABS(ic_mean) DESC))[1] AS best_ic "
+        "FROM factor_ic_metrics "
+        "WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s) "
+        "GROUP BY factor_name",
+        (market, market, universe, universe),
+    )
+    out = {}
+    for row in rows:
+        out[row["factor_name"]] = {
+            "ic_mean": round(float(row["ic_mean"]), 4) if row["ic_mean"] is not None else None,
+            "ic_ir": round(float(row["ic_ir"]), 2) if row["ic_ir"] is not None else 0.0,
+            "ic_positive_ratio": round(float(row["hit_rate"]), 4) if row["hit_rate"] is not None else None,
+            "best_ic": round(float(row["best_ic"]), 4) if row["best_ic"] is not None else None,
+            "n_libraries": int(row["n_libraries"] or 0),
+        }
+    return {"metrics": out, "market": market, "universe": universe}
+
+
 @router.get("/{factor_name}")
 def get_factor_detail(factor_name: str):
     """Get factor metadata + per-market IC results. Must be last — catch-all."""
@@ -418,7 +575,7 @@ def get_factor_detail(factor_name: str):
         "mined_by, mined_at, miner_config_hash, batch_id, "
         "author, expected_direction, forward_period, submission_status, reviewer, review_notes, "
         "theoretical_basis, reference, tags, rebalance_frequency, computation_cost_hint, license, "
-        "created_at "
+        "created_at, deleted_at "
         "FROM factor_registry WHERE factor_name = %s",
         (factor_name,),
     )
@@ -456,6 +613,7 @@ def get_factor_detail(factor_name: str):
         "computation_cost_hint": r.get("computation_cost_hint") or "low",
         "license": r.get("license") or "internal",
         "created_at": str(r["created_at"]) if r.get("created_at") else None,
+        "deleted_at": str(r.get("deleted_at")) if r.get("deleted_at") else None,
         "computed_at": None,
     }
 

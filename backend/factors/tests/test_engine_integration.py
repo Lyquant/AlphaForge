@@ -208,37 +208,27 @@ def test_compute_single_persists_ic_metrics_and_timeseries(client: TestClient, s
     )
 
 
-# ── 2. Conflict on a second enqueue ───────────────────────────────────────
+# ── 2. Concurrent enqueues share the queue ────────────────────────────────
 
 
-def test_compute_single_conflicts_with_active_job(client: TestClient, seeded_csi300):
-    from backend.core.db import execute
+def test_compute_single_allows_concurrent_jobs(client: TestClient, seeded_csi300):
+    from backend.core.db import Array, query
 
-    name = "it_compute_conflict"
+    name = "it_compute_concurrent"
     _register(client, name)
 
-    active_id = "cj-it-active-conflict"
-    execute(
-        "INSERT INTO compute_jobs "
-        "(id, job_type, factor_name, market, status, heartbeat_at, started_at) "
-        "VALUES (%s, 'single', %s, %s, 'running', NOW(), NOW())",
-        (active_id, name, MARKET),
+    first = _start_single(client, name)
+    second = _start_single(client, name)
+    assert first != second
+
+    final = _wait_for_terminal(client, second)
+    assert final["status"] in {"completed", "failed"}, final
+    rows = query(
+        "SELECT id, status FROM compute_jobs WHERE id = ANY(%s)",
+        ([Array([first, second])]),
     )
-    try:
-        response = client.post(
-            "/api/factor/compute/single",
-            params={
-                "factor_name": name,
-                "market": MARKET,
-            "universe": UNIVERSE,
-                "start_date": START,
-                "end_date": END,
-            },
-        )
-        assert response.status_code == 409, response.text
-        assert "running" in response.json()["detail"].lower()
-    finally:
-        execute("DELETE FROM compute_jobs WHERE id=%s", (active_id,))
+    assert len(rows) == 2
+    assert all(row["status"] in {"queued", "running", "completed"} for row in rows)
 
 
 # ── 3. Cancellation (handles the fast-completion race) ────────────────────

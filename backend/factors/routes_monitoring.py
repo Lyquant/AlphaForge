@@ -29,13 +29,26 @@ def _grade_health(ic_values: list[float], window: int) -> dict:
     drift = recent_mean - hist
     drift_pct = abs(drift) / (abs(hist) + 1e-8)
     sign_flip = (hist > 0 and recent_mean < 0) or (hist < 0 and recent_mean > 0)
+    hist_abs = abs(hist)
+    recent_abs = abs(recent_mean)
+    improving = not sign_flip and recent_abs > hist_abs
 
-    if drift_pct > 1.0 or sign_flip:
-        status = "critical"
+    if recent_abs < 0.005:
+        status, reason = "warning", "weak_ic"
+    elif sign_flip and recent_mean > 0:
+        status, reason = "warning", "sign_flip_positive"
+    elif sign_flip and recent_abs < hist_abs * 0.5:
+        status, reason = "critical", "sign_flip_negative"
+    elif sign_flip:
+        status, reason = "warning", "sign_flip_negative"
+    elif improving:
+        status, reason = "healthy", "improving"
+    elif drift_pct > 1.0:
+        status, reason = "critical", "decayed"
     elif drift_pct > 0.5:
-        status = "warning"
+        status, reason = "warning", "weakening"
     else:
-        status = "healthy"
+        status, reason = "healthy", "stable"
 
     return {
         "historical_ic": hist,
@@ -47,6 +60,7 @@ def _grade_health(ic_values: list[float], window: int) -> dict:
         "ic_drift_pct": drift_pct,
         "sign_flip": sign_flip,
         "status": status,
+        "reason": reason,
         "n_recent": len(recent),
     }
 

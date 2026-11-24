@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import * as echarts from 'echarts'
 import MarketPicker from '../components/MarketPicker.vue'
 import { PROCESSORS, TIERS, factorsApi } from '../services/factors'
+import { jobsApi, type JobRow } from '../services/jobs'
 import { useFactorStore } from '../stores/factors'
+import { useResearchStore } from '../stores/research'
 import { useToast } from '../stores/toast'
 import { usePolling } from '../composables'
+import { t } from '../i18n'
 import AfModal from '../components/AfModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import FactorOverview from '../components/factors/FactorOverview.vue'
+import FactorAnalysis from '../components/factors/FactorAnalysis.vue'
+import FactorHealthPanel from '../components/factors/FactorHealthPanel.vue'
+import FactorLibrary from '../components/factors/FactorLibrary.vue'
+import FactorPools from '../components/factors/FactorPools.vue'
+import FactorMining from '../components/factors/FactorMining.vue'
+import FactorCreateModal from '../components/factors/FactorCreateModal.vue'
+import FactorEditModal from '../components/factors/FactorEditModal.vue'
 import type {
   AlertRow,
   AnalysisResult,
@@ -20,22 +32,117 @@ import type {
 } from '../types'
 
 const store = useFactorStore()
+const research = useResearchStore()
 const { addToast } = useToast()
+const route = useRoute()
+const router = useRouter()
 
-const market = ref<string>('cn_a')
-const universe = ref<string>('all')
-const interval = ref<string>('1d')
-const sortKey = ref<'ic_mean' | 'ic_ir' | 'ic_positive_ratio' | 'factor' | 'category'>('ic_mean')
-const sortDir = ref<'asc' | 'desc'>('desc')
+const view = computed(() => {
+  const raw = String(route.query.view || '')
+  if (raw === 'pools' || raw === 'mining') return raw
+  return 'library'
+})
+const detailTab = computed(() => {
+  const tab = String(route.query.tab || '')
+  return tab === 'analysis' || tab === 'health' ? tab : 'overview'
+})
+
+type SortKey = 'ic_mean' | 'ic_ir' | 'ic_positive_ratio' | 'factor' | 'category'
+type SortDir = 'asc' | 'desc'
+
+const PAGE_SIZES = [25, 50, 100, 200]
+// Filter/paging state lives in the URL so a result set survives refresh,
+// back/forward and sharing; detail keys (?factor=, ?tab=) are left untouched.
+const VIEW_KEYS = ['q', 'status', 'tier', 'submission', 'author', 'cost', 'license', 'deleted', 'page', 'size', 'sort', 'dir'] as const
+
+function queryText(value: unknown): string {
+  return Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '')
+}
+function queryList(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value.map(String).join(',') : String(value ?? '')
+  return raw ? raw.split(',').filter(Boolean) : []
+}
+function defaultDir(key: SortKey): SortDir {
+  return key === 'factor' || key === 'category' ? 'asc' : 'desc'
+}
+function parseSortKey(value: unknown): SortKey {
+  const key = queryText(value) as SortKey
+  return (['ic_mean', 'ic_ir', 'ic_positive_ratio', 'factor', 'category'] as SortKey[]).includes(key)
+    ? key
+    : 'ic_mean'
+}
+function parsePageSize(value: unknown): number {
+  const size = Number(queryText(value))
+  return PAGE_SIZES.includes(size) ? size : 50
+}
+
+interface ViewState {
+  q: string
+  status: string[]
+  tier: string[]
+  submission_status: string[]
+  author: string[]
+  computation_cost_hint: string[]
+  license: string[]
+  include_deleted: boolean
+  page: number
+  pageSize: number
+  sortKey: SortKey
+  sortDir: SortDir
+}
+
+function viewFromRoute(): ViewState {
+  const sortKey = parseSortKey(route.query.sort)
+  const rawDir = queryText(route.query.dir)
+  return {
+    q: queryText(route.query.q),
+    status: queryList(route.query.status),
+    tier: queryList(route.query.tier),
+    submission_status: queryList(route.query.submission),
+    author: queryList(route.query.author),
+    computation_cost_hint: queryList(route.query.cost),
+    license: queryList(route.query.license),
+    include_deleted: queryText(route.query.deleted) === '1',
+    page: Math.max(1, Number(queryText(route.query.page)) || 1),
+    pageSize: parsePageSize(route.query.size),
+    sortKey,
+    sortDir: rawDir === 'asc' || rawDir === 'desc' ? rawDir : defaultDir(sortKey),
+  }
+}
+
+const initialView = viewFromRoute()
+const market = ref<string>(String(route.query.market || research.market || 'cn_a'))
+const universe = ref<string>(String(route.query.universe || research.universe || 'all'))
+const interval = ref<string>(String(route.query.interval || research.interval || '1d'))
+const sortKey = ref<SortKey>(initialView.sortKey)
+const sortDir = ref<SortDir>(initialView.sortDir)
+
+/** Reload the list and its IC columns for the selected market and universe.
+ *  The list itself is not filtered by universe (a factor can exist without IC
+ *  for the selected pool), but the IC columns must never mix pools. */
+let listTimer: ReturnType<typeof setTimeout> | null = null
+function refreshList() {
+  void store.refresh(market.value, universe.value, {
+    limit: pageSize.value,
+    offset: (page.value - 1) * pageSize.value,
+    sort_by: sortKey.value,
+    sort_dir: sortDir.value,
+  })
+}
+function scheduleRefresh(reset = false) {
+  if (reset) page.value = 1
+  if (listTimer) clearTimeout(listTimer)
+  listTimer = setTimeout(() => { void refreshList() }, 40)
+}
 
 const filters = reactive({
-  q: '',
-  status: [] as string[],
-  tier: [] as string[],
-  submission_status: [] as string[],
-  author: [] as string[],
-  computation_cost_hint: [] as string[],
-  license: [] as string[],
+  q: initialView.q,
+  status: initialView.status,
+  tier: initialView.tier,
+  submission_status: initialView.submission_status,
+  author: initialView.author,
+  computation_cost_hint: initialView.computation_cost_hint,
+  license: initialView.license,
 })
 
 let searchDebounce: ReturnType<typeof setTimeout> | null = null
@@ -43,6 +150,8 @@ function onSearchInput() {
   if (searchDebounce) clearTimeout(searchDebounce)
   searchDebounce = setTimeout(() => {
     store.setFilters({ q: filters.q })
+    page.value = 1
+    scheduleRefresh()
   }, 250)
 }
 
@@ -51,6 +160,8 @@ function toggleArrayFilter(key: 'status' | 'tier' | 'submission_status' | 'autho
   const next = cur.includes(value) ? cur.filter(v => v !== value) : [...cur, value]
   filters[key] = next
   store.setFilters({ [key]: next })
+  page.value = 1
+  scheduleRefresh()
 }
 
 function changeSort(key: typeof sortKey.value) {
@@ -62,7 +173,7 @@ function changeSort(key: typeof sortKey.value) {
   }
 }
 
-const authorOptions = computed(() => [...new Set(store.factors.map(f => f.author).filter((a): a is string => !!a))].sort())
+const authorOptions = computed(() => store.authors)
 
 interface Row extends FactorRow {
   ic_mean: number | null
@@ -70,28 +181,184 @@ interface Row extends FactorRow {
   ic_positive_ratio: number | null
 }
 
-const rows = computed<Row[]>(() => {
-  let out: Row[] = store.factors.map(f => {
-    const m = store.metrics[f.factor]
-    return { ...f, ic_mean: m?.ic_mean ?? null, ic_ir: m?.ic_ir ?? null, ic_positive_ratio: m?.ic_positive_ratio ?? null }
-  })
-
-  const dir = sortDir.value === 'asc' ? 1 : -1
-  out.sort((a, b) => {
-    const av = a[sortKey.value]
-    const bv = b[sortKey.value]
-    if (typeof av === 'string' || typeof bv === 'string') {
-      return String(av ?? '').localeCompare(String(bv ?? '')) * dir
-    }
-    const an = av == null ? -Infinity : Number(av)
-    const bn = bv == null ? -Infinity : Number(bv)
-    return (an - bn) * dir
-  })
-  return out
-})
+const rows = computed<Row[]>(() =>
+  store.factors.map(f => ({
+    ...f,
+    ic_mean: f.ic_mean ?? null,
+    ic_ir: f.ic_ir ?? null,
+    ic_positive_ratio: f.ic_positive_ratio ?? null,
+  })),
+)
 
 function toggleSort(key: typeof sortKey.value) {
   changeSort(key)
+}
+
+const page = ref(initialView.page)
+const pageSize = ref(initialView.pageSize)
+const pageCount = computed(() => Math.max(1, Math.ceil(store.total / pageSize.value)))
+const rangeStart = computed(() => (store.total ? (page.value - 1) * pageSize.value + 1 : 0))
+const rangeEnd = computed(() => Math.min((page.value - 1) * pageSize.value + rows.value.length, store.total))
+
+// Applying a route view sets several refs at once; the individual watchers
+// below must not then reset the page or fire a second, stale request.
+let applyingRoute = false
+
+watch(page, () => {
+  if (applyingRoute) return
+  if (page.value > pageCount.value) {
+    page.value = pageCount.value
+    return
+  }
+  scheduleRefresh()
+})
+watch(pageSize, () => { if (applyingRoute) return; page.value = 1; scheduleRefresh() })
+watch([sortKey, sortDir], () => { if (applyingRoute) return; page.value = 1; scheduleRefresh() })
+watch(pageCount, (count) => { if (page.value > count) page.value = count })
+
+function currentViewState(): ViewState {
+  return {
+    q: filters.q,
+    status: [...filters.status],
+    tier: [...filters.tier],
+    submission_status: [...filters.submission_status],
+    author: [...filters.author],
+    computation_cost_hint: [...filters.computation_cost_hint],
+    license: [...filters.license],
+    include_deleted: !!store.filters.include_deleted,
+    page: page.value,
+    pageSize: pageSize.value,
+    sortKey: sortKey.value,
+    sortDir: sortDir.value,
+  }
+}
+function sameView(a: ViewState, b: ViewState) {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+function applyView(view: ViewState) {
+  filters.q = view.q
+  filters.status = view.status
+  filters.tier = view.tier
+  filters.submission_status = view.submission_status
+  filters.author = view.author
+  filters.computation_cost_hint = view.computation_cost_hint
+  filters.license = view.license
+  page.value = view.page
+  pageSize.value = view.pageSize
+  sortKey.value = view.sortKey
+  sortDir.value = view.sortDir
+  store.setFilters({
+    q: view.q,
+    status: view.status,
+    tier: view.tier,
+    submission_status: view.submission_status,
+    author: view.author,
+    computation_cost_hint: view.computation_cost_hint,
+    license: view.license,
+    include_deleted: view.include_deleted,
+  })
+}
+function currentViewQuery(): Record<string, string> {
+  const params: Record<string, string> = {}
+  if (filters.q) params.q = filters.q
+  if (filters.status.length) params.status = filters.status.join(',')
+  if (filters.tier.length) params.tier = filters.tier.join(',')
+  if (filters.submission_status.length) params.submission = filters.submission_status.join(',')
+  if (filters.author.length) params.author = filters.author.join(',')
+  if (filters.computation_cost_hint.length) params.cost = filters.computation_cost_hint.join(',')
+  if (filters.license.length) params.license = filters.license.join(',')
+  if (store.filters.include_deleted) params.deleted = '1'
+  if (page.value > 1) params.page = String(page.value)
+  if (pageSize.value !== 50) params.size = String(pageSize.value)
+  if (sortKey.value !== 'ic_mean') params.sort = sortKey.value
+  if (sortDir.value !== defaultDir(sortKey.value)) params.dir = sortDir.value
+  return params
+}
+function sameViewQuery(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  return VIEW_KEYS.every((key) => String(a[key] ?? '') === String(b[key] ?? ''))
+}
+function writeViewQuery() {
+  const next: LocationQueryRaw = { ...route.query }
+  for (const key of VIEW_KEYS) delete next[key]
+  Object.assign(next, currentViewQuery())
+  if (sameViewQuery(next, route.query)) return
+  void router.replace({ query: next })
+}
+watch(
+  () => [
+    filters.q,
+    filters.status,
+    filters.tier,
+    filters.submission_status,
+    filters.author,
+    filters.computation_cost_hint,
+    filters.license,
+    page.value,
+    pageSize.value,
+    sortKey.value,
+    sortDir.value,
+    store.filters.include_deleted,
+  ],
+  writeViewQuery,
+)
+watch(
+  () => VIEW_KEYS.map((key) => route.query[key]),
+  () => {
+    const view = viewFromRoute()
+    if (sameView(view, currentViewState())) return
+    applyingRoute = true
+    applyView(view)
+    scheduleRefresh()
+    void nextTick(() => { applyingRoute = false })
+  },
+)
+
+// ── Saved views ────────────────────────────────────────────────────
+interface SavedView {
+  id: string
+  name: string
+  query: Record<string, string>
+}
+const VIEWS_KEY = 'alphaforge.factorViews'
+function readSavedViews(): SavedView[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(VIEWS_KEY) || '[]')
+    return Array.isArray(parsed)
+      ? parsed.filter((view) => view && typeof view.name === 'string' && view.query)
+      : []
+  } catch {
+    return []
+  }
+}
+const savedViews = ref<SavedView[]>(readSavedViews())
+function persistSavedViews() {
+  try {
+    localStorage.setItem(VIEWS_KEY, JSON.stringify(savedViews.value))
+  } catch {
+    // Storage unavailable; the view applies for this session only.
+  }
+}
+function saveCurrentView(name: string) {
+  const trimmed = name.trim()
+  if (!trimmed) return
+  const query = currentViewQuery()
+  const existing = savedViews.value.find((view) => view.name === trimmed)
+  if (existing) existing.query = query
+  else savedViews.value = [...savedViews.value, { id: `view-${Date.now()}`, name: trimmed, query }]
+  persistSavedViews()
+  addToast(t('Saved view "{name}"', { name: trimmed }), 'success')
+}
+function applySavedView(id: string) {
+  const view = savedViews.value.find((item) => item.id === id)
+  if (!view) return
+  const next: LocationQueryRaw = { ...route.query }
+  for (const key of VIEW_KEYS) delete next[key]
+  Object.assign(next, view.query)
+  void router.replace({ query: next })
+}
+function deleteSavedView(id: string) {
+  savedViews.value = savedViews.value.filter((view) => view.id !== id)
+  persistSavedViews()
 }
 
 // ── Create ──────────────────────────────────────────────────────────
@@ -124,7 +391,7 @@ function openCreate() {
 
 async function submitForm() {
   if (!form.factor_name.trim() || !form.expression.trim()) {
-    formError.value = 'Name and expression are required.'
+    formError.value = t('Name and expression are required.')
     return
   }
   saving.value = true
@@ -145,12 +412,13 @@ async function submitForm() {
       computation_cost_hint: form.computation_cost_hint,
       license: form.license,
     })) as unknown as { status: string }
-    if (resp.status === 'exists') addToast(`Factor "${form.factor_name}" already exists`, 'warning')
-    else addToast(`Registered ${form.factor_name}`, 'success')
+    if (resp.status === 'exists') addToast(t('Factor "{name}" already exists', { name: form.factor_name }), 'warning')
+    else if (resp.status === 'restored') addToast(t('Restored {name} and applied the new definition', { name: form.factor_name }), 'success')
+    else addToast(t('Registered {name}', { name: form.factor_name }), 'success')
     showEditor.value = false
-    await store.refresh()
+    await refreshList()
   } catch (e: unknown) {
-    formError.value = (e as any)?.response?.data?.detail || 'Registration failed'
+    formError.value = (e as any)?.response?.data?.detail || t('Registration failed')
   } finally {
     saving.value = false
   }
@@ -189,6 +457,9 @@ let healthChart: echarts.ECharts | null = null
 
 async function openDetail(name: string) {
   selected.value = name
+  if (String(route.query.factor || '') !== name) {
+    void router.push({ query: { ...route.query, factor: name } })
+  }
   analysis.value = null
   decay.value = []
   healthRow.value = null
@@ -202,40 +473,41 @@ async function openDetail(name: string) {
   healthLoading.value = true
   disposeCharts()
 
-  // Load factor metadata, health data and change log. A monitoring failure
-  // must not blank the metadata pane.
-  let metaLoaded = false
-  try {
-    const [meta, h, ic, hist, al, cl] = await Promise.all([
-      factorsApi.detail(name) as unknown as Promise<{ factor: FactorRow }>,
-      factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
-      factorsApi.icSeries(name, market.value, universe.value, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
-      factorsApi.monitoringHistory(name, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
-      factorsApi.listAlerts({ market: market.value, universe: universe.value, status: 'all', limit: 50 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
-      factorsApi.changeLog(name, 50) as unknown as Promise<{ changes?: ChangeLogEntry[] }>,
-    ])
-    if (selected.value !== name) return
-    detailMeta.value = meta.factor
-    healthRow.value = h.factors?.find(r => r.factor_name === name) ?? null
-    healthIcSeries.value = ic.series || []
-    healthHistory.value = hist.history || []
-    healthAlerts.value = (al.alerts || []).filter(a => a.factor_name === name)
-    changeLog.value = cl.changes || []
-    metaLoaded = true
-    await nextTick()
-    renderHealthChart()
-  } catch (e: unknown) {
-    if (selected.value === name) {
-      detailError.value = (e as any)?.response?.data?.detail || 'Failed to load factor'
-    }
-  } finally {
-    healthLoading.value = false
-  }
+  // Load them independently: a monitoring or change-log failure must not hide
+  // the metadata and stats that did load.
+  const [metaR, overviewR, icR, historyR, alertsR, logR] = await Promise.allSettled([
+    factorsApi.detail(name) as unknown as Promise<{ factor: FactorRow }>,
+    factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
+    factorsApi.icSeries(name, market.value, universe.value, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
+    factorsApi.monitoringHistory(name, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
+    factorsApi.listAlerts({ market: market.value, universe: universe.value, status: 'all', limit: 50 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
+    factorsApi.changeLog(name, 50) as unknown as Promise<{ changes?: ChangeLogEntry[] }>,
+  ])
+  if (selected.value !== name) return
 
-  if (!metaLoaded || selected.value !== name) {
-    detailLoading.value = false
-    return
+  if (metaR.status === 'fulfilled') {
+    detailMeta.value = metaR.value.factor
+    document.title = `${detailMeta.value?.factor || name} · AlphaForge`
   }
+  if (overviewR.status === 'fulfilled') {
+    const list = overviewR.value.factors || []
+    healthRow.value = list.find(r =>
+      r.factor_name === name && r.market === market.value && (r.universe || '') === universe.value,
+    ) ?? list.find(r => r.factor_name === name) ?? null
+  }
+  if (icR.status === 'fulfilled') healthIcSeries.value = icR.value.series || []
+  if (historyR.status === 'fulfilled') healthHistory.value = historyR.value.history || []
+  if (alertsR.status === 'fulfilled') {
+    healthAlerts.value = (alertsR.value.alerts || []).filter(a =>
+      a.factor_name === name
+      && (!a.market || a.market === market.value)
+      && (!a.universe || a.universe === universe.value),
+    )
+  }
+  if (logR.status === 'fulfilled') changeLog.value = logR.value.changes || []
+  healthLoading.value = false
+  await nextTick()
+  if (selected.value === name) renderHealthChart()
 
   try {
     const a = (await factorsApi.analysis(name, market.value, universe.value, interval.value)) as unknown as AnalysisResult
@@ -248,21 +520,100 @@ async function openDetail(name: string) {
       n_dates: 0,
     }))
   } catch (e: unknown) {
-    if (selected.value === name) {
-      detailError.value = (e as any)?.response?.data?.detail || 'Analysis failed'
-    }
+    if (selected.value !== name) return
+    detailError.value = (e as any)?.response?.data?.detail || t('Analysis failed')
   } finally {
-    detailLoading.value = false
-    await nextTick()
-    renderDetailCharts()
+    if (selected.value === name) {
+      detailLoading.value = false
+      await nextTick()
+      renderDetailCharts()
+    }
   }
 }
 
 function closeDetail() {
+  document.title = `${t('Factor library')} · AlphaForge`
   selected.value = null
   analysis.value = null
   healthRow.value = null
   disposeCharts()
+  const query = { ...route.query }
+  delete query.factor
+  delete query.tab
+  void router.replace({ query })
+}
+
+function setDetailTab(tab: 'overview' | 'analysis' | 'health') {
+  if (!selected.value) return
+  void router.replace({ query: { ...route.query, factor: selected.value, tab } })
+}
+
+function createStrategyFromFactor() {
+  const expression = detailMeta.value?.expression || analysis.value?.formula || ''
+  void router.push({
+    path: '/strategies',
+    query: {
+      view: 'new',
+      ...(expression ? { expression } : {}),
+      factor: selected.value || '',
+      market: market.value,
+      universe: universe.value,
+      interval: interval.value,
+    },
+  })
+}
+
+function openHealth(name: string) {
+  void router.push({ path: '/factors/health', query: { factor: name, market: market.value, universe: universe.value } })
+}
+
+async function ackAlert(al: AlertRow) {
+  try {
+    await factorsApi.acknowledgeAlert(al.factor_name, al.alert_type)
+    for (const row of healthAlerts.value) {
+      if (row.factor_name === al.factor_name && row.alert_type === al.alert_type) {
+        row.acknowledged = true
+      }
+    }
+    addToast(t('Alert acknowledged'), 'success')
+  } catch (e: unknown) {
+    addToast((e as any)?.response?.data?.detail || t('Acknowledge failed'), 'error')
+  }
+}
+
+// ── Expression editing ──────────────────────────────────────────────
+const editOpen = ref(false)
+const editSaving = ref(false)
+const editError = ref('')
+const editExpression = ref('')
+
+function openEdit() {
+  if (!selected.value) return
+  editExpression.value = detailMeta.value?.expression || analysis.value?.formula || ''
+  editError.value = ''
+  editOpen.value = true
+}
+
+async function saveExpression() {
+  const name = selected.value
+  if (!name) return
+  if (!editExpression.value.trim()) {
+    editError.value = t('Expression is required.')
+    return
+  }
+  editSaving.value = true
+  editError.value = ''
+  try {
+    await factorsApi.updateExpression(name, editExpression.value.trim())
+    editOpen.value = false
+    addToast(t('Expression updated'), 'success')
+    await refreshList()
+    await openDetail(name)
+  } catch (e: unknown) {
+    editError.value = (e as any)?.response?.data?.detail || t('Failed to update the expression')
+  } finally {
+    editSaving.value = false
+  }
 }
 
 async function checkHealth() {
@@ -274,7 +625,10 @@ async function checkHealth() {
       factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
       factorsApi.monitoringHistory(selected.value, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
     ])
-    healthRow.value = h.factors?.find(r => r.factor_name === selected.value) ?? null
+    const list = h.factors || []
+    healthRow.value = list.find(r =>
+      r.factor_name === selected.value && r.market === market.value && (r.universe || '') === universe.value,
+    ) ?? list.find(r => r.factor_name === selected.value) ?? null
     healthHistory.value = hist.history || []
   } catch {
     /* noop */
@@ -390,8 +744,8 @@ const { start: startPolling, stop: stopPolling } = usePolling(async () => {
     if (p.status !== 'running' && p.status !== 'queued') {
       stopPolling()
       computeBusy.value = false
-      await store.refresh()
-      if (selected.value) await checkHealth()
+      await refreshList()
+        if (selected.value) await openDetail(selected.value)
     }
   } catch {
     stopPolling()
@@ -414,10 +768,10 @@ async function startCompute(factorName?: string) {
     if (resp.status === 'started' || resp.status === 'already_running') {
       await refreshProgress()
       startPolling()
-    }
+      }
   } catch (e: unknown) {
     computeBusy.value = false
-    addToast((e as any)?.response?.data?.detail || 'Failed to start compute', 'error')
+    addToast((e as any)?.response?.data?.detail || t('Failed to start compute'), 'error')
   }
 }
 
@@ -426,7 +780,7 @@ async function cancelCompute() {
     await factorsApi.cancelCompute()
     await refreshProgress()
   } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Nothing to cancel', 'warning')
+    addToast((e as any)?.response?.data?.detail || t('Nothing to cancel'), 'warning')
   }
 }
 
@@ -437,7 +791,7 @@ async function toggleStatus(row: Row) {
   try {
     await store.toggleStatus(row.factor)
   } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Status update failed', 'error')
+    addToast((e as any)?.response?.data?.detail || t('Status update failed'), 'error')
   }
 }
 
@@ -445,7 +799,7 @@ async function changeTier(row: Row, tier: string) {
   try {
     await store.setTier(row.factor, tier)
   } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Tier update failed', 'error')
+    addToast((e as any)?.response?.data?.detail || t('Tier update failed'), 'error')
   }
 }
 
@@ -456,33 +810,51 @@ async function confirmDelete() {
   try {
     await store.remove(name)
     if (selected.value === name) closeDetail()
-    addToast(`Deleted ${name}`, 'success')
+    await refreshList()
+    addToast(t('Deleted {name}', { name }), 'success')
   } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Delete failed', 'error')
+    addToast((e as any)?.response?.data?.detail || t('Delete failed'), 'error')
   }
+}
+
+async function restoreFactor(row: Row) {
+  try {
+    await store.restore(row.factor)
+    await refreshList()
+    addToast(t('Restored {name}', { name: row.factor }), 'success')
+  } catch (e: unknown) {
+    addToast((e as any)?.response?.data?.detail || t('Restore failed'), 'error')
+  }
+}
+
+function toggleShowDeleted() {
+  void store.setFilters({ include_deleted: !store.filters.include_deleted })
+  page.value = 1
+  scheduleRefresh()
 }
 
 // ── Submission workflow ─────────────────────────────────────────────
 async function submitFactor(name: string) {
   try {
     await factorsApi.submit(name)
-    addToast(`${name} submitted for review`, 'success')
-    await store.refresh()
+    addToast(t('{name} submitted for review', { name }), 'success')
+    await refreshList()
     if (selected.value === name) await openDetail(name)
   } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Submit failed', 'error')
+    addToast((e as any)?.response?.data?.detail || t('Submit failed'), 'error')
   }
 }
 
 async function reviewFactor(name: string, decision: 'approve' | 'reject') {
-  const notes = window.prompt(decision === 'approve' ? 'Approval notes (optional):' : 'Rejection reason:', '') || ''
+  const notes = window.prompt(decision === 'approve' ? t('Approval notes (optional):') : t('Rejection reason:'), '')
+  if (notes === null) return
   try {
     await factorsApi.review(name, decision, notes)
-    addToast(`${name} ${decision === 'approve' ? 'approved' : 'rejected'}`, 'success')
-    await store.refresh()
+    addToast(decision === 'approve' ? t('{name} approved', { name }) : t('{name} rejected', { name }), 'success')
+    await refreshList()
     if (selected.value === name) await openDetail(name)
   } catch (e: unknown) {
-    addToast((e as any)?.response?.data?.detail || 'Review failed', 'error')
+    addToast((e as any)?.response?.data?.detail || t('Review failed'), 'error')
   }
 }
 
@@ -490,8 +862,8 @@ function submissionBadge(s?: string) {
   return { draft: 'gray', pending: 'amber', approved: 'green', rejected: 'red' }[s || ''] || 'gray'
 }
 
-function submissionEventLabel(t: string): string {
-  return ({
+function submissionEventLabel(kind: string): string {
+  const labels: Record<string, string> = {
     submission_submit: 'submitted for review',
     submission_approve: 'approved',
     submission_reject: 'rejected',
@@ -499,7 +871,8 @@ function submissionEventLabel(t: string): string {
     status: 'status changed',
     expression: 'expression updated',
     metadata: 'metadata updated',
-  } as Record<string, string>)[t] || t
+  }
+  return labels[kind] ? t(labels[kind]) : kind
 }
 
 function submissionNotes(c: ChangeLogEntry): string {
@@ -520,12 +893,119 @@ function icClass(v: number | null) {
 }
 
 onMounted(async () => {
-  await store.refresh()
+  research.apply({ market: market.value, universe: universe.value, interval: interval.value })
+  applyView(initialView)
+  syncContextQuery()
+  await refreshList()
   await refreshProgress()
+  const factor = String(route.query.factor || '')
+  if (factor) await openDetail(factor)
   if (progress.value?.status === 'running' || progress.value?.status === 'queued') {
     startPolling()
   }
   window.addEventListener('resize', resizeCharts)
+})
+
+watch([market, universe], () => {
+  page.value = 1
+  void refreshList()
+  // The detail pane is scoped to the picker; leaving stale IC under a new
+  // market/universe would misrepresent what is on screen.
+  if (selected.value) void openDetail(selected.value)
+})
+watch(interval, () => {
+  if (selected.value) void openDetail(selected.value)
+})
+
+// Keep the research context (persisted per browser) and the URL in step with
+// the picker, so Markets → Factors → Indicators open on the same market.
+function syncContextQuery() {
+  if (
+    String(route.query.market || '') === market.value
+    && String(route.query.universe || '') === universe.value
+    && String(route.query.interval || '') === interval.value
+  ) {
+    return
+  }
+  void router.replace({
+    query: {
+      ...route.query,
+      market: market.value,
+      universe: universe.value,
+      interval: interval.value,
+    },
+  })
+}
+watch([market, universe, interval], ([m, u, i]) => {
+  research.apply({ market: m, universe: u, interval: i })
+  syncContextQuery()
+})
+watch(
+  () => route.query.factor,
+  (value) => {
+    const factor = String(value || '')
+    if (factor && factor !== selected.value) void openDetail(factor)
+    if (!factor && selected.value) closeDetail()
+  },
+)
+watch(detailTab, async () => {
+  await nextTick()
+  if (selected.value) {
+    renderDetailCharts()
+    renderHealthChart()
+  }
+})
+
+// ── Compute jobs ────────────────────────────────────────────────────
+const COMPUTE_TYPES = new Set(['all', 'single', 'missing'])
+const computeJobs = ref<JobRow[]>([])
+const computeJobsLoading = ref(false)
+
+async function loadComputeJobs() {
+  computeJobsLoading.value = true
+  try {
+    const resp = (await jobsApi.list({ types: 'all,single,missing', limit: 100 })) as unknown as { jobs?: JobRow[] }
+    computeJobs.value = (resp.jobs || []).filter(job => COMPUTE_TYPES.has(job.job_type))
+  } catch {
+    computeJobs.value = []
+  } finally {
+    computeJobsLoading.value = false
+  }
+}
+
+function computeJobType(type: string) {
+  return { all: 'All factors', single: 'Single factor', missing: 'Missing IC' }[type] || type
+}
+
+function jobStatusBadge(status: string) {
+  return { queued: 'gray', running: 'amber', completed: 'green', failed: 'red', cancelled: 'gray' }[status] || 'gray'
+}
+
+function jobAgo(value?: string | null) {
+  if (!value) return '—'
+  const stamp = new Date(value.replace(' ', 'T')).getTime()
+  if (Number.isNaN(stamp)) return value
+  const seconds = Math.max(0, Math.round((Date.now() - stamp) / 1000))
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
+  return `${Math.round(seconds / 86400)}d`
+}
+
+async function cancelComputeJob(job: JobRow) {
+  try {
+    await jobsApi.cancel(job.id)
+    await loadComputeJobs()
+  } catch (e: unknown) {
+    addToast((e as any)?.response?.data?.detail || t('Nothing to cancel'), 'warning')
+  }
+}
+
+function openJob(id: string) {
+  void router.push({ path: '/tasks', query: { job: id } })
+}
+
+watch(view, value => {
 })
 
 onUnmounted(() => {
@@ -537,11 +1017,23 @@ onUnmounted(() => {
 <template>
   <div>
     <div class="page-header">
-      <div>
-        <h2>Factors</h2>
-        <span class="sub">{{ store.factors.length }} registered · expressions</span>
+      <div v-if="selected">
+        <h2>{{ selected }}</h2>
+        <span class="sub">{{ t('Expression, IC analysis and health for one factor') }}</span>
       </div>
-      <div class="header-actions">
+      <div v-else-if="view === 'pools'">
+        <h2>{{ t('Factor pools') }}</h2>
+        <span class="sub">{{ t('A factor set bound to one market and universe') }}</span>
+      </div>
+      <div v-else-if="view === 'mining'">
+        <h2>{{ t('Mining runs') }}</h2>
+        <span class="sub">{{ t('Factor batches pushed by miners') }}</span>
+      </div>
+      <div v-else>
+        <h2>{{ t('Factor library') }}</h2>
+        <span class="sub">{{ t('{n} registered', { n: store.total }) }}</span>
+      </div>
+      <div v-if="view !== 'pools'" class="header-actions">
         <MarketPicker
           v-model:market="market"
           v-model:universe="universe"
@@ -549,17 +1041,25 @@ onUnmounted(() => {
           compact
           :disabled="computeRunning"
         />
-        <button class="btn btn-sm" :disabled="computeBusy" @click="startCompute()">Compute All</button>
-        <button class="btn btn-primary btn-sm" @click="openCreate">+ New Factor</button>
+        <button v-if="!selected && view === 'library'" class="btn btn-sm" :disabled="computeBusy || computeRunning" @click="startCompute()">{{ t('Compute All') }}</button>
+        <button v-if="!selected && view === 'library'" class="btn btn-primary btn-sm" @click="openCreate">{{ t('+ New Factor') }}</button>
+      </div>
+    </div>
+
+    <div v-if="selected" class="detail-toolbar">
+      <button class="back-link" @click="closeDetail">{{ t('← Back to factor library') }}</button>
+      <div class="row-actions">
+        <button class="btn btn-xs" :disabled="computeBusy" @click="startCompute(selected!)">{{ t('Compute') }}</button>
+        <button class="btn btn-xs" @click="openEdit">{{ t('Edit expression') }}</button>
       </div>
     </div>
 
     <!-- Compute progress -->
     <div v-if="progress && (computeRunning || computeBusy)" class="card compute-bar">
       <div class="compute-head">
-        <span class="compute-title">Computing — {{ progress.status }}</span>
+        <span class="compute-title">{{ t('Computing — {status}', { status: t(progress.status) }) }}</span>
         <span class="compute-pct">{{ progress.progress }}%</span>
-        <button class="btn btn-xs" @click="cancelCompute">Cancel</button>
+        <button class="btn btn-xs" @click="cancelCompute">{{ t('Cancel') }}</button>
       </div>
       <div class="ic-bar-bg"><div class="ic-bar" :style="{ width: progress.progress + '%', background: 'var(--primary)' }"></div></div>
       <div v-if="progress.logs?.length" class="compute-log">{{ progress.logs[progress.logs.length - 1].msg }}</div>
@@ -567,366 +1067,106 @@ onUnmounted(() => {
     </div>
 
     <!-- ═══ Detail ═══ -->
-    <template v-if="selected">
-      <div class="card">
-        <div class="detail-head">
-          <button class="btn btn-sm" @click="closeDetail">← Back to list</button>
-          <span class="detail-name">{{ selected }}</span>
-          <span class="badge gray">{{ analysis?.category || detailMeta?.category || '—' }}</span>
-          <span class="badge" :class="submissionBadge(detailMeta?.submission_status)">
-            {{ detailMeta?.submission_status || 'pending' }}
-          </span>
-          <button v-if="detailMeta?.submission_status === 'draft' || detailMeta?.submission_status === 'rejected'"
-                  class="btn btn-sm btn-primary" @click="submitFactor(selected!)">Submit</button>
-          <button v-if="detailMeta?.submission_status === 'pending'"
-                  class="btn btn-sm btn-primary" @click="reviewFactor(selected!, 'approve')">Approve</button>
-          <button v-if="detailMeta?.submission_status === 'pending'"
-                  class="btn btn-xs btn-danger" @click="reviewFactor(selected!, 'reject')">Reject</button>
-          <button class="btn btn-sm" :disabled="computeBusy" @click="startCompute(selected)">Compute</button>
-        </div>
-        <div class="expr">{{ analysis?.formula || '—' }}</div>
-        <div v-if="detailMeta" class="meta-strip">
-          <span><b>author:</b> {{ detailMeta.author || '—' }}</span>
-          <span><b>direction:</b> {{ detailMeta.expected_direction || 'higher_is_long' }}</span>
-          <span><b>forward:</b> {{ detailMeta.forward_period || 1 }}d</span>
-          <span><b>rebalance:</b> {{ detailMeta.rebalance_frequency || 'daily' }}</span>
-          <span><b>cost:</b> {{ detailMeta.computation_cost_hint || 'low' }}</span>
-          <span><b>license:</b> {{ detailMeta.license || 'internal' }}</span>
-          <span v-if="detailMeta.tags?.length"><b>tags:</b> {{ detailMeta.tags.join(', ') }}</span>
-        </div>
-        <div v-if="detailMeta?.theoretical_basis" class="basis">
-          <b>Theoretical basis:</b> {{ detailMeta.theoretical_basis }}
-        </div>
-        <div v-if="detailMeta?.reference" class="basis">
-          <b>Reference:</b> {{ detailMeta.reference }}
-        </div>
-        <div v-if="detailMeta?.review_notes" class="basis">
-          <b>Review notes ({{ detailMeta.reviewer || '—' }}):</b> {{ detailMeta.review_notes }}
-        </div>
-        <div v-if="changeLog.length" class="basis timeline">
-          <b>Submission history</b>
-          <ul>
-            <li v-for="c in changeLog" :key="c.id" :class="'ev-' + c.change_type">
-              <span class="ev-type">{{ submissionEventLabel(c.change_type) }}</span>
-              <span class="ev-actor">{{ c.changed_by }}</span>
-              <span class="ev-when">{{ c.created_at || '—' }}</span>
-              <span v-if="submissionNotes(c)" class="ev-notes">{{ submissionNotes(c) }}</span>
-            </li>
-          </ul>
-        </div>
-      </div>
+    <div v-if="selected" class="factor-detail-stack">
+      <FactorOverview
+        :selected="selected"
+        :detail-meta="detailMeta"
+        :analysis="analysis"
+        :change-log="changeLog"
+        @strategy="createStrategyFromFactor"
+        @tier="(tier) => detailMeta && changeTier(detailMeta as any, tier)"
+      />
 
-      <div v-if="detailLoading" class="placeholder"><p>Running analysis…</p></div>
-      <div v-else-if="detailError" class="placeholder"><p class="neg">{{ detailError }}</p></div>
+      <FactorAnalysis
+        :analysis="analysis"
+        :loading="detailLoading"
+        :error="detailError"
+      />
 
-      <template v-else-if="analysis">
-        <div class="grid grid-4">
-          <div class="card stat-card"><div class="stat-value" :class="icClass(analysis.ic_stats.ic_mean)">{{ fmtPct(analysis.ic_stats.ic_mean) }}</div><div class="stat-label">IC Mean</div></div>
-          <div class="card stat-card"><div class="stat-value">{{ fmtNum(analysis.ic_stats.ic_ir) }}</div><div class="stat-label">ICIR</div></div>
-          <div class="card stat-card"><div class="stat-value">{{ fmtPct(analysis.ic_stats.ic_positive_ratio, 1) }}</div><div class="stat-label">Positive Ratio</div></div>
-          <div class="card stat-card"><div class="stat-value">{{ fmtNum(analysis.ic_stats.quality_score, 1) }}</div><div class="stat-label">Quality Score</div></div>
-        </div>
+      <FactorHealthPanel
+        :selected="selected"
+        :health-row="healthRow"
+        :health-loading="healthLoading"
+        :health-checking="healthChecking"
+        :health-ic-series="healthIcSeries"
+        :health-history="healthHistory"
+        :health-alerts="healthAlerts"
+        @check="checkHealth"
+        @open="openHealth(selected!)"
+        @ack="ackAlert"
+      />
+    </div>
 
-        <div class="grid grid-2">
-          <div class="card">
-            <h3>IC over time</h3>
-            <div id="factor-ic-chart" class="chart"></div>
-          </div>
-          <div class="card">
-            <h3>IC decay by horizon</h3>
-            <div id="factor-decay-chart" class="chart"></div>
-          </div>
-        </div>
+    <FactorMining
+      v-else-if="view === 'mining'"
+      :market="market"
+      :universe="universe"
+      :interval="interval"
+    />
 
-        <div class="grid grid-2">
-          <div class="card">
-            <h3>Long / short cumulative</h3>
-            <div id="factor-ls-chart" class="chart"></div>
-          </div>
-          <div class="card">
-            <h3>Summary</h3>
-            <table class="af">
-              <tbody>
-                <tr><td class="lbl">IC Std</td><td>{{ fmtPct(analysis.ic_stats.ic_std) }}</td></tr>
-                <tr><td class="lbl">IC Range</td><td>{{ fmtPct(analysis.ic_stats.ic_min) }} ~ {{ fmtPct(analysis.ic_stats.ic_max) }}</td></tr>
-                <tr><td class="lbl">t-stat</td><td>{{ fmtNum(analysis.ic_stats.t_stat) }}</td></tr>
-                <tr><td class="lbl">Trading Days</td><td>{{ analysis.stats.total_dates }}</td></tr>
-                <tr><td class="lbl">Universe</td><td>{{ analysis.symbol_count }} symbols</td></tr>
-                <tr><td class="lbl">LS Sharpe</td><td>{{ fmtNum(analysis.stats.ls_sharpe) }}</td></tr>
-                <tr><td class="lbl">Max Drawdown</td><td class="neg">{{ fmtPct(analysis.stats.max_drawdown) }}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+    <FactorPools v-else-if="view === 'pools'" />
 
-        <div v-if="analysis.group_summary?.length" class="card">
-          <h3>Leg performance</h3>
-          <table class="af">
-            <thead><tr><th>Leg</th><th>Mean</th><th>Annualized</th><th>Sharpe</th></tr></thead>
-            <tbody>
-              <tr v-for="g in analysis.group_summary" :key="g.group">
-                <td>{{ g.group }}</td>
-                <td :class="icClass(g.mean_return)">{{ fmtPct(g.mean_return) }}</td>
-                <td :class="icClass(g.annualized)">{{ fmtPct(g.annualized) }}</td>
-                <td>{{ fmtNum(g.sharpe) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- ═══ Health ═══ -->
-        <div class="card">
-          <div class="detail-head">
-            <h3>Factor health</h3>
-            <button class="btn btn-sm" :disabled="healthChecking" @click="checkHealth">
-              {{ healthChecking ? 'Checking…' : 'Check' }}
-            </button>
-          </div>
-
-          <div v-if="healthLoading" class="placeholder"><p>Loading health…</p></div>
-
-          <template v-else-if="healthRow">
-            <div class="grid grid-4" style="margin-bottom:12px">
-              <div class="card stat-card">
-                <div class="stat-value" :class="healthRow.status === 'healthy' ? 'pos' : healthRow.status === 'critical' ? 'neg' : ''">
-                  {{ healthRow.status }}
-                </div>
-                <div class="stat-label">Status</div>
-              </div>
-              <div class="card stat-card">
-                <div class="stat-value">{{ fmtIC(healthRow.windows['20']?.ic_mean) }}</div>
-                <div class="stat-label">IC · 20d</div>
-              </div>
-              <div class="card stat-card">
-                <div class="stat-value">{{ fmtIC(healthRow.windows['60']?.ic_mean) }}</div>
-                <div class="stat-label">IC · 60d</div>
-              </div>
-              <div class="card stat-card">
-                <div class="stat-value" :class="(healthRow.drift['60'] ?? 0) >= 0 ? 'pos' : 'neg'">
-                  {{ fmtDrift(healthRow.drift['60']) }}
-                </div>
-                <div class="stat-label">Drift · 60d</div>
-              </div>
-            </div>
-
-            <div class="grid grid-2" style="margin-bottom:12px">
-              <div>
-                <div class="sub-label">IC windows · historical IC {{ fmtIC(healthRow.ic_mean) }}</div>
-                <table class="af sub-table">
-                  <thead><tr><th>Window</th><th class="num">IC Mean</th><th class="num">ICIR</th><th class="num">Pos%</th><th class="num">Drift</th></tr></thead>
-                  <tbody>
-                    <tr v-for="w in ['20','60','120']" :key="w">
-                      <td>{{ w }}d</td>
-                      <td class="num">{{ fmtIC(healthRow.windows[w]?.ic_mean) }}</td>
-                      <td class="num">{{ fmtIC(healthRow.windows[w]?.icir) }}</td>
-                      <td class="num">{{ healthRow.windows[w]?.positive_ratio != null ? (healthRow.windows[w].positive_ratio * 100).toFixed(0) + '%' : '—' }}</td>
-                      <td class="num" :class="(healthRow.drift[w] ?? 0) >= 0 ? 'pos' : 'neg'">
-                        {{ fmtDrift(healthRow.drift[w]) }}
-                        <span v-if="healthRow.sign_flip[w]" class="flip">flip</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <div>
-                <div class="sub-label">IC trend · daily series ({{ healthIcSeries.length }})</div>
-                <div id="factor-health-chart" style="height:160px"></div>
-              </div>
-            </div>
-
-            <div class="grid grid-2">
-              <div>
-                <div class="sub-label">Check history ({{ healthHistory.length }})</div>
-                <table v-if="healthHistory.length" class="af sub-table">
-                  <thead><tr><th>Checked</th><th class="num">Recent IC</th><th class="num">Historical</th><th class="num">Drift</th><th>Status</th><th>Alerts</th></tr></thead>
-                  <tbody>
-                    <tr v-for="h in healthHistory" :key="h.id">
-                      <td class="mono">{{ fmtDate(h.check_date) }}</td>
-                      <td class="num">{{ fmtIC(h.recent_ic_mean) }}</td>
-                      <td class="num">{{ fmtIC(h.historical_ic_mean) }}</td>
-                      <td class="num">{{ fmtDrift(h.ic_drift) }}</td>
-                      <td><span class="badge" :class="statusBadge(h.status)">{{ h.status }}</span></td>
-                      <td class="alerts-cell">
-                        <span v-if="!h.alerts?.length" class="muted">—</span>
-                        <span v-for="(a, i) in h.alerts" :key="i" class="alert-chip">{{ a }}</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-                <div v-else class="empty-inline">No checks yet — press <b>Check</b> to record one.</div>
-              </div>
-              <div>
-                <div class="sub-label">Alerts ({{ healthAlerts.length }})</div>
-                <div v-if="healthAlerts.length" class="alerts-list">
-                  <div v-for="al in healthAlerts" :key="al.id" class="alert-line">
-                    <span class="badge" :class="al.severity === 'critical' ? 'red' : 'amber'">{{ al.severity }}</span>
-                    <span>{{ al.message || al.alert_type }}</span>
-                    <span class="badge" :class="al.acknowledged ? 'gray' : 'amber'">{{ al.acknowledged ? 'acked' : 'open' }}</span>
-                  </div>
-                </div>
-                <div v-else class="empty-inline">No alerts.</div>
-              </div>
-            </div>
-          </template>
-
-          <div v-else class="placeholder"><p>No health data for this universe — compute this factor or push an IC series first.</p></div>
-        </div>
-      </template>
-    </template>
-
-    <!-- ═══ List ═══ -->
-    <template v-else>
-      <div class="toolbar filter-bar">
-        <input
-          :value="filters.q"
-          @input="filters.q = ($event.target as HTMLInputElement).value; onSearchInput()"
-          type="text"
-          class="search-input"
-          placeholder="Search name / description / tags / basis / author…"
-        />
-        <div class="filter-group">
-          <span class="filter-label">Status</span>
-          <button v-for="opt in ['active','inactive']" :key="opt"
-            class="chip" :class="{ on: filters.status.includes(opt) }"
-            @click="toggleArrayFilter('status', opt)">{{ opt }}</button>
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">Tier</span>
-          <button v-for="t in TIERS" :key="t.value"
-            class="chip" :class="{ on: filters.tier.includes(t.value) }"
-            @click="toggleArrayFilter('tier', t.value)">{{ t.label }}</button>
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">Submission</span>
-          <button v-for="opt in ['pending','approved','rejected','draft']" :key="opt"
-            class="chip" :class="{ on: filters.submission_status.includes(opt) }"
-            @click="toggleArrayFilter('submission_status', opt)">{{ opt }}</button>
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">Cost</span>
-          <button v-for="opt in ['low','medium','high']" :key="opt"
-            class="chip" :class="{ on: filters.computation_cost_hint.includes(opt) }"
-            @click="toggleArrayFilter('computation_cost_hint', opt)">{{ opt }}</button>
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">License</span>
-          <button v-for="opt in ['internal','research','third_party']" :key="opt"
-            class="chip" :class="{ on: filters.license.includes(opt) }"
-            @click="toggleArrayFilter('license', opt)">{{ opt }}</button>
-        </div>
-        <div v-if="authorOptions.length" class="filter-group">
-          <span class="filter-label">Author</span>
-          <button v-for="opt in authorOptions" :key="opt"
-            class="chip" :class="{ on: filters.author.includes(opt) }"
-            @click="toggleArrayFilter('author', opt)">{{ opt }}</button>
-        </div>
-        <span class="total">{{ store.total }} factors</span>
-      </div>
-
-      <div class="card">
-        <table class="af">
-          <thead>
-            <tr>
-              <th class="sortable" @click="toggleSort('factor')">Factor</th>
-              <th class="sortable" @click="toggleSort('category')">Category</th>
-              <th>Expression</th>
-              <th class="sortable num" @click="toggleSort('ic_mean')">IC Mean</th>
-              <th class="sortable num" @click="toggleSort('ic_ir')">ICIR</th>
-              <th class="sortable num" @click="toggleSort('ic_positive_ratio')">Pos Ratio</th>
-              <th>Status</th>
-              <th>Submission</th>
-              <th>Tier</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-if="store.loading"><td colspan="10" class="empty">Loading…</td></tr>
-            <tr v-else-if="!rows.length"><td colspan="10" class="empty">No factors match.</td></tr>
-            <tr v-for="row in rows" :key="row.factor" class="row" @click="openDetail(row.factor)">
-              <td class="name">{{ row.factor }}</td>
-              <td><span class="badge gray">{{ row.category || '—' }}</span></td>
-              <td class="expr-cell" :title="row.expression">{{ row.expression || '—' }}</td>
-              <td class="num" :class="icClass(row.ic_mean)">{{ fmtPct(row.ic_mean) }}</td>
-              <td class="num">{{ fmtNum(row.ic_ir) }}</td>
-              <td class="num">{{ fmtPct(row.ic_positive_ratio, 1) }}</td>
-              <td><span class="badge" :class="row.status === 'active' ? 'green' : 'gray'">{{ row.status }}</span></td>
-              <td><span class="badge" :class="submissionBadge(row.submission_status)" :title="row.author ? `author: ${row.author}` : ''">{{ row.submission_status || 'pending' }}</span></td>
-              <td class="tier-cell" @click.stop>
-                <select
-                  class="tier-select"
-                  :class="'tier-' + row.tier"
-                  :value="row.tier"
-                  @change="changeTier(row, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option v-for="t in TIERS" :key="t.value" :value="t.value">{{ t.label }}</option>
-                </select>
-              </td>
-              <td class="actions" @click.stop>
-                <button class="btn btn-xs" :disabled="computeBusy" @click="startCompute(row.factor)">Compute</button>
-                <button class="btn btn-xs" @click="toggleStatus(row)">{{ row.status === 'active' ? 'Disable' : 'Enable' }}</button>
-                <button class="btn btn-xs btn-danger" @click="deleteTarget = row.factor">Delete</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div v-if="!store.hydrated && store.factors.length" class="hint">Loading IC metrics…</div>
-    </template>
+    <FactorLibrary
+      v-else-if="view === 'library'"
+      :store="store"
+      :rows="rows"
+      :filters="filters"
+      :author-options="authorOptions"
+      :tiers="TIERS"
+      :sort-key="sortKey"
+      :sort-dir="sortDir"
+      :market="market"
+      :universe="universe"
+      :compute-busy="computeBusy"
+      :page-count="pageCount"
+      :range-start="rangeStart"
+      :range-end="rangeEnd"
+      :ic-class="icClass"
+      :fmt-pct="fmtPct"
+      :fmt-num="fmtNum"
+      :submission-badge="submissionBadge"
+      :on-search-input="onSearchInput"
+      :toggle-array-filter="toggleArrayFilter"
+      :toggle-show-deleted="toggleShowDeleted"
+      :toggle-sort="toggleSort"
+      :open-detail="openDetail"
+      :change-tier="changeTier"
+      :restore-factor="restoreFactor"
+      :start-compute="startCompute"
+      :toggle-status="toggleStatus"
+      :refresh-list="refreshList"
+      :views="savedViews"
+      :on-save-view="saveCurrentView"
+      :on-apply-view="applySavedView"
+      :on-delete-view="deleteSavedView"
+      v-model:page="page"
+      v-model:page-size="pageSize"
+      @delete="deleteTarget = $event"
+    />
 
     <!-- ═══ Create ═══ -->
-    <AfModal v-if="showEditor" title="Register Factor" size="md" @close="showEditor = false">
-      <div class="form-grid">
-        <label>Name<input v-model="form.factor_name" class="input" placeholder="e.g. close_ma_ratio_20" /></label>
-        <label>Category<input v-model="form.category" class="input" placeholder="other" /></label>
-        <label class="span-2">Expression<textarea v-model="form.expression" class="input mono" rows="3" placeholder="$close / Mean($close, 20) - 1"></textarea></label>
-        <label class="span-2">Description<input v-model="form.description" class="input" placeholder="optional" /></label>
-        <label>Direction
-          <select v-model="form.expected_direction" class="input">
-            <option value="higher_is_long">higher_is_long</option>
-            <option value="lower_is_long">lower_is_long</option>
-            <option value="neutral">neutral</option>
-          </select>
-        </label>
-        <label>Forward period (d)<input v-model.number="form.forward_period" type="number" min="1" class="input" /></label>
-        <label>Rebalance
-          <select v-model="form.rebalance_frequency" class="input">
-            <option value="daily">daily</option><option value="weekly">weekly</option><option value="monthly">monthly</option>
-          </select>
-        </label>
-        <label>Computation cost
-          <select v-model="form.computation_cost_hint" class="input">
-            <option value="low">low</option><option value="medium">medium</option><option value="high">high</option>
-          </select>
-        </label>
-        <label class="span-2">Theoretical basis<textarea v-model="form.theoretical_basis" class="input" rows="2" placeholder="why this factor should work"></textarea></label>
-        <label class="span-2">Reference<input v-model="form.reference" class="input" placeholder="paper URL / source factor" /></label>
-        <label class="span-2">Tags (comma-separated)<input v-model="form.tags" class="input" placeholder="momentum, value" /></label>
-        <label>License
-          <select v-model="form.license" class="input">
-            <option value="internal">internal</option><option value="research">research</option><option value="third_party">third_party</option>
-          </select>
-        </label>
-        <div class="span-2">
-          <span class="field-label">Processors</span>
-          <div class="proc-list">
-            <label v-for="p in PROCESSORS" :key="p" class="proc">
-              <input type="checkbox" :value="p" v-model="form.processors" />{{ p }}
-            </label>
-          </div>
-        </div>
-      </div>
-      <p v-if="formError" class="neg err">{{ formError }}</p>
-      <template #footer>
-        <button class="btn btn-sm" @click="showEditor = false">Cancel</button>
-        <button class="btn btn-primary btn-sm" :disabled="saving" @click="submitForm">{{ saving ? 'Saving…' : 'Register' }}</button>
-      </template>
-    </AfModal>
+    <FactorCreateModal
+      v-if="showEditor"
+      :saving="saving"
+      :form-error="formError"
+      :submit="submitForm"
+      v-model:form="form"
+      @close="showEditor = false"
+    />
 
+    <FactorEditModal
+      v-if="editOpen"
+      :saving="editSaving"
+      :error="editError"
+      :save="saveExpression"
+      v-model:expression="editExpression"
+      @close="editOpen = false"
+    />
     <ConfirmDialog
       :visible="!!deleteTarget"
-      title="Delete factor"
-      :message="`Soft-delete ${deleteTarget}? It can be restored with undo-delete.`"
-      confirmText="Delete"
+      :title="t('Delete factor')"
+      :message="t('Soft-delete {name}? It is hidden from the list but can be restored by registering it again or with Show deleted → Restore.', { name: deleteTarget! })"
+      :confirmText="t('Delete')"
       danger
       @confirm="confirmDelete"
       @cancel="deleteTarget = null"
@@ -935,20 +1175,21 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
-.header-actions { display: flex; gap: 8px; align-items: center; }
-.toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
-.filter-bar { align-items: center; flex-wrap: wrap; gap: 10px; }
-.filter-group { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; background: var(--card); border: 1px solid var(--border); border-radius: 6px; }
-.filter-label { font-size: 11px; color: var(--muted); margin-right: 2px; }
-.chip { padding: 2px 8px; border-radius: 12px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
-.chip:hover { color: var(--text); }
-.chip.on { background: var(--accent); color: white; border-color: var(--accent); }
-.total { font-size: 11px; color: var(--muted); margin-left: auto; }
-.search-input {
-  flex: 1; padding: 6px 10px; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--card); color: var(--text); font-size: 12px;
+.factor-detail-stack { display: flex; flex-direction: column; gap: 12px; }
+.detail-toolbar { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 10px; }
+.back-link { border: none; background: transparent; color: var(--text2); font-size: 11px; padding: 0; cursor: pointer; }
+.back-link:hover { color: var(--primary); }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
 }
+.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+.header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-start; margin-top: 8px; }
+.page-header { display: block; }
 .compute-bar { padding: 10px 12px; margin-bottom: 12px; }
 .compute-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .compute-title { font-size: 12px; font-weight: 600; }
@@ -973,10 +1214,13 @@ onUnmounted(() => {
 .ev-submission_approve .ev-type { color: #2ea043; }
 .ev-submission_reject .ev-type { color: #d73a49; }
 .ev-submission_submit .ev-type { color: #b58800; }
-.ev-actor { color: var(--accent); min-width: 100px; }
-.ev-when { color: var(--muted); min-width: 140px; }
+.ev-actor { color: var(--primary); min-width: 100px; }
+.ev-when { color: var(--text2); min-width: 140px; }
 .ev-notes { color: var(--text2); flex: 1; }
 .row { cursor: pointer; }
+.row.deleted { opacity: 0.6; }
+.muted { color: var(--text2); }
+.edit-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text2); }
 .name { font-weight: 500; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .sortable { cursor: pointer; user-select: none; }
@@ -989,10 +1233,23 @@ onUnmounted(() => {
 }
 .tier-select.tier-candidate { color: var(--primary); border-color: var(--primary); }
 .tier-select.tier-live { color: var(--green); border-color: var(--green); }
+.factors-table th:first-child, .factors-table td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--card);
+  z-index: 1;
+}
+.factors-table th:first-child { z-index: 2; }
+.factors-table th:last-child,
+.factors-table td:last-child {
+  position: sticky;
+  right: 0;
+  background: var(--card);
+  z-index: 1;
+}
+.factors-table th:last-child { z-index: 2; }
+.factors-table tr:hover td:last-child { background: var(--hover); }
 .chart { height: 240px; }
-.stat-card { padding: 10px 12px; }
-.stat-value { font-size: 20px; font-weight: 700; }
-.stat-label { font-size: 11px; color: var(--text2); margin-top: 2px; }
 .lbl { color: var(--text2); width: 140px; }
 .pos { color: var(--green); }
 .neg { color: var(--red); }
@@ -1000,11 +1257,6 @@ onUnmounted(() => {
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text2); }
 .form-grid .span-2 { grid-column: span 2; }
-.input {
-  padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--bg); color: var(--text); font-size: 12px; width: 100%;
-}
-.input.mono { font-family: var(--mono); }
 .field-label { font-size: 11px; color: var(--text2); }
 .proc-list { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 6px; }
 .proc { display: flex; flex-direction: row; align-items: center; gap: 4px; font-size: 11px; color: var(--text); }
@@ -1013,10 +1265,24 @@ onUnmounted(() => {
 .sub-label { font-size: 11px; font-weight: 600; margin-bottom: 6px; color: var(--text2); }
 .sub-table { font-size: 10px; }
 .mono { font-family: var(--mono); font-size: 10px; }
+.detail-tabs { margin-bottom: 10px; }
+.list-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.list-head h3 { margin: 0; }
+.list-head .sub { flex: 1; }
+.progress-cell { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+.job-bar { flex: 1; height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.job-bar span { display: block; height: 100%; background: var(--primary); transition: width 0.25s ease; }
+.pct { font-variant-numeric: tabular-nums; color: var(--text2); font-size: 10px; }
+.current-cell { font-size: 11px; color: var(--text2); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-actions { display: flex; gap: 6px; }
 .flip { color: var(--amber); font-size: 9px; margin-left: 4px; text-transform: uppercase; }
 .alerts-cell { max-width: 180px; }
 .alert-chip { display: block; font-size: 10px; color: var(--amber); }
 .alerts-list { display: flex; flex-direction: column; gap: 4px; }
 .alert-line { display: flex; align-items: center; gap: 6px; font-size: 10px; }
 .empty-inline { color: var(--text2); font-size: 11px; padding: 8px 0; }
+.metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.metric-grid .stat-card { margin: 0; }
+@media (max-width: 900px) { .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .metric-grid { grid-template-columns: 1fr; } }
 </style>

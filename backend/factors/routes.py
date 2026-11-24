@@ -25,8 +25,11 @@ from backend.factors import (
     routes_core,
     routes_ingest,
     routes_management,
+    routes_mining,
     routes_monitoring,
     routes_notifications,
+    routes_pools,
+    routes_screen,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,6 +42,9 @@ _sub_routers = [
     routes_notifications, # /notifications
     routes_analysis,      # /analysis, /{factor_name}/decay-history
     routes_compute,       # /compute, /compute/single, /compute/progress
+    routes_pools,         # /pools, /pools/* — before the /{factor_name} catch-all
+    routes_mining,        # /mining/runs — before the /{factor_name} catch-all
+    routes_screen,        # /screen — before the /{factor_name} catch-all
     routes_core,          # CRUD and the /{factor_name} catch-all — must be last
 ]
 

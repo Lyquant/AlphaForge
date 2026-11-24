@@ -7,7 +7,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from backend.markets import bars, instruments, spec, store, universes
+from backend.markets import bars, instruments, spec, store, universes, watchlist
 from backend.markets.providers import eastmoney
 
 # ── vocabulary ────────────────────────────────────────────────────────
@@ -71,8 +71,13 @@ def test_symbol_normalisation():
 
 def test_interval_validation():
     assert spec.check_interval("us", "1d") == "1d"
+    assert spec.check_interval("cn_a", "1H") == "1H"
+    assert spec.check_interval("forex", "15m") == "15m"
+    assert spec.check_interval("crypto", "1H") == "1H"
     with pytest.raises(spec.MarketError):
-        spec.check_interval("cn_a", "1m")
+        spec.check_interval("cn_a", "4H")
+    with pytest.raises(spec.MarketError):
+        spec.check_interval("forex", "4H")
     with pytest.raises(spec.MarketError):
         spec.check_interval("crypto", "3d")
 
@@ -209,6 +214,17 @@ def test_eastmoney_builds_raw_and_adjusted_prices(monkeypatch):
     assert frame["pct_chg"].iloc[-1] == pytest.approx((103.0 / 101.0 - 1) * 100)
 
 
+def test_eastmoney_fetch_intraday_converts_beijing_time(monkeypatch):
+    payload = _payload(["2026-11-24 23:25,100.0,101.0,102.0,99.0,1000,101000"])
+    monkeypatch.setattr(eastmoney, "_get", lambda url, params: payload)
+    frame = eastmoney.fetch_intraday(
+        "105.AAPL", date(2026, 11, 1), date(2026, 11, 30), "1H", "us"
+    )
+    assert list(frame.index) == [pd.Timestamp("2026-11-24 15:25")]
+    assert frame["trade_date"].iloc[0] == date(2026, 11, 24)
+    assert frame["close"].iloc[0] == pytest.approx(101.0)
+
+
 def test_eastmoney_raises_on_empty_payload(monkeypatch):
     monkeypatch.setattr(eastmoney, "_get", lambda url, params: {"data": None})
     with pytest.raises(eastmoney.ProviderError):
@@ -219,3 +235,17 @@ def test_secid_prefers_the_stored_value():
     assert eastmoney.secid_for("us", "AAPL", "NYSE", {"eastmoney_secid": "106.AAPL"}) == "106.AAPL"
     assert eastmoney.secid_for("forex", "EURUSD") == "119.EURUSD"
     assert eastmoney.secid_for("futures", "GC00Y", "COMEX") == "101.GC00Y"
+
+
+# ── watchlist ─────────────────────────────────────────────────────────
+
+
+def test_watchlist_upsert_list_and_remove():
+    row = watchlist.add("cn_a", "600000.SH", "浦发银行", "core holding")
+    assert row["symbol"] == "600000.SH"
+    again = watchlist.add("cn_a", "600000.SH", "浦发银行", "updated")
+    assert again["note"] == "updated"
+    items = watchlist.list_items("cn_a")
+    assert len(items) == 1
+    assert watchlist.remove(items[0]["id"]) is True
+    assert watchlist.list_items("cn_a") == []

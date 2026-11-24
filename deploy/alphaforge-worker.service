@@ -1,0 +1,24 @@
+[Unit]
+Description=AlphaForge backtest worker
+After=network-online.target postgresql.service alphaforge-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alphaforge
+Group=alphaforge
+WorkingDirectory=/opt/alphaforge
+EnvironmentFile=/etc/alphaforge/alphaforge.env
+Environment=WORKER_MODE=external
+Environment=WORKER_TYPES=backtest
+ExecStart=/opt/alphaforge/.venv/bin/python scripts/run_worker.py --types backtest
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/alphaforge/data
+
+[Install]
+WantedBy=multi-user.target

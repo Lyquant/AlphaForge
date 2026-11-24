@@ -31,6 +31,7 @@ import secrets
 import threading
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import HTTPException, Request
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -42,7 +43,29 @@ SCOPE_REGISTER = "register"
 SCOPE_INGEST = "ingest"
 SCOPE_DATA = "data"
 SCOPE_TRADE = "trade"
-ALL_SCOPES = (SCOPE_READ, SCOPE_REGISTER, SCOPE_INGEST, SCOPE_DATA, SCOPE_TRADE)
+SCOPE_FACTOR_WRITE = "factor:write"
+SCOPE_STRATEGY_WRITE = "strategy:write"
+SCOPE_BACKTEST_RUN = "backtest:run"
+SCOPE_INDICATOR_WRITE = "indicator:write"
+ALL_SCOPES = (
+    SCOPE_READ,
+    SCOPE_REGISTER,
+    SCOPE_INGEST,
+    SCOPE_DATA,
+    SCOPE_TRADE,
+    SCOPE_FACTOR_WRITE,
+    SCOPE_STRATEGY_WRITE,
+    SCOPE_BACKTEST_RUN,
+    SCOPE_INDICATOR_WRITE,
+)
+# Older tokens carry the coarse ``register`` scope. New module scopes fall
+# back to it so rotating token definitions is not a flag day.
+LEGACY_SCOPE_FALLBACK = {
+    SCOPE_FACTOR_WRITE: SCOPE_REGISTER,
+    SCOPE_STRATEGY_WRITE: SCOPE_REGISTER,
+    SCOPE_BACKTEST_RUN: SCOPE_REGISTER,
+    SCOPE_INDICATOR_WRITE: SCOPE_REGISTER,
+}
 
 
 def hash_token(token: str) -> str:
@@ -59,18 +82,31 @@ def generate_token() -> str:
 
 
 def is_required() -> bool:
-    """Whether the middleware actively rejects anonymous requests."""
-    return os.environ.get("REQUIRE_API_TOKEN", "false").lower() in ("true", "1", "yes")
+    """Whether the middleware actively rejects anonymous requests.
+
+    Any configured token path (``REQUIRE_API_TOKEN`` or a non-empty
+    ``ALPHAFORGE_API_TOKEN``) fails closed; leaving a token in the environment
+    must never silently disable authentication.
+    """
+    flag = os.environ.get("REQUIRE_API_TOKEN", "false").lower() in ("true", "1", "yes")
+    return flag or bool(dev_token_from_env())
 
 
 def is_enabled() -> bool:
     """Whether any auth path is active (REQUIRE_API_TOKEN on OR ALPHAFORGE_API_TOKEN set)."""
-    return is_required() or bool(os.environ.get("ALPHAFORGE_API_TOKEN"))
+    return is_required() or bool(dev_token_from_env())
 
 
 def dev_token_from_env() -> tuple[str, list[str]] | None:
-    """Resolve the single-token env var, if set."""
-    token = os.environ.get("ALPHAFORGE_API_TOKEN")
+    """Resolve the single-token env var (or a mounted secret file), if set."""
+    token = os.environ.get("ALPHAFORGE_API_TOKEN", "").strip()
+    if not token:
+        path = os.environ.get("ALPHAFORGE_API_TOKEN_FILE", "").strip()
+        if path:
+            try:
+                token = Path(path).read_text(encoding="utf-8").strip()
+            except OSError:
+                token = ""
     if not token:
         return None
     return token, list(ALL_SCOPES)
@@ -86,7 +122,14 @@ class TokenStore:
         self._lock = threading.Lock()
         self._last_seen: dict[str, float] = {}  # token_hash -> ts last written
 
-    def create(self, project_name: str, scopes: list[str], token_cleartext: str | None = None) -> dict:
+    def create(
+        self,
+        project_name: str,
+        scopes: list[str],
+        token_cleartext: str | None = None,
+        *,
+        expires_at: datetime | None = None,
+    ) -> dict:
         """Insert a token. Returns the row including the cleartext (only chance to see it)."""
         from backend.core.db import execute
 
@@ -94,9 +137,10 @@ class TokenStore:
         token_hash = hash_token(cleartext)
         now = datetime.now(UTC)
         execute(
-            "INSERT INTO api_tokens (token_hash, project_name, scopes, enabled, created_at) "
-            "VALUES (%s, %s, %s, TRUE, %s)",
-            (token_hash, project_name, scopes, now),
+            "INSERT INTO api_tokens "
+            "(token_hash, project_name, scopes, enabled, created_at, expires_at) "
+            "VALUES (%s, %s, %s, TRUE, %s, %s)",
+            (token_hash, project_name, scopes, now, expires_at),
         )
         return {
             "token": cleartext,
@@ -104,19 +148,23 @@ class TokenStore:
             "project_name": project_name,
             "scopes": scopes,
             "created_at": now.isoformat(),
+            "expires_at": expires_at.isoformat() if expires_at else None,
         }
 
     def lookup(self, token_cleartext: str) -> dict | None:
-        """Return the token row if the cleartext matches an enabled token, else None."""
+        """Return the token row if the cleartext matches an enabled, unexpired token."""
         from backend.core.db import execute_one
 
         token_hash = hash_token(token_cleartext)
         row = execute_one(
-            "SELECT token_hash, project_name, scopes, enabled FROM api_tokens "
+            "SELECT token_hash, project_name, scopes, enabled, expires_at FROM api_tokens "
             "WHERE token_hash = %s AND enabled = TRUE",
             (token_hash,),
         )
         if not row:
+            return None
+        expires_at = row.get("expires_at")
+        if expires_at is not None and expires_at <= datetime.now(UTC):
             return None
         if isinstance(row.get("scopes"), str):
             try:
@@ -177,7 +225,10 @@ class TokenIdentity:
         self.source = source  # "env" | "db" | "anonymous"
 
     def has_scope(self, scope: str) -> bool:
-        return scope in self.scopes
+        if scope in self.scopes:
+            return True
+        legacy = LEGACY_SCOPE_FALLBACK.get(scope)
+        return bool(legacy and legacy in self.scopes)
 
 
 def resolve_token(authorization: str | None) -> TokenIdentity:

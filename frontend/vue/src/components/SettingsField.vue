@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t } from '../i18n'
+
 defineOptions({ name: 'SettingsField' })
 
 const props = defineProps<{
@@ -26,7 +28,7 @@ function arrayText(v: unknown[]): string {
 
 <template>
   <div v-if="isGroup(model[field])" class="group">
-    <div class="group-title">{{ label }}</div>
+    <div class="group-title">{{ t(label) }}</div>
     <div class="group-grid">
       <SettingsField
         v-for="(_, key) in (model[field] as Record<string, any>)"
@@ -38,7 +40,7 @@ function arrayText(v: unknown[]): string {
     </div>
   </div>
   <label v-else class="field">
-    <span class="field-label">{{ label }}</span>
+    <span class="field-label">{{ t(label) }}</span>
     <input
       v-if="typeof model[field] === 'boolean'"
       type="checkbox"
@@ -76,8 +78,4 @@ function arrayText(v: unknown[]): string {
 .group-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 14px; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field-label { font-size: 11px; color: var(--text2); }
-.input {
-  padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--bg); color: var(--text); font-size: 12px; width: 100%;
-}
 </style>

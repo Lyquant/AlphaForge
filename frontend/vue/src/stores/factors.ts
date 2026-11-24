@@ -11,8 +11,6 @@ export interface FactorMetrics {
   n_libraries: number
 }
 
-const DETAIL_CONCURRENCY = 8
-
 export interface FactorFilters {
   q?: string
   status?: string[]
@@ -21,31 +19,47 @@ export interface FactorFilters {
   author?: string[]
   computation_cost_hint?: string[]
   license?: string[]
+  include_deleted?: boolean
   sort_by?: string
   sort_dir?: 'asc' | 'desc'
 }
 
-const PAGE_SIZE = 500
+export interface FactorPage {
+  limit?: number
+  offset?: number
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  market?: string
+  universe?: string
+}
 
 export const useFactorStore = defineStore('factors', () => {
   const factors = ref<FactorRow[]>([])
   const total = ref(0)
+  const authors = ref<string[]>([])
   const metrics = ref<Record<string, FactorMetrics>>({})
   const loading = ref(false)
+  const error = ref('')
   const hydrated = ref(false)
   const filters = ref<FactorFilters>({})
 
   const activeFactors = computed(() => factors.value.filter(f => f.status === 'active'))
   const categories = computed(() => [...new Set(factors.value.map(f => f.category).filter(Boolean))].sort())
 
-  async function load() {
+  /** Load one server page. IC columns are aggregated by the API for the
+   *  requested market/universe, so sorting by IC is consistent across pages. */
+  async function load(page: FactorPage = {}) {
     loading.value = true
+    error.value = ''
     try {
       const f = filters.value
       const resp = (await factorsApi.list({
-        limit: PAGE_SIZE,
-        sort_by: f.sort_by || 'factor_name',
-        sort_dir: f.sort_dir || 'asc',
+        limit: page.limit ?? 50,
+        offset: page.offset ?? 0,
+        sort_by: page.sort_by || f.sort_by || 'factor_name',
+        sort_dir: page.sort_dir || f.sort_dir || 'asc',
+        market: page.market || undefined,
+        universe: page.universe || undefined,
         q: f.q || undefined,
         status: f.status?.length ? f.status.join(',') : undefined,
         tier: f.tier?.length ? f.tier.join(',') : undefined,
@@ -53,58 +67,42 @@ export const useFactorStore = defineStore('factors', () => {
         author: f.author?.length ? f.author.join(',') : undefined,
         computation_cost_hint: f.computation_cost_hint?.length ? f.computation_cost_hint.join(',') : undefined,
         license: f.license?.length ? f.license.join(',') : undefined,
-      })) as { factors?: FactorRow[]; total?: number }
+        include_deleted: f.include_deleted,
+      })) as unknown as { factors?: FactorRow[]; total?: number; authors?: string[] }
       factors.value = resp.factors || []
-      total.value = resp.total || 0
-    } catch {
+      total.value = Number(resp.total || 0)
+      if (resp.authors) authors.value = resp.authors
+      const next: Record<string, FactorMetrics> = {}
+      for (const row of factors.value) {
+        if (row.ic_mean === undefined && row.ic_ir === undefined) continue
+        next[row.factor] = {
+          ic_mean: row.ic_mean ?? null,
+          ic_ir: row.ic_ir ?? null,
+          ic_positive_ratio: row.ic_positive_ratio ?? null,
+          best_ic: null,
+          n_libraries: 0,
+        }
+      }
+      metrics.value = next
+      hydrated.value = true
+    } catch (e: any) {
       factors.value = []
       total.value = 0
+      metrics.value = {}
+      error.value = e?.response?.data?.detail || 'Failed to load factors'
     } finally {
       loading.value = false
     }
   }
 
-  async function setFilters(next: Partial<FactorFilters>) {
+  /** Only assigns filters; the page owns reloading so it can keep its
+   *  current page size, sort and offset. */
+  function setFilters(next: Partial<FactorFilters>) {
     filters.value = { ...filters.value, ...next }
-    await load()
   }
 
-  /** Per-factor IC metrics live on the detail endpoint, so hydrate them in
-   *  bounded batches and let callers re-render as each one lands. */
-  async function hydrateMetrics(onEach?: (name: string) => void) {
-    hydrated.value = false
-    const names = factors.value.map(f => f.factor)
-    const queue = [...names]
-
-    async function worker() {
-      while (queue.length) {
-        const name = queue.shift()
-        if (!name || metrics.value[name]) continue
-        try {
-          const resp = (await factorsApi.detail(name)) as { ic_summary?: any }
-          const s = resp.ic_summary
-          metrics.value[name] = {
-            ic_mean: s?.ic_mean ?? null,
-            ic_ir: s?.ic_ir ?? null,
-            ic_positive_ratio: s?.hit_rate ?? null,
-            best_ic: s?.best_ic ?? null,
-            n_libraries: s?.n_libraries ?? 0,
-          }
-        } catch {
-          metrics.value[name] = { ic_mean: null, ic_ir: null, ic_positive_ratio: null, best_ic: null, n_libraries: 0 }
-        }
-        onEach?.(name)
-      }
-    }
-
-    await Promise.all(Array.from({ length: Math.min(DETAIL_CONCURRENCY, queue.length || 1) }, worker))
-    hydrated.value = true
-  }
-
-  async function refresh() {
-    metrics.value = {}
-    await load()
-    await hydrateMetrics()
+  async function refresh(market = '', universe = '', page: FactorPage = {}) {
+    await load({ ...page, market, universe })
   }
 
   async function toggleStatus(name: string) {
@@ -115,8 +113,8 @@ export const useFactorStore = defineStore('factors', () => {
     f.status = next
   }
 
-  /** Optimistic: the select shows the new tier immediately, and rolls back if the
-   *  request fails so the row never claims a tier the server didn't accept. */
+  /** Optimistic: the select shows the new tier immediately, and rolls back if
+   *  the request fails so the row never claims a tier the server didn't accept. */
   async function setTier(name: string, tier: string) {
     const f = factors.value.find(x => x.factor === name)
     if (!f || f.tier === tier) return
@@ -133,7 +131,30 @@ export const useFactorStore = defineStore('factors', () => {
   async function remove(name: string) {
     await factorsApi.remove(name, false)
     factors.value = factors.value.filter(f => f.factor !== name)
+    total.value = Math.max(0, total.value - 1)
   }
 
-  return { factors, total, metrics, loading, hydrated, filters, activeFactors, categories, load, hydrateMetrics, refresh, setFilters, toggleStatus, setTier, remove }
+  async function restore(name: string) {
+    await factorsApi.undoDelete(name)
+  }
+
+  return {
+    factors,
+    total,
+    authors,
+    metrics,
+    loading,
+    error,
+    hydrated,
+    filters,
+    activeFactors,
+    categories,
+    load,
+    refresh,
+    setFilters,
+    toggleStatus,
+    setTier,
+    remove,
+    restore,
+  }
 })

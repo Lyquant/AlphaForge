@@ -166,7 +166,7 @@ class TestScopeBehavior:
             },
         )
         assert r.status_code == 403
-        assert "register" in r.json()["detail"]
+        assert "factor:write" in r.json()["detail"]
         assert "token_test_ro_bot" in r.json()["detail"]
 
 

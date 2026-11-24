@@ -234,10 +234,10 @@ CATALOG: tuple[Indicator, ...] = (
         key="atr",
         label="ATR",
         category=VOLATILITY,
-        description="Average true range with Wilder smoothing.",
+        description="Average true range with Wilder smoothing, seeded by the first N-bar mean.",
         params=(_window(default=14, minimum=2, maximum=250),),
         outputs=("atr",),
-        formula="TR = MAX(H-L, |H-REF(C,1)|, |L-REF(C,1)|); ATR = SMA(TR, N)",
+        formula="TR = MAX(H-L, |H-REF(C,1)|, |L-REF(C,1)|); ATR = Wilder(TR, N), seeded with SMA(TR, N)",
     ),
     Indicator(
         key="std",

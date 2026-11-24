@@ -26,6 +26,14 @@ export interface FactorRow {
   computation_cost_hint?: 'low' | 'medium' | 'high'
   license?: 'internal' | 'research' | 'third_party'
   created_at: string | null
+  deleted_at?: string | null
+  ic_mean?: number | null
+  ic_std?: number | null
+  ic_ir?: number | null
+  ic_positive_ratio?: number | null
+  date_count?: number | null
+  symbol_count?: number | null
+  computed_at?: string | null
 }
 
 export interface FactorMetrics {
@@ -116,6 +124,8 @@ export interface ComputeState {
 
 export interface MonitoringRow {
   factor_name: string
+  market?: string
+  universe?: string
   stock_pool?: string
   check_date: string | null
   status: string
@@ -128,6 +138,8 @@ export interface MonitoringRow {
 export interface AlertRow {
   id: number
   factor_name: string
+  market?: string
+  universe?: string
   alert_type: string
   severity: string
   message: string
@@ -291,6 +303,7 @@ export interface IndicatorDef {
   panel: string
   formula: string
   defaults: Record<string, number>
+  custom?: boolean
 }
 
 export interface IndicatorSymbol {
@@ -298,4 +311,63 @@ export interface IndicatorSymbol {
   symbol: string
   name: string
   industry: string
+}
+
+export type LineStyle = 'solid' | 'dashed' | 'dotted'
+
+export interface ActiveIndicator {
+  id: string
+  key: string
+  params: Record<string, number>
+  color: string
+  visible: boolean
+  panel: 'overlay' | 'subpanel'
+  lineWidth?: number
+  lineStyle?: LineStyle
+  opacity?: number
+  precision?: number | null
+  /** Empty means visible on every timeframe. */
+  timeframes?: string[]
+  outputColors?: Record<string, string>
+}
+
+export interface ChartMarker {
+  date: string
+  side: 'buy' | 'sell'
+  price: number
+  shares: number
+  reason?: string
+}
+
+export interface ChartEquityPoint {
+  date: string
+  equity: number
+  benchmark: number | null
+}
+
+export interface ChartStrategy {
+  id: string
+  runId: string
+  sourceId: string
+  strategyName: string
+  runName: string
+  market: string
+  interval: string
+  color: string
+  visible: boolean
+  markers: ChartMarker[]
+  equity: ChartEquityPoint[]
+  metrics: Record<string, number | null>
+  status: 'ready' | 'loading' | 'error'
+  error?: string
+}
+
+export interface SavedChartStrategy {
+  runId: string
+  sourceId: string
+  strategyName: string
+  runName: string
+  market: string
+  color: string
+  visible: boolean
 }

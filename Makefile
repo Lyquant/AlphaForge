@@ -42,9 +42,11 @@ dev-backend:
 seed:
 	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m backend.factors.seed
 
-CSI300_FILE ?= /Users/lx/quant/Qlib/data/qlib_cn/instruments/csi300.txt
+# Path to a tab-separated csi300 instruments file (ts_code, in_date, out_date).
+CSI300_FILE ?=
 
 seed-membership:
+	@test -n "$(CSI300_FILE)" || { echo 'error: set CSI300_FILE=/path/to/csi300.txt'; exit 1; }
 	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) scripts/seed_market_membership.py \
 		--csi300 "$(CSI300_FILE)"
 
@@ -64,11 +66,24 @@ check: lint typecheck
 
 # ── Tests ──
 
+MARKET_DATABASE_URL ?= postgresql://localhost:5432/qlib_cn
+
 test:
-	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" $(PY) -m pytest
+	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
+		MARKET_DATABASE_URL="$${MARKET_DATABASE_URL:-postgresql://localhost:5432/qlib_cn}" \
+		$(PY) -m pytest
+
+test-ci:
+	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
+		$(PY) -m pytest \
+		--ignore=backend/factors/tests/test_engine_integration.py \
+		--ignore=backend/trading/tests/test_plans.py \
+		--ignore=backend/indicators/tests/test_alerts.py \
+		--ignore=backend/backtest/tests/test_worker.py
 
 test-cov:
 	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
+		MARKET_DATABASE_URL="$${MARKET_DATABASE_URL:-postgresql://localhost:5432/qlib_cn}" \
 		$(PY) -m pytest --cov=backend --cov-report=term-missing
 
 # Numeric parity against a pyqlib oracle (pyqlib is not a service dependency).
@@ -90,3 +105,6 @@ clean:
 	find . -type d -name .pytest_cache -exec rm -rf {} + 2>/dev/null || true
 	find . -type f -name '*.pyc' -delete 2>/dev/null || true
 	rm -rf .coverage htmlcov/
+
+lock:
+	.venv/bin/pip freeze | grep -v "^-e" > requirements.lock

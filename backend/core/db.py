@@ -97,6 +97,23 @@ def init_pool() -> None:
     _get_pool()
 
 
+def pool_stats() -> dict:
+    """Pool gauges for /metrics; empty when the pool is not open."""
+    pool = _pool
+    if pool is None:
+        return {}
+    try:
+        stats = pool.get_stats()
+    except Exception:
+        return {}
+    return {
+        "size": int(getattr(stats, "pool_size", 0) or 0),
+        "available": int(getattr(stats, "pool_available", 0) or 0),
+        "waiting": int(getattr(stats, "requests_waiting", 0) or 0),
+        "errors": int(getattr(stats, "requests_errors", 0) or 0),
+    }
+
+
 @contextmanager
 def _connection() -> Iterator[Connection]:
     """Yield the active transaction connection, or borrow one from the pool."""
@@ -294,6 +311,9 @@ def init_schema() -> bool:
         with transaction() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SCHEMA_LOCK_ID,))
             conn.execute(ddl)
+            from backend.core.schema_version import record_version
+
+            record_version()
         logger.info("PostgreSQL schema initialized")
         return True
     except Exception as exc:

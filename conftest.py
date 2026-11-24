@@ -14,6 +14,10 @@ TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql://localhost:5432/alphaforge_test"
 )
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["SEED_DEFAULT_QUOTE_FEEDS"] = "false"
+os.environ["SEED_DEFAULT_HISTORY_FEEDS"] = "false"
+os.environ["INDICATOR_ALERT_SCHEDULER_SECONDS"] = "0"
+os.environ["RETENTION_ENABLED"] = "false"
 
 _db_name = urlparse(TEST_DATABASE_URL).path.lstrip("/")
 if not _db_name.endswith("_test"):
@@ -26,10 +30,17 @@ _TRUNCATE_TABLES = (
     "data_sync_state, data_sync_runs, "
     "factor_analysis_cache, factor_ic_timeseries, factor_ic_metrics, factor_change_log, factor_alerts, "
     "factor_monitoring_log, monitoring_schedules, factor_filter_presets, "
-    "factor_favorites, factor_registry, system_settings, api_tokens, "
-    "backtest_equity, backtest_trades, backtest_runs, "
+    "factor_favorites, factor_pool_versions, factor_pool_members, factor_pools, "
+    "factor_registry, system_settings, api_tokens, "
+    "strategy_portfolio_members, strategy_portfolios, backtest_equity, backtest_trades, backtest_runs, "
     "trade_orders, trade_positions, trade_audit, trade_accounts, strategies, broker_accounts, "
-    "market_bars, market_instruments, market_universes"
+    "market_bars, market_instruments, market_universes, quote_feeds, history_feeds, custom_indicators, "
+    "strategy_source_versions, strategy_logs, strategy_notifications, "
+    "strategy_equity_snapshots, watchlist, indicator_alerts, indicator_alert_events, "
+    "rebalance_plans, idempotency_keys, position_reservations, event_log, "
+    "worker_heartbeats, rate_limit_counters, "
+    "strategy_instances, trade_order_intents, trade_fills, strategy_positions, "
+    "custom_indicator_versions, rebalance_plan_orders"
 )
 
 
@@ -51,8 +62,15 @@ def _clean_tables(_database_schema):
     from backend.markets import bars, universes
 
     execute(f"TRUNCATE {_TRUNCATE_TABLES} RESTART IDENTITY CASCADE")
+    from backend.core import ratelimit
+
+    ratelimit.reset()
     # The bar/universe caches outlive a truncate; a stale date would leak
     # between tests.
     for module in (bars, panel, universes):
         module.clear_cache()
     yield
+    from backend.core import worker
+
+    # Inline jobs run in background threads; truncating under them would race.
+    worker.wait_idle(timeout=120)

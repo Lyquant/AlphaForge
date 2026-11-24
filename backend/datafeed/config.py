@@ -1,8 +1,8 @@
 """Runtime settings for the data module.
 
 Values live in the `system_settings` table under the `data` key, with code
-defaults as fallback (same pattern as `factors/config.py`). Secrets never
-live here — tokens stay in the environment.
+defaults as fallback. Secrets never live here — tokens stay in the
+environment.
 """
 
 from __future__ import annotations

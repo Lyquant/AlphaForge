@@ -9,8 +9,11 @@ import shutil
 import sys
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
+
+from backend.auth_tokens import SCOPE_READ, SCOPE_REGISTER, require_scope
 
 logger = logging.getLogger(__name__)
 
@@ -142,9 +145,25 @@ async def system_resources():
     )
 
 
-@router.post("/migrate")
+@router.get("/metrics", dependencies=[Depends(require_scope(SCOPE_READ))])
+def metrics():
+    from backend.core.metrics import render
+
+    return PlainTextResponse(render(), media_type="text/plain; version=0.0.4")
+
+
+@router.post("/migrate", dependencies=[Depends(require_scope(SCOPE_REGISTER))])
 async def run_migrations():
-    """Apply the PostgreSQL schema (idempotent)."""
+    """Apply the PostgreSQL schema (idempotent). Disabled outside dev by default."""
+    from backend.core.config import app_env
+
+    if app_env() in ("prod", "production", "staging") and os.getenv(
+        "ALLOW_REMOTE_MIGRATE", "false"
+    ).lower() not in ("1", "true", "yes"):
+        raise HTTPException(
+            status_code=403,
+            detail="remote migration is disabled outside dev; run scripts/migrate.py",
+        )
     try:
         from backend.core.db import init_schema
 

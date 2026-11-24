@@ -5,7 +5,7 @@
 ## 定位
 
 - **因子库 = 表达式字符串的注册中心**：所有挖掘侧产物最终落到一条表达式字符串；AlphaGen 等的树/算子先在源头翻译，再传进来
-- **不依赖 pyqlib**：表达式解析与求值在 `backend/factors/engine/` 内实现；A 股日线读外部只读库 `qlib_cn.daily_bar`，其他市场读本库 `market_bars`
+- **不依赖 pyqlib**：表达式解析与求值在 `backend/factors/engine/` 内实现；A 股日线读行情库的 `daily_bar`，其他市场读本库 `market_bars`
 - **market = 资产类别，universe = 股票池**：`MarketSpec` 集中定义手数、T+1、涨跌停、成本与年化天数，策略/回测/交易共用
 - **两种 IC 来源**：本地计算（Compute 按钮 / `POST /compute`）或挖掘侧推送（`PUT /{name}/ic`），两者写入同一张 IC 表
 - **跨项目身份**：每个调用方持一个 API token，scope 控制能 register / ingest / read / data / trade
@@ -29,7 +29,7 @@
                 │ metadata + IC            │ read-only bars
                 ▼                          ▼
 ┌──────────────────────────┐   ┌──────────────────────────┐
-│ alphaforge (PostgreSQL)  │   │ qlib_cn (PostgreSQL)     │
+│ alphaforge (PostgreSQL)  │   │ market (PostgreSQL)      │
 │ factors, IC, jobs        │   │ daily_bar, stock_basic   │
 └──────────────────────────┘   └──────────────────────────┘
 ```
@@ -38,7 +38,7 @@
 
 | market | 显示名 | 来源 | 状态 |
 |---|---|---|---|
-| `cn_a` | CNStock | 外部只读 `qlib_cn.daily_bar`（17 个后复权字段） | 已接入 |
+| `cn_a` | CNStock | 行情库 `daily_bar`（17 个后复权字段） | 已接入 |
 | `us` | USStock | 本库 `market_bars`（Eastmoney 日线） | 可同步 |
 | `forex` | Forex | 本库 `market_bars`（Eastmoney） | 可同步 |
 | `futures` | Futures | 本库 `market_bars`（COMEX / NYMEX / CBOT 连续合约） | 可同步 |
@@ -58,15 +58,14 @@
 
 | 模块 | 页面 | 状态 | 后端 |
 |---|---|---|---|
+| Markets | Chart（多指标图表工作台）、Screener、Watchlist、Instrument coverage | 已实现 | `backend/markets/`、`backend/indicators/` |
 | Factors | Factors、因子健康 | 已实现 | `backend/factors/` |
-| Data | Data | 已实现 | `backend/datafeed/`、`backend/markets/` |
-| Indicators | Indicators | 已实现 | `backend/indicators/` |
 | Strategies | Strategies | 已实现 | `backend/strategies/` |
 | Backtest | Backtest | 已实现 | `backend/backtest/` |
 | Trading | Trading | 已实现（模拟盘） | `backend/trading/` |
 | Settings | Settings、Accounts | 已实现 | `backend/system/`、`backend/trading/brokers.py` |
 
-- **Indicators**：技术指标库（MA/EMA/WMA/BOLL/MACD/RSI/KDJ/WR/CCI/ROC/PSY/MFI/BIAS/ATR/STD/OBV/量能均线），选指标 + 选标的 + 调参 → K 线与指标同图。指标定义在 `catalog.py` 里声明式维护，页面据此自动生成参数表单。
+- **Markets**：图表工作台（TradingView 式）——多指标叠加、多副图、周期切换、回放、实时行情、买卖点/策略叠加；指标库（MA/EMA/WMA/BOLL/MACD/RSI/KDJ/WR/CCI/ROC/PSY/MFI/BIAS/ATR/STD/OBV/量能均线）从图表内打开，指标定义在 `catalog.py` 里声明式维护，页面据此自动生成参数表单。Screener、Watchlist、Instrument coverage 是同一模块的其他页面。
 - **Strategies**：把一条因子表达式变成持仓规则（跨截面 top-N/分位选股、等权/分数/逆波动加权、单票上限、流动性过滤、涨跌停不可买、佣金/印花税/滑点）。一份定义同时给回测与交易用。
 - **Backtest**：日频回放，信号在调仓日收盘读、次一交易日开盘成交；整手 100、T+1、±10% 涨跌停、停牌、现金约束全部执行；输出净值/回撤曲线、指标卡（Sharpe、最大回撤、CAGR、胜率、Alpha）与逐笔交易（含未成交及原因）。
 - **Trading**：模拟盘。按最新收盘价把账户调到策略目标权重，单笔金额与持仓数有上限，每个决策写审计日志；成交用不复权价，因为那才是券商报价。接真实券商前必须先积累模拟盘记录。
@@ -84,9 +83,9 @@ make db-init                       # 建表（幂等）
 make seed                          # 注册 Alpha158 demo 表达式（幂等）
 
 # 行情库：应用角色只读
-psql qlib_cn -c 'GRANT SELECT ON public.daily_bar, public.stock_basic, public.index_bar TO alphaforge;'
-export MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/qlib_cn
-make seed-membership               # 导入 csi300 篮子（一次性，幂等）
+psql alphaforge_market -c 'GRANT SELECT ON public.daily_bar, public.stock_basic, public.index_bar TO alphaforge;'
+export MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/alphaforge_market
+make seed-membership CSI300_FILE=/path/to/csi300.txt   # 导入 csi300 篮子（一次性，幂等）
 
 make dev-backend                   # :8200
 cd frontend/vue && npm install && npm run dev   # :3001
@@ -96,17 +95,17 @@ cd frontend/vue && npm install && npm run dev   # :3001
 
 ### 服务器直接部署
 
-服务器上装好 Python 3.11、Node.js 与 PostgreSQL，然后：
+服务器上装好 Python 3.11+（CPython 3.14 已验证可通过依赖解析）、Node.js 与 PostgreSQL，然后：
 
 ```bash
 git clone <repo> /opt/alphaforge && cd /opt/alphaforge
 
-python3.11 -m venv .venv
+python3 -m venv .venv
 .venv/bin/pip install -e .
 
 createdb alphaforge
 export DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/alphaforge
-export MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/qlib_cn
+export MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/alphaforge_market
 PYTHONPATH=. .venv/bin/python -c "from backend.core.db import init_schema; raise SystemExit(0 if init_schema() else 1)"
 PYTHONPATH=. .venv/bin/python scripts/seed_market_membership.py --csi300 /path/to/csi300.txt
 
@@ -119,35 +118,32 @@ cd frontend/vue && npm ci && npm run build && cd ../..
 GRANT SELECT ON public.daily_bar, public.stock_basic, public.index_bar TO alphaforge;
 ```
 
-用 systemd 托管（示例，按实际路径与用户调整）：
-
-```ini
-# /etc/systemd/system/alphaforge.service
-[Unit]
-Description=AlphaForge
-After=network.target postgresql.service
-
-[Service]
-WorkingDirectory=/opt/alphaforge
-Environment=DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/alphaforge
-Environment=MARKET_DATABASE_URL=postgresql://alphaforge:<password>@localhost:5432/qlib_cn
-Environment=REQUIRE_API_TOKEN=true
-Environment=LOG_FORMAT=json
-ExecStart=/opt/alphaforge/.venv/bin/uvicorn backend.dashboard.app:app \
-    --host 0.0.0.0 --port 8200 --workers 2
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
+生产部署使用仓库自带的 systemd 单元与运维手册（API、外部 worker、每日备份）：
 
 ```bash
+cp prod.env.example /etc/alphaforge/alphaforge.env   # 填入真实值，chmod 600
+cp deploy/alphaforge-api.service deploy/alphaforge-worker.service \
+   deploy/alphaforge-worker-aux.service /etc/systemd/system/
+cp deploy/alphaforge-backup.* /etc/systemd/system/
+
+.venv/bin/python scripts/migrate.py                  # 显式迁移步骤
 systemctl daemon-reload
-systemctl enable --now alphaforge
-systemctl status alphaforge
+systemctl enable --now alphaforge-api alphaforge-worker alphaforge-worker-aux alphaforge-backup.timer
+curl -fsS http://127.0.0.1:8200/health/ready
 ```
 
-FastAPI 会自动把 `frontend/vue/dist` 作为 SPA 提供，无需单独的 nginx（需要反向代理/HTTPS 时再加）。数据库迁移在启动时自动完成，多 worker 由 advisory lock 串行化。
+回测并发由 worker 进程数决定：按 CPU 复制 `alphaforge-worker.service`
+（或直接多起 `scripts/run_worker.py --types backtest`）。同步、指标预警与策略
+预览由 `alphaforge-worker-aux.service` 承担；模拟盘 tick 由
+`scripts/run_trader.py` 入队、worker 执行。任务进度、日志、取消与批次在
+`/tasks` 页面或 `GET /api/jobs` 查看。
+
+监控与告警：`/health/ready`（DB、schema 版本、行情库、worker 心跳）、
+`/api/system/metrics`（Prometheus 文本）、JSON 日志带 `request_id`。
+备份/RPO/RTO、恢复演练、token 轮换、限流与保留策略见
+[`docs/PRODUCTION.md`](docs/PRODUCTION.md)。
+
+FastAPI 会自动把 `frontend/vue/dist` 作为 SPA 提供，无需单独的 nginx（需要反向代理/HTTPS 时再加）。数据库迁移在启动时自动完成，多 worker 由 advisory lock 串行化；生产建议用 `scripts/migrate.py` 作为显式发布步骤。
 
 发放第一个 token：
 
@@ -186,7 +182,9 @@ DATABASE_URL=... PYTHONPATH=. .venv/bin/python scripts/mint_token.py research-bo
 | `/api/backtest/runs` | GET | 回测历史 | read |
 | `/api/backtest/run` | POST | 触发回测（后台作业） | register |
 | `/api/backtest/runs/{id}` | GET | 净值、交易与指标 | read |
-| `/api/backtest/cancel` | POST | 取消回测（只取消回测 lane） | register |
+| `/api/backtest/cancel` | POST | 取消回测任务（可指定 job_id） | register |
+| `/api/backtest/batch` | POST | 参数网格批量回测 | register |
+| `/api/jobs` | GET | 跨模块任务列表 / 进度 / 日志 / 取消重试 | read / register |
 | `/api/trading/accounts` | GET / POST | 账户列表 / 新建 | read / trade |
 | `/api/trading/accounts/{id}` | GET / PATCH / DELETE | 账户快照 / 改状态 / 删除 | read / trade |
 | `/api/trading/accounts/{id}/run` | POST | 执行一次调仓 | trade |
@@ -265,15 +263,15 @@ curl 'localhost:8200/api/factor/a158_KMID/decay-history?market=csi300'
 
 - **目录即 TuShare 镜像**：每个 dataset 对应一个 TuShare 接口（表名、字段名一致），按 2000 积分档设计；现在由 BaoStock 供数，日后切 TuShare 只换 provider、不改表结构。目录里标出 `ready / pending / blocked`，没有等价数据源的（如 PIT 指数成分）一律 blocked，不用静态文件冒充。
 - **口径唯一**：`datafeed/fields.py` 是 17 个后复权字段与复权链的唯一实现（从 Qlib 项目逐字移植）。
-- **两条链路**：镜像层（TuShare 形状的原始表）→ 派生层（`qlib_cn.daily_bar` 的 17 字段后复权价，供因子引擎与 `.bin` 导出器消费）。
+- **两条链路**：镜像层（TuShare 形状的原始表）→ 派生层（`daily_bar` 的 17 字段后复权价，供因子引擎与 `.bin` 导出器消费）。
 - **自带调度**：AlphaForge 的调度线程每日跑一次（默认 18:20），主源 BaoStock、失败回退 TuShare；任务状态与 compute 共用同一套作业机制。
 - **写身份分离**：应用对行情库保持只读，同步作业可用 `DATA_WRITE_DATABASE_URL` 指向有写权限的账号。
 
 ```bash
 # 只读连接（应用）
-export MARKET_DATABASE_URL=postgresql://alphaforge:...@localhost:5432/qlib_cn
+export MARKET_DATABASE_URL=postgresql://alphaforge:...@localhost:5432/alphaforge_market
 # 写连接（同步作业，可选；不给就用应用账号）
-export DATA_WRITE_DATABASE_URL='postgresql://lx@/qlib_cn?host=/tmp'
+export DATA_WRITE_DATABASE_URL='postgresql://lx@/alphaforge_market?host=/tmp'
 ```
 
 页面上 **Bootstrap schema** 建镜像表（需要目标库 CREATE 权限），**Sync now** 立即跑一次。
@@ -339,7 +337,7 @@ backend/
 ├── system/              # 健康 / 设置
 └── dashboard/app.py     # FastAPI 入口
 
-frontend/vue/src/views/   # 页面：Factors / 因子健康 / Data / Indicators / Strategies / Backtest / Trading / Settings
+frontend/vue/src/views/   # 页面：Markets（图表/选股/自选/覆盖）/ Factors / Strategies / Trading / Tasks / Settings
 
 examples/alphagpt_client.py   # 参考客户端
 scripts/mint_token.py         # 发放 API token
@@ -360,7 +358,9 @@ make lint            # ruff（backend + scripts）
 make format          # ruff format + fix
 make typecheck       # mypy
 make check           # lint + typecheck
-make test            # pytest（需要 alphaforge_test 库）
+make test            # pytest（需要 alphaforge_test + 行情库）
+make test-ci         # 不依赖行情库的单元测试子集（CI 使用）
+make lock            # 重新生成 requirements.lock
 make test-parity     # 与 pyqlib 对拍（需要 Qlib venv）
 make clean
 ```

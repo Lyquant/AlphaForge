@@ -162,3 +162,61 @@ def test_mfi_between_zero_and_hundred(bars):
 def test_empty_frame_returns_empty_series():
     out = compute.compute("ma", pd.DataFrame())
     assert len(out["ma"]) == 0
+
+
+def _frame_from_close(close: np.ndarray, volume: np.ndarray | None = None) -> pd.DataFrame:
+    n = len(close)
+    if volume is None:
+        volume = np.full(n, 1000.0)
+    return pd.DataFrame(
+        {
+            "open": close,
+            "high": close,
+            "low": close,
+            "close": close,
+            "volume": volume,
+            "amount": close * volume,
+        },
+        index=pd.date_range("2025-01-01", periods=n, freq="B"),
+    )
+
+
+def test_rsi_is_100_when_there_are_no_losses():
+    frame = _frame_from_close(np.arange(10.0, 40.0))
+    rsi = compute.compute("rsi", frame, {"window": 14})["rsi"]
+    assert not rsi.iloc[1:].isna().any()
+    assert rsi.iloc[-1] == pytest.approx(100.0)
+
+
+def test_mfi_is_100_when_there_is_no_negative_flow():
+    frame = _frame_from_close(np.arange(10.0, 40.0))
+    mfi = compute.compute("mfi", frame, {"window": 14})["mfi"]
+    assert mfi.iloc[-1] == pytest.approx(100.0)
+
+
+def test_kdj_is_neutral_on_a_flat_series():
+    frame = _frame_from_close(np.full(20, 10.0))
+    out = compute.compute("kdj", frame, {"n": 9, "k_period": 3, "d_period": 3})
+    assert out["k"].iloc[-1] == pytest.approx(50.0)
+    assert out["d"].iloc[-1] == pytest.approx(50.0)
+    assert out["j"].iloc[-1] == pytest.approx(50.0)
+
+
+def test_atr_uses_the_classic_wilder_seed():
+    n = 14
+    close = np.full(30, 10.0)
+    frame = pd.DataFrame(
+        {
+            "open": close,
+            "high": np.full(30, 11.0),
+            "low": np.full(30, 9.0),
+            "close": close,
+            "volume": np.full(30, 1000.0),
+            "amount": close * 1000.0,
+        },
+        index=pd.date_range("2025-01-01", periods=30, freq="B"),
+    )
+    atr = compute.compute("atr", frame, {"window": n})["atr"]
+    assert atr.iloc[: n - 1].isna().all()
+    assert atr.iloc[n - 1] == pytest.approx(2.0)
+    assert atr.iloc[-1] == pytest.approx(2.0)
