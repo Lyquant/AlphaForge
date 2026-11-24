@@ -81,9 +81,11 @@ def _wma(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     n = int(p["window"])
     weights = np.arange(1, n + 1, dtype=float)
     weights /= weights.sum()
-    return {"wma": frame["close"].rolling(n, min_periods=n).apply(
-        lambda x: float(np.dot(x, weights)), raw=True
-    )}
+    return {
+        "wma": frame["close"]
+        .rolling(n, min_periods=n)
+        .apply(lambda x: float(np.dot(x, weights)), raw=True)
+    }
 
 
 def _boll(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
@@ -211,6 +213,586 @@ def _vol_ma(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     return {"vol_ma": frame["volume"].rolling(n, min_periods=n).mean()}
 
 
+# ── shared building blocks ─────────────────────────────────────────────
+
+
+def _wma_series(series: pd.Series, n: int, *, min_periods: int | None = None) -> pd.Series:
+    n = max(1, int(n))
+    weights = np.arange(1, n + 1, dtype=float)
+    weights /= weights.sum()
+    return series.rolling(n, min_periods=min_periods or n).apply(
+        lambda x: float(np.dot(x, weights)), raw=True
+    )
+
+
+def _atr_series(frame: pd.DataFrame, n: int) -> pd.Series:
+    return _wilder(_true_range(frame), n)
+
+
+def _clv(frame: pd.DataFrame) -> pd.Series:
+    rng = (frame["high"] - frame["low"]).replace(0.0, np.nan)
+    return ((frame["close"] - frame["low"]) - (frame["high"] - frame["close"])) / rng
+
+
+def _linreg_last(values: np.ndarray) -> float:
+    if np.isnan(values).any():
+        return np.nan
+    x = np.arange(len(values), dtype=float)
+    slope, intercept = np.polyfit(x, values, 1)
+    return float(slope * (len(values) - 1) + intercept)
+
+
+# ── trend ──────────────────────────────────────────────────────────────
+
+
+def _supertrend(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    mult = float(p["multiplier"])
+    hl2 = (frame["high"] + frame["low"]) / 2.0
+    atr = _atr_series(frame, n)
+    close = frame["close"].to_numpy(dtype=float)
+    upper = (hl2 + mult * atr).to_numpy(dtype=float)
+    lower = (hl2 - mult * atr).to_numpy(dtype=float)
+    size = len(frame)
+    final_upper = upper.copy()
+    final_lower = lower.copy()
+    trend = np.ones(size, dtype=float)
+    line = np.full(size, np.nan)
+    for i in range(1, size):
+        if close[i - 1] <= final_upper[i - 1]:
+            final_upper[i] = min(upper[i], final_upper[i - 1])
+        if close[i - 1] >= final_lower[i - 1]:
+            final_lower[i] = max(lower[i], final_lower[i - 1])
+        if close[i] > final_upper[i]:
+            trend[i] = 1.0
+        elif close[i] < final_lower[i]:
+            trend[i] = -1.0
+        else:
+            trend[i] = trend[i - 1]
+            if trend[i] > 0:
+                final_lower[i] = max(final_lower[i], final_lower[i - 1])
+            else:
+                final_upper[i] = min(final_upper[i], final_upper[i - 1])
+        line[i] = final_lower[i] if trend[i] > 0 else final_upper[i]
+    return {
+        "supertrend": pd.Series(line, index=frame.index),
+        "direction": pd.Series(trend, index=frame.index),
+    }
+
+
+def _psar(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    step = float(p["step"])
+    max_step = float(p["max_step"])
+    high = frame["high"].to_numpy(dtype=float)
+    low = frame["low"].to_numpy(dtype=float)
+    size = len(frame)
+    out = np.full(size, np.nan)
+    if size < 2:
+        return {"psar": pd.Series(out, index=frame.index)}
+    bull = high[1] >= high[0]
+    af = step
+    extreme = high[1] if bull else low[1]
+    sar = low[0] if bull else high[0]
+    out[1] = sar
+    for i in range(2, size):
+        sar = sar + af * (extreme - sar)
+        if bull:
+            sar = min(sar, low[i - 1], low[i - 2])
+            if high[i] > extreme:
+                extreme = high[i]
+                af = min(af + step, max_step)
+            if low[i] < sar:
+                bull = False
+                sar = extreme
+                extreme = low[i]
+                af = step
+        else:
+            sar = max(sar, high[i - 1], high[i - 2])
+            if low[i] < extreme:
+                extreme = low[i]
+                af = min(af + step, max_step)
+            if high[i] > sar:
+                bull = True
+                sar = extreme
+                extreme = high[i]
+                af = step
+        out[i] = sar
+    return {"psar": pd.Series(out, index=frame.index)}
+
+
+def _ichimoku(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    high = frame["high"]
+    low = frame["low"]
+
+    def midline(n: int) -> pd.Series:
+        return (high.rolling(n, min_periods=n).max() + low.rolling(n, min_periods=n).min()) / 2.0
+
+    tenkan = midline(int(p["tenkan"]))
+    kijun = midline(int(p["kijun"]))
+    return {
+        "tenkan": tenkan,
+        "kijun": kijun,
+        "senkou_a": (tenkan + kijun) / 2.0,
+        "senkou_b": midline(int(p["senkou"])),
+        "chikou": frame["close"],
+    }
+
+
+def _donchian(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    upper = frame["high"].rolling(n, min_periods=n).max()
+    lower = frame["low"].rolling(n, min_periods=n).min()
+    return {"upper": upper, "middle": (upper + lower) / 2.0, "lower": lower}
+
+
+def _keltner(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    atr_n = int(p["atr_window"])
+    mult = float(p["multiplier"])
+    middle = frame["close"].ewm(span=n, adjust=False).mean()
+    atr = _atr_series(frame, atr_n)
+    return {"upper": middle + mult * atr, "middle": middle, "lower": middle - mult * atr}
+
+
+def _vwap(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    typical = _typical_price(frame)
+    volume = frame["volume"].fillna(0.0)
+    pv = (typical * volume).rolling(n, min_periods=n).sum()
+    vol = volume.rolling(n, min_periods=n).sum().replace(0.0, np.nan)
+    return {"vwap": pv / vol}
+
+
+def _dema(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    first = frame["close"].ewm(span=n, adjust=False).mean()
+    second = first.ewm(span=n, adjust=False).mean()
+    return {"dema": 2.0 * first - second}
+
+
+def _tema(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    first = frame["close"].ewm(span=n, adjust=False).mean()
+    second = first.ewm(span=n, adjust=False).mean()
+    third = second.ewm(span=n, adjust=False).mean()
+    return {"tema": 3.0 * first - 3.0 * second + third}
+
+
+def _hma(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    half = max(1, n // 2)
+    root = max(1, int(round(np.sqrt(n))))
+    raw = 2.0 * _wma_series(frame["close"], half) - _wma_series(frame["close"], n)
+    return {"hma": _wma_series(raw, root)}
+
+
+def _vwma(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    volume = frame["volume"].fillna(0.0)
+    pv = (frame["close"] * volume).rolling(n, min_periods=n).sum()
+    vol = volume.rolling(n, min_periods=n).sum().replace(0.0, np.nan)
+    return {"vwma": pv / vol}
+
+
+# ── momentum ───────────────────────────────────────────────────────────
+
+
+def _adx(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    up = frame["high"].diff()
+    down = -frame["low"].diff()
+    plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=frame.index)
+    minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=frame.index)
+    atr = _atr_series(frame, n).replace(0.0, np.nan)
+    plus_di = 100.0 * _wilder(plus_dm, n) / atr
+    minus_di = 100.0 * _wilder(minus_dm, n) / atr
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0.0, np.nan)
+    return {"adx": _wilder(dx, n), "plus_di": plus_di, "minus_di": minus_di}
+
+
+def _stoch(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    k_period = int(p["k_period"])
+    d_period = int(p["d_period"])
+    highest = frame["high"].rolling(n, min_periods=n).max()
+    lowest = frame["low"].rolling(n, min_periods=n).min()
+    raw = (frame["close"] - lowest) / (highest - lowest).replace(0.0, np.nan) * 100.0
+    k = raw.rolling(k_period, min_periods=k_period).mean()
+    d = k.rolling(d_period, min_periods=d_period).mean()
+    return {"k": k, "d": d}
+
+
+def _cmo(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    delta = frame["close"].diff()
+    gain = delta.clip(lower=0.0).rolling(n, min_periods=n).sum()
+    loss = (-delta).clip(lower=0.0).rolling(n, min_periods=n).sum()
+    return {"cmo": 100.0 * (gain - loss) / (gain + loss).replace(0.0, np.nan)}
+
+
+def _tsi(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    long_n = int(p["long"])
+    short_n = int(p["short"])
+    momentum = frame["close"].diff()
+    smoothed = momentum.ewm(span=long_n, adjust=False).mean()
+    smoothed = smoothed.ewm(span=short_n, adjust=False).mean()
+    absolute = momentum.abs().ewm(span=long_n, adjust=False).mean()
+    absolute = absolute.ewm(span=short_n, adjust=False).mean()
+    return {"tsi": 100.0 * smoothed / absolute.replace(0.0, np.nan)}
+
+
+def _uo(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    w1, w2, w3 = int(p["window1"]), int(p["window2"]), int(p["window3"])
+    true_low = pd.concat([frame["low"], frame["close"].shift(1)], axis=1).min(axis=1)
+    buying_pressure = frame["close"] - true_low
+    true_range = _true_range(frame)
+
+    def average(n: int) -> pd.Series:
+        denominator = true_range.rolling(n, min_periods=n).sum().replace(0.0, np.nan)
+        return buying_pressure.rolling(n, min_periods=n).sum() / denominator
+
+    return {"uo": 100.0 * (4.0 * average(w1) + 2.0 * average(w2) + average(w3)) / 7.0}
+
+
+def _ao(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    fast, slow = int(p["fast"]), int(p["slow"])
+    median = (frame["high"] + frame["low"]) / 2.0
+    return {
+        "ao": median.rolling(fast, min_periods=fast).mean()
+        - median.rolling(slow, min_periods=slow).mean()
+    }
+
+
+def _dpo(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    average = frame["close"].rolling(n, min_periods=n).mean()
+    return {"dpo": frame["close"].shift(n // 2 + 1) - average}
+
+
+def _coppock(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    close = frame["close"]
+    legs = close.pct_change(int(p["roc1"])) + close.pct_change(int(p["roc2"]))
+    return {"coppock": _wma_series(legs * 100.0, int(p["window"]))}
+
+
+def _trix(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    first = frame["close"].ewm(span=n, adjust=False).mean()
+    second = first.ewm(span=n, adjust=False).mean()
+    third = second.ewm(span=n, adjust=False).mean()
+    return {"trix": 100.0 * third.pct_change(fill_method=None)}
+
+
+def _ppo(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    fast, slow, signal_n = int(p["fast"]), int(p["slow"]), int(p["signal"])
+    fast_ema = frame["close"].ewm(span=fast, adjust=False).mean()
+    slow_ema = frame["close"].ewm(span=slow, adjust=False).mean()
+    ppo = 100.0 * (fast_ema - slow_ema) / slow_ema.replace(0.0, np.nan)
+    return {"ppo": ppo, "signal": ppo.ewm(span=signal_n, adjust=False).mean()}
+
+
+def _aroon(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    window = n + 1
+    up = (
+        frame["high"]
+        .rolling(window, min_periods=window)
+        .apply(lambda x: 100.0 * float(np.argmax(x)) / n, raw=True)
+    )
+    down = (
+        frame["low"]
+        .rolling(window, min_periods=window)
+        .apply(lambda x: 100.0 * float(np.argmin(x)) / n, raw=True)
+    )
+    return {"aroon_up": up, "aroon_down": down, "aroon_osc": up - down}
+
+
+def _wavetrend(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    channel = int(p["channel"])
+    average = int(p["average"])
+    typical = _typical_price(frame)
+    esa = typical.ewm(span=channel, adjust=False).mean()
+    deviation = (typical - esa).abs().ewm(span=channel, adjust=False).mean()
+    ci = (typical - esa) / (0.015 * deviation.replace(0.0, np.nan))
+    wt1 = ci.ewm(span=average, adjust=False).mean()
+    wt2 = wt1.rolling(4, min_periods=4).mean()
+    return {"wt1": wt1, "wt2": wt2}
+
+
+def _squeeze_momentum(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    bb_mult = float(p["bb_mult"])
+    kc_mult = float(p["kc_mult"])
+    close = frame["close"]
+    basis = close.rolling(n, min_periods=n).mean()
+    deviation = close.rolling(n, min_periods=n).std(ddof=0)
+    atr = _atr_series(frame, n)
+    squeeze = ((basis - bb_mult * deviation) > (basis - kc_mult * atr)) & (
+        (basis + bb_mult * deviation) < (basis + kc_mult * atr)
+    )
+    donchian_mid = (
+        frame["high"].rolling(n, min_periods=n).max() + frame["low"].rolling(n, min_periods=n).min()
+    ) / 2.0
+    delta = close - (donchian_mid + basis) / 2.0
+    momentum = delta.rolling(n, min_periods=n).apply(_linreg_last, raw=True)
+    return {"momentum": momentum, "squeeze": squeeze.astype(float)}
+
+
+# ── volatility ─────────────────────────────────────────────────────────
+
+
+def _boll_bands(frame: pd.DataFrame, n: int, k: float) -> tuple[pd.Series, pd.Series, pd.Series]:
+    middle = frame["close"].rolling(n, min_periods=n).mean()
+    deviation = frame["close"].rolling(n, min_periods=n).std(ddof=0)
+    return middle + k * deviation, middle, middle - k * deviation
+
+
+def _bbwidth(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    upper, middle, lower = _boll_bands(frame, int(p["window"]), float(p["k"]))
+    return {"bbwidth": (upper - lower) / middle.replace(0.0, np.nan) * 100.0}
+
+
+def _bbpct(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    upper, _, lower = _boll_bands(frame, int(p["window"]), float(p["k"]))
+    return {"bbpct": (frame["close"] - lower) / (upper - lower).replace(0.0, np.nan) * 100.0}
+
+
+def _choppiness(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    true_range = _true_range(frame).rolling(n, min_periods=n).sum()
+    highest = frame["high"].rolling(n, min_periods=n).max()
+    lowest = frame["low"].rolling(n, min_periods=n).min()
+    span = (highest - lowest).replace(0.0, np.nan)
+    return {"chop": 100.0 * np.log10(true_range / span) / np.log10(n)}
+
+
+def _natr(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    return {"natr": _atr_series(frame, n) / frame["close"].replace(0.0, np.nan) * 100.0}
+
+
+def _vixfix(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    highest = frame["close"].rolling(n, min_periods=n).max()
+    return {"vixfix": (highest - frame["low"]) / highest.replace(0.0, np.nan) * 100.0}
+
+
+# ── volume ─────────────────────────────────────────────────────────────
+
+
+def _ad(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    flow = _clv(frame).fillna(0.0) * frame["volume"].fillna(0.0)
+    return {"ad": flow.cumsum()}
+
+
+def _cmf(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    flow = _clv(frame).fillna(0.0) * frame["volume"].fillna(0.0)
+    volume = frame["volume"].fillna(0.0).rolling(n, min_periods=n).sum().replace(0.0, np.nan)
+    return {"cmf": flow.rolling(n, min_periods=n).sum() / volume}
+
+
+def _emv(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    midpoint = (frame["high"] + frame["low"]) / 2.0
+    distance = midpoint - midpoint.shift(1)
+    span = (frame["high"] - frame["low"]).replace(0.0, np.nan)
+    box = (frame["volume"].fillna(0.0) / 10_000.0) / span
+    return {"emv": (distance / box.replace(0.0, np.nan)).rolling(n, min_periods=n).mean()}
+
+
+def _force(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    raw = (frame["close"] - frame["close"].shift(1)) * frame["volume"].fillna(0.0)
+    return {"force": raw.ewm(span=n, adjust=False).mean()}
+
+
+def _utbot(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    mult = float(p["multiplier"])
+    close = frame["close"].to_numpy(dtype=float)
+    atr = _atr_series(frame, n).to_numpy(dtype=float)
+    size = len(frame)
+    stop = np.full(size, np.nan)
+    buy = np.zeros(size)
+    sell = np.zeros(size)
+    if size == 0:
+        empty = pd.Series(dtype=float, index=frame.index)
+        return {"trailing_stop": empty, "buy": empty, "sell": empty}
+    stop[0] = close[0]
+    for i in range(1, size):
+        previous = stop[i - 1]
+        loss = mult * (0.0 if np.isnan(atr[i]) else atr[i])
+        if close[i] > previous and close[i - 1] > previous:
+            stop[i] = max(previous, close[i] - loss)
+        elif close[i] < previous and close[i - 1] < previous:
+            stop[i] = min(previous, close[i] + loss)
+        elif close[i] > previous:
+            stop[i] = close[i] - loss
+        else:
+            stop[i] = close[i] + loss
+        if close[i] > stop[i] and close[i - 1] <= previous:
+            buy[i] = 1.0
+        if close[i] < stop[i] and close[i - 1] >= previous:
+            sell[i] = 1.0
+    return {
+        "trailing_stop": pd.Series(stop, index=frame.index),
+        "buy": pd.Series(buy, index=frame.index),
+        "sell": pd.Series(sell, index=frame.index),
+    }
+
+
+# ── ports of TradingView community scripts ─────────────────────────────
+
+
+def _chandelier_exit(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    mult = float(p["multiplier"])
+    close = frame["close"]
+    atr = _atr_series(frame, n)
+    long_raw = close.rolling(n, min_periods=n).max() - mult * atr
+    short_raw = close.rolling(n, min_periods=n).min() + mult * atr
+    long_stop = long_raw.to_numpy(dtype=float).copy()
+    short_stop = short_raw.to_numpy(dtype=float).copy()
+    values = close.to_numpy(dtype=float)
+    direction = np.ones(len(frame), dtype=float)
+    for i in range(1, len(frame)):
+        if values[i - 1] > long_stop[i - 1]:
+            candidate = long_raw.iloc[i]
+            long_stop[i] = (
+                max(candidate, long_stop[i - 1]) if not np.isnan(candidate) else long_stop[i - 1]
+            )
+        if values[i - 1] < short_stop[i - 1]:
+            candidate = short_raw.iloc[i]
+            short_stop[i] = (
+                min(candidate, short_stop[i - 1]) if not np.isnan(candidate) else short_stop[i - 1]
+            )
+        if values[i] > short_stop[i - 1]:
+            direction[i] = 1.0
+        elif values[i] < long_stop[i - 1]:
+            direction[i] = -1.0
+        else:
+            direction[i] = direction[i - 1]
+    return {
+        "long_stop": pd.Series(long_stop, index=frame.index),
+        "short_stop": pd.Series(short_stop, index=frame.index),
+        "direction": pd.Series(direction, index=frame.index),
+    }
+
+
+def _tma(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    first = int(np.ceil(n / 2.0))
+    second = int(np.floor(n / 2.0)) + 1
+    smooth = frame["close"].rolling(first, min_periods=first).mean()
+    return {"tma": smooth.rolling(second, min_periods=second).mean()}
+
+
+def _fib_bollinger(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    first = float(p["mult1"])
+    second = float(p["mult2"])
+    close = frame["close"]
+    basis = close.rolling(n, min_periods=n).mean()
+    deviation = close.rolling(n, min_periods=n).std(ddof=0)
+    return {
+        "upper2": basis + second * deviation,
+        "upper1": basis + first * deviation,
+        "basis": basis,
+        "lower1": basis - first * deviation,
+        "lower2": basis - second * deviation,
+    }
+
+
+def _nadaraya_watson(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    bandwidth = float(p["bandwidth"])
+    mult = float(p["multiplier"])
+    values = frame["close"].to_numpy(dtype=float)
+    estimate = np.full(len(values), np.nan)
+    band = np.full(len(values), np.nan)
+    distance = np.arange(n - 1, -1, -1, dtype=float)
+    weights = np.exp(-0.5 * (distance / bandwidth) ** 2)
+    weight_sum = weights.sum()
+    for i in range(n - 1, len(values)):
+        window = values[i - n + 1 : i + 1]
+        if np.isnan(window).any():
+            continue
+        centre = float(np.dot(weights, window) / weight_sum)
+        variance = float(np.dot(weights, (window - centre) ** 2) / weight_sum)
+        estimate[i] = centre
+        band[i] = mult * np.sqrt(max(variance, 0.0))
+    index = frame.index
+    return {
+        "estimate": pd.Series(estimate, index=index),
+        "upper": pd.Series(estimate + band, index=index),
+        "lower": pd.Series(estimate - band, index=index),
+    }
+
+
+def _divergence(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    lookback = int(p["lookback"])
+    rsi = _rsi(frame, {"window": n})["rsi"]
+    low = frame["low"]
+    high = frame["high"]
+    size = len(frame)
+    bullish = np.zeros(size)
+    bearish = np.zeros(size)
+    last_low = None
+    last_high = None
+    for j in range(lookback, size - lookback):
+        if np.isnan(rsi.iloc[j]):
+            continue
+        low_window = low.iloc[j - lookback : j + lookback + 1]
+        if low.iloc[j] <= low_window.min():
+            if last_low is not None and low.iloc[j] < last_low[0] and rsi.iloc[j] > last_low[1]:
+                bullish[j + lookback] = 1.0
+            last_low = (low.iloc[j], rsi.iloc[j])
+        high_window = high.iloc[j - lookback : j + lookback + 1]
+        if high.iloc[j] >= high_window.max():
+            if last_high is not None and high.iloc[j] > last_high[0] and rsi.iloc[j] < last_high[1]:
+                bearish[j + lookback] = 1.0
+            last_high = (high.iloc[j], rsi.iloc[j])
+    return {
+        "bullish": pd.Series(bullish, index=frame.index),
+        "bearish": pd.Series(bearish, index=frame.index),
+    }
+
+
+def _alphatrend(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    mult = float(p["multiplier"])
+    coeff = float(p["coeff"])
+    atr = _atr_series(frame, n)
+    upper = frame["low"] - mult * atr
+    lower = frame["high"] + mult * atr
+    mfi = _mfi(frame, {"window": n})["mfi"]
+    size = len(frame)
+    line = np.full(size, np.nan)
+    direction = np.zeros(size)
+    previous = np.nan
+    for i in range(size):
+        if np.isnan(upper.iloc[i]) or np.isnan(mfi.iloc[i]):
+            continue
+        if np.isnan(previous):
+            previous = float(upper.iloc[i] if mfi.iloc[i] >= coeff else lower.iloc[i])
+        elif mfi.iloc[i] >= coeff:
+            previous = max(float(upper.iloc[i]), previous)
+            if previous < lower.iloc[i]:
+                previous = float(lower.iloc[i])
+        else:
+            previous = min(float(lower.iloc[i]), previous)
+            if previous > upper.iloc[i]:
+                previous = float(upper.iloc[i])
+        line[i] = previous
+        direction[i] = 1.0 if mfi.iloc[i] >= coeff else -1.0
+    return {
+        "alphatrend": pd.Series(line, index=frame.index),
+        "direction": pd.Series(direction, index=frame.index),
+    }
+
+
 _COMPUTERS: dict[str, Callable[[pd.DataFrame, dict], dict[str, pd.Series]]] = {
     "ma": _ma,
     "ema": _ema,
@@ -229,6 +811,45 @@ _COMPUTERS: dict[str, Callable[[pd.DataFrame, dict], dict[str, pd.Series]]] = {
     "std": _std,
     "obv": _obv,
     "vol_ma": _vol_ma,
+    "supertrend": _supertrend,
+    "psar": _psar,
+    "ichimoku": _ichimoku,
+    "donchian": _donchian,
+    "keltner": _keltner,
+    "vwap": _vwap,
+    "dema": _dema,
+    "tema": _tema,
+    "hma": _hma,
+    "vwma": _vwma,
+    "adx": _adx,
+    "stoch": _stoch,
+    "cmo": _cmo,
+    "tsi": _tsi,
+    "uo": _uo,
+    "ao": _ao,
+    "dpo": _dpo,
+    "coppock": _coppock,
+    "trix": _trix,
+    "ppo": _ppo,
+    "aroon": _aroon,
+    "wavetrend": _wavetrend,
+    "squeeze_momentum": _squeeze_momentum,
+    "bbwidth": _bbwidth,
+    "bbpct": _bbpct,
+    "choppiness": _choppiness,
+    "natr": _natr,
+    "vixfix": _vixfix,
+    "ad": _ad,
+    "cmf": _cmf,
+    "emv": _emv,
+    "force": _force,
+    "utbot": _utbot,
+    "chandelier_exit": _chandelier_exit,
+    "tma": _tma,
+    "fib_bollinger": _fib_bollinger,
+    "nadaraya_watson": _nadaraya_watson,
+    "divergence": _divergence,
+    "alphatrend": _alphatrend,
 }
 
 

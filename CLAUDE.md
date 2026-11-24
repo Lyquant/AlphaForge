@@ -73,9 +73,9 @@ The first-level rail is the module list; the sidebar holds that module's pages
 | Module | Pages | Status | Backend |
 |--------|-------|--------|---------|
 | Factors | Library, **mining runs**, **factor pools**, health; compute jobs live in Tasks | implemented | `backend/factors/` |
-| Markets | **Chart** (multi-indicator workbench, indicator styles, replay, alerts drawer, strategy overlays), Screener, Watchlist, Instrument coverage | implemented | `backend/markets/`, `backend/indicators/` |
+| Markets | **Chart** (multi-indicator workbench, indicator styles, replay, alerts drawer, strategy overlays, Python indicators, TradingView library), Screener, Watchlist, Instrument coverage | implemented | `backend/markets/`, `backend/indicators/`, `backend/runtime/` |
 | Data | UI: Settings → Data management; legacy `/data` redirects | implemented | `backend/datafeed/` |
-| Strategies | All strategies, All backtests, Parameter sweeps, **Portfolios**; per-strategy Overview / Source & versions / Deployments / Backtests / Activity | implemented | `backend/strategies/`, `backend/backtest/` |
+| Strategies | All strategies, All backtests, Parameter sweeps, **Portfolios**, Python strategies (modal); per-strategy Overview / Source & versions / Deployments / Backtests / Activity | implemented | `backend/strategies/`, `backend/backtest/`, `backend/runtime/` |
 | Trading | Operations, Instances, Orders, Plans, Activity, Accounts; broker connections live in Settings | implemented (paper only) | `backend/trading/` |
 | Settings | General, Factor defaults, Data (incl. **Data quality**), Connections, System & Health | implemented | `backend/system/`, `backend/datafeed/` |
 | Tasks | All tasks, job batches | implemented | `backend/core/` |
@@ -121,6 +121,9 @@ PostgreSQL-only scale:
 | Broker adapters | `trading/adapters.py` | `BrokerAdapter` boundary; paper implemented, live must be written explicitly. |
 | Position reservations | `position_reservations`, `trading/reservations.py` | Reserved shares are never sold by a paper step. |
 | Indicator signal alerts | `indicator_alerts`, `indicator_alert_events`, `indicators/alerts.py` | Version-bound single-symbol or universe alerts; 1–4 AND/OR conditions; scheduler and in-app notifications. |
+| User Python scripts | `python_scripts`, `script_runs`, `script_alerts`, `backend/runtime/` | Sandboxed indicator and strategy scripts with versions, validation, activation, backtests and per-run alerts; process isolation by default, optional bubblewrap. |
+| TradingView library | `tradingview_scripts`, `indicators/tradingview.py` | Captured community/built-in catalog (288 scripts) with Pine source; `tradingview_ports.py` maps supported scripts onto built-ins so they can be charted. |
+| Experiment ledger | `experiment_ledger`, `backend/ledger/` | One row per backtest run with human verdict/notes; `make ledger-collect` / `ledger-summary`. |
 | Trading runtime | `scripts/run_trader.py`, `trading/runtime.py` | Enqueues a deduplicated `trading_tick`; workers match orders and plan due instances (`AUTO_PLAN_MODE`, default `paper_pending`). |
 | Instance schedule | `strategy_instances.next_run_at`, `config.schedule_time` | Weekday HH:MM (default 18:30); start pauses/stops the schedule. |
 | Indicator scheduler | `INDICATOR_ALERT_SCHEDULER_SECONDS` | Due alerts are checked in the app lifespan (0 disables). |
@@ -272,8 +275,16 @@ backend/
 │   ├── scheduler.py       # the module's own daily scheduler
 │   ├── health.py          # coverage + source health + db_health_check()
 │   └── routes.py          # /api/data/*
+├── runtime/               # sandboxed user Python indicators and strategies
+│   ├── registry.py        # python_scripts + versions/runs/alerts
+│   ├── sandbox.py         # spawned child, rlimits, optional bwrap, quotas
+│   ├── service.py         # definition/run/payload for indicator scripts
+│   ├── strategy_service.py
+│   └── routes.py, strategy_routes.py
+├── ledger/                # experiment ledger collector + summary
 ├── indicators/            # Indicators module: technical indicator library
 │   ├── catalog.py         # indicator definitions (params, outputs, formula)
+│   ├── tradingview.py     # captured TradingView catalog + ports
 │   ├── compute.py         # indicator math over one instrument's bars
 │   ├── custom.py          # custom formula definitions + versions
 │   ├── alerts.py          # version-bound signal alerts + scheduler
@@ -717,6 +728,38 @@ KDJ/PSY A-share definitions).
   built-ins stay pinned to the module's own conventions. Creating and
   deleting need the `register` scope; the catalog lists them under
   `category: custom`.
+
+### Python script runtime — `backend/runtime/`
+
+User-authored indicators and strategies are Python, not Pine. `python_scripts`
+stores `kind` (`indicator` | `strategy`), source, status/version, inputs and
+outputs schema, and `script_runs` / `script_alerts` keep execution history and
+per-run alerts. Every edit appends a version; activation flips the status the
+catalog reads.
+
+- `sandbox.py` runs each call in a spawned child with a scrubbed environment,
+  rlimits, a wall-clock timeout and a shared concurrency limiter
+  (`SCRIPT_SANDBOX=process`; Linux can use `bwrap`). `GET /api/indicator/sandbox`
+  reports the effective mode and quotas.
+- Indicator scripts enter the normal indicator APIs: `POST /values` and
+  `POST /values/batch` accept the script key, evaluate it through
+  `runtime.service.run_indicator` and return the same aligned `series` shape as
+  built-ins, so they use the same chart, styles, alerts and layout.
+- Strategy scripts are managed at `/api/strategy/scripts` and can be attached
+  to paper accounts as `strategy_id = "python:<key>"`; the trading runner calls
+  `runtime.strategy_service.latest_weights`.
+- The UI exposes them from the chart (`Python indicator` button) and from
+  Strategies (`Python strategy`), with validate/activate/disable/rollback and a
+  script backtest.
+
+### TradingView library — `backend/indicators/tradingview.py`
+
+A captured catalog of 288 TradingView scripts (community top/trending plus
+built-in lists), seeded on startup into `tradingview_scripts`. The chart's
+`Indicators & strategies` dialog has a `TradingView library` browser that shows
+the Pine source and adds a script when `tradingview_ports.resolve()` maps it to a
+native indicator; otherwise it stays reference-only. `GET
+/api/indicator/tradingview[/{key}]` exposes the catalog and source.
 
 ### Strategies module — `backend/strategies/`
 

@@ -11,6 +11,7 @@ import type { StrategyBody, StrategyInstance, StrategyRow, ValidateResult } from
 import type { TradeAccount } from '../services/trading'
 import { useToast } from '../stores/toast'
 import { t } from '../i18n'
+import PythonStrategiesPanel from '../components/strategies/PythonStrategiesPanel.vue'
 import AsyncState from '../components/AsyncState.vue'
 import StrategyBrowser from '../components/strategies/StrategyBrowser.vue'
 import StrategyFormPanel from '../components/strategies/StrategyFormPanel.vue'
@@ -967,6 +968,7 @@ onBeforeRouteLeave(() => {
           <button class="btn btn-sm" @click="startEdit(selected)">{{ t('Edit') }}</button>
           <button class="btn btn-sm btn-danger" @click="remove(selected)">{{ t('Delete') }}</button>
         </template>
+        <PythonStrategiesPanel v-if="!selected" />
         <button v-if="!selected && !showForm" class="btn btn-sm btn-primary" @click="startCreate">+ {{ t('New strategy') }}</button>
       </div>
     </div>
@@ -1077,6 +1079,8 @@ onBeforeRouteLeave(() => {
         />
       </div>
     </div>
+
+
   </div>
 </template>
 

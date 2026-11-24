@@ -11,10 +11,11 @@ import TradingAccountDetail from '../components/trading/TradingAccountDetail.vue
 import TradingOperations from '../components/trading/TradingOperations.vue'
 import TradingInstancesPage from '../components/trading/TradingInstancesPage.vue'
 import TradingInstanceDetail from '../components/trading/TradingInstanceDetail.vue'
-import { strategiesApi } from '../services/strategies'
+import { strategiesApi, strategyScriptsApi } from '../services/strategies'
 import { tradingApi } from '../services/trading'
 import { jobsApi } from '../services/jobs'
 import type { StrategyRow } from '../services/strategies'
+import type { ScriptRow } from '../services/indicators'
 import type { RebalancePlan, TradeAccount, TradeOrder } from '../services/trading'
 import { useMarketsStore } from '../stores/markets'
 import { useToast } from '../stores/toast'
@@ -27,6 +28,7 @@ const marketsStore = useMarketsStore()
 const accounts = ref<TradeAccount[]>([])
 const strategies = ref<StrategyRow[]>([])
 const instances = ref<any[]>([])
+const pythonStrategies = ref<ScriptRow[]>([])
 const brokers = ref<BrokerRow[]>([])
 const selectedId = ref('')
 const snapshot = ref<any>(null)
@@ -174,6 +176,10 @@ function instanceName(id: string) {
 
 function strategyName(id: string) {
   if (!id) return '—'
+  if (id.startsWith('python:')) {
+    const key = id.slice('python:'.length)
+    return pythonStrategies.value.find(s => s.script_key === key)?.name || key
+  }
   return strategies.value.find(s => s.strategy_id === id)?.strategy_name || id
 }
 
@@ -258,14 +264,16 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [a, s, b, inst] = await Promise.all([
+    const [a, s, b, inst, py] = await Promise.all([
       tradingApi.accounts() as unknown as Promise<{ accounts: TradeAccount[] }>,
       strategiesApi.list() as unknown as Promise<{ strategies: StrategyRow[] }>,
       brokersApi.list() as unknown as Promise<{ brokers: BrokerRow[] }>,
       strategiesApi.instances('', { limit: 500 }) as unknown as Promise<{ instances: any[] }>,
+      strategyScriptsApi.list() as unknown as Promise<{ scripts: ScriptRow[] }>,
     ])
     accounts.value = a.accounts || []
     strategies.value = s.strategies || []
+    pythonStrategies.value = (py.scripts || []).filter(row => row.status === 'active')
     brokers.value = (b.brokers || []).filter(row => row.status === 'active')
     instances.value = inst.instances || []
     if (view.value === 'accounts') {
@@ -1123,6 +1131,15 @@ function closeInstance() {
             <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
               {{ s.strategy_name }} · {{ marketLabel(s.market) }}
             </option>
+            <optgroup v-if="pythonStrategies.length" label="Python strategies">
+              <option
+                v-for="s in pythonStrategies"
+                :key="`python:${s.script_key}`"
+                :value="`python:${s.script_key}`"
+              >
+                {{ s.name }}
+              </option>
+            </optgroup>
           </select>
         </div>
         <div class="field">

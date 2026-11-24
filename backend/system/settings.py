@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -83,15 +84,29 @@ _DEFAULT_DATA: dict[str, Any] = {
     },
 }
 
+_DEFAULT_RUNTIME: dict[str, Any] = {
+    "scripts": {
+        "max_concurrency": int(os.getenv("SCRIPT_MAX_CONCURRENCY", "6")),
+        "queue_timeout_seconds": float(os.getenv("SCRIPT_QUEUE_TIMEOUT", "15")),
+        "indicator_timeout_seconds": 10,
+        "strategy_timeout_seconds": 30,
+        "cpu_seconds": 5,
+        "memory_mb": 1024,
+        "max_points": 20000,
+    },
+}
+
 _DEFAULTS = {
     "factor": _DEFAULT_FACTOR,
     "system": _DEFAULT_SYSTEM,
     "data": _DEFAULT_DATA,
+    "runtime": _DEFAULT_RUNTIME,
 }
 
 # ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
+
 
 class FeatureFlags(BaseModel):
     enable_industry_neutral: bool = True
@@ -102,8 +117,12 @@ class FactorSettings(BaseModel):
     defaults: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["defaults"]))
     feature_flags: FeatureFlags = Field(default_factory=FeatureFlags)
     monitoring: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["monitoring"]))
-    multiple_testing: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["multiple_testing"]))
-    notifications: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_FACTOR["notifications"]))
+    multiple_testing: dict[str, Any] = Field(
+        default_factory=lambda: dict(_DEFAULT_FACTOR["multiple_testing"])
+    )
+    notifications: dict[str, Any] = Field(
+        default_factory=lambda: dict(_DEFAULT_FACTOR["notifications"])
+    )
 
 
 class CleanupPolicies(BaseModel):
@@ -119,16 +138,20 @@ class AllSettings(BaseModel):
     factor: FactorSettings
     system: SystemSettings
     data: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_DATA))
+    runtime: dict[str, Any] = Field(default_factory=lambda: dict(_DEFAULT_RUNTIME))
 
 
 class SettingsUpdate(BaseModel):
     factor: FactorSettings | None = None
     system: SystemSettings | None = None
     data: dict[str, Any] | None = None
+    runtime: dict[str, Any] | None = None
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _ts():
     return datetime.now(UTC)
@@ -168,9 +191,27 @@ def _save_section(key: str, value: dict) -> None:
     )
 
 
+def runtime_config() -> dict[str, Any]:
+    """The merged runtime section, for startup configuration."""
+    return _get_section("runtime")
+
+
+def apply_runtime_settings() -> dict[str, Any]:
+    """Push the stored runtime settings into the sandbox."""
+    section = _get_section("runtime")
+    try:
+        from backend.runtime import sandbox
+
+        sandbox.configure_from_settings(section)
+    except Exception as exc:
+        logger.warning("Could not apply runtime settings: %s", exc)
+    return section
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
 
 @router.get("", response_model=AllSettings)
 async def get_settings():
@@ -179,6 +220,7 @@ async def get_settings():
         factor=FactorSettings(**_get_section("factor")),
         system=SystemSettings(**_get_section("system")),
         data=_get_section("data"),
+        runtime=_get_section("runtime"),
     )
 
 
@@ -210,6 +252,7 @@ async def update_settings(body: SettingsUpdate):
         factor=FactorSettings(**_get_section("factor")),
         system=SystemSettings(**_get_section("system")),
         data=_get_section("data"),
+        runtime=_get_section("runtime"),
     )
 
 
@@ -220,5 +263,7 @@ async def update_section(section: str, body: dict):
         raise HTTPException(status_code=404, detail=f"Unknown section: {section}")
     merged = _deep_merge(_DEFAULTS[section], body)
     _save_section(section, merged)
+    if section == "runtime":
+        apply_runtime_settings()
     logger.info("Settings section '%s' updated", section)
     return merged

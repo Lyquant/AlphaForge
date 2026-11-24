@@ -9,14 +9,23 @@ import time
 from collections import OrderedDict
 from datetime import date
 
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from backend.auth_tokens import SCOPE_INDICATOR_WRITE, SCOPE_READ, require_scope
+from backend.auth_tokens import (
+    SCOPE_INDICATOR_WRITE,
+    SCOPE_READ,
+    SCOPE_REGISTER,
+    require_scope,
+)
 from backend.core import jobs, worker
 from backend.indicators import alerts as alert_service
-from backend.indicators import catalog, compute, custom
+from backend.indicators import catalog, compute, custom, tradingview, tradingview_ports
 from backend.markets import spec as market_spec
+from backend.runtime import registry as script_registry
+from backend.runtime import sandbox as script_sandbox
+from backend.runtime import service as script_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/indicator", tags=["indicator"])
@@ -120,19 +129,51 @@ def _parse_date(value: str | None) -> date | None:
 
 @router.get("/catalog", dependencies=[Depends(require_scope(SCOPE_READ))])
 def indicator_catalog():
-    """Built-in definitions plus the first page of custom indicators."""
+    """Built-in definitions plus custom formulas and active Python scripts."""
     custom_rows = custom.list_custom(limit=200)
     definitions = catalog.all_indicators() + [
         custom.as_definition(row) for row in custom_rows
     ]
+    try:
+        scripts = [
+            script_service.definition(row)
+            for row in script_registry.list_scripts("indicator")
+            if row.get("status") == "active"
+        ]
+    except Exception as exc:  # noqa: BLE001 - the catalog must survive a runtime outage
+        logger.warning("user script catalog unavailable: %s", exc)
+        scripts = []
+    definitions += scripts
     categories = [{"key": key, "label": label} for key, label in catalog.CATEGORIES]
-    if custom_rows:
+    if custom_rows or scripts:
         categories.append({"key": "custom", "label": "My indicators"})
     return {
         "indicators": definitions,
         "categories": categories,
         "custom_total": custom.count_custom(),
     }
+
+
+@router.get("/sandbox", dependencies=[Depends(require_scope(SCOPE_READ))])
+def sandbox_status():
+    """The isolation mode and quotas applied to user-authored scripts."""
+    return script_sandbox.info()
+
+
+class SandboxTestRequest(BaseModel):
+    workers: int = 4
+    bars: int = 160
+
+
+@router.post("/sandbox/test", dependencies=[Depends(require_scope(SCOPE_REGISTER))])
+def sandbox_test(body: SandboxTestRequest):
+    """Run a short concurrency probe through the real limiter."""
+    try:
+        return script_sandbox.benchmark(workers=body.workers, bars=body.bars)
+    except script_sandbox.SandboxBusy as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from None
+    except script_sandbox.SandboxError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 class CustomIndicatorBody(BaseModel):
@@ -262,7 +303,21 @@ def indicator_values(
     """Indicator values for one instrument, with the bars they were computed from."""
     custom_row = custom.get_custom(indicator) if indicator.startswith("custom:") else None
     builtin = None if custom_row else catalog.get(indicator)
+    script = None
     if not custom_row and builtin is None:
+        imported = tradingview.get(indicator)
+        port_key = (
+            tradingview_ports.resolve(
+                imported["key"], imported["name"], imported.get("catalog_kind", "")
+            )
+            if imported
+            else None
+        )
+        if port_key is not None:
+            builtin = catalog.get(port_key)
+        if builtin is None:
+            script = script_registry.active_script(indicator)
+    if not custom_row and builtin is None and script is None:
         raise HTTPException(status_code=404, detail=f"unknown indicator '{indicator}'")
 
     parsed: dict = {}
@@ -287,12 +342,42 @@ def indicator_values(
     try:
         market_spec.check_interval(market_spec.get_market(market).key, interval)
         frame = compute.load_bars(symbol, start_date, end_date, market=market, interval=interval)
+        if script is not None:
+            result = script_service.run_indicator(
+                script,
+                frame,
+                symbol=symbol,
+                market=market,
+                interval=interval,
+                input_values=parsed,
+            )
+            info = compute.symbol_info(symbol, market=market)
+            script_payload = script_service.payload(
+                script,
+                frame,
+                result,
+                market=market,
+                symbol=symbol,
+                interval=interval,
+                name=info.get("name") or "",
+            )
+            try:
+                script_registry.record_alerts(
+                    script["script_key"], int(script["version"]), script_payload["alerts"]
+                )
+            except Exception as exc:  # noqa: BLE001 - alerts must not fail the chart
+                logger.warning("alert persistence failed (%s): %s", indicator, exc)
+            return _sample(script_payload, points)
         if custom_row:
             output = custom.evaluate(custom_row["formula"], frame)
             series_map = {custom.as_definition(custom_row)["outputs"][0]: output}
         else:
             assert builtin is not None
-            series_map = compute.compute(indicator, frame, parsed)
+            series_map = compute.compute(builtin.key, frame, parsed)
+    except script_sandbox.SandboxBusy as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from None
+    except script_sandbox.SandboxError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     except (compute.IndicatorError, market_spec.MarketError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -355,18 +440,64 @@ def _batch_signature(key: str, params: dict, formula: str) -> str:
 def _resolve_definition(key: str):
     custom_row = custom.get_custom(key) if key.startswith("custom:") else None
     builtin = None if custom_row else catalog.get(key)
+    script = None
     if not custom_row and builtin is None:
-        return None, None
-    return custom_row, builtin
+        imported = tradingview.get(key)
+        port_key = (
+            tradingview_ports.resolve(
+                imported["key"], imported["name"], imported.get("catalog_kind", "")
+            )
+            if imported
+            else None
+        )
+        if port_key is not None:
+            builtin = catalog.get(port_key)
+        if builtin is None:
+            script = script_registry.active_script(key)
+    if not custom_row and builtin is None and script is None:
+        return None, None, None
+    return custom_row, builtin, script
 
 
-def _evaluate_indicator(key: str, frame, params: dict, custom_row, builtin):
+def _evaluate_indicator(
+    key: str,
+    frame,
+    params: dict,
+    custom_row,
+    builtin,
+    script,
+    *,
+    market: str,
+    symbol: str,
+    interval: str,
+):
+    if script is not None:
+        result = script_service.run_indicator(
+            script,
+            frame,
+            symbol=symbol,
+            market=market,
+            interval=interval,
+            input_values=params,
+        )
+        definition = script_service.definition(script)
+        series_map = {
+            name: values if isinstance(values, pd.Series) else pd.Series(values, index=frame.index)
+            for name, values in (result.get("series") or {}).items()
+        }
+        try:
+            script_registry.record_alerts(
+                script["script_key"], int(script["version"]), result.get("alerts") or []
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("alert persistence failed (%s): %s", key, exc)
+        return definition, series_map, result.get("inputs") or {}
     if custom_row is not None:
         output = custom.evaluate(custom_row["formula"], frame)
         definition = custom.as_definition(custom_row)
         return definition, {definition["outputs"][0]: output}, {}
     assert builtin is not None
-    return builtin.as_dict(), compute.compute(key, frame, params), compute.resolve_params(builtin, params)
+    return builtin.as_dict(), compute.compute(builtin.key, frame, params), compute.resolve_params(builtin, params)
 
 
 @router.post("/values/batch", dependencies=[Depends(require_scope(SCOPE_READ))])
@@ -387,25 +518,32 @@ def indicator_values_batch(body: BatchValuesBody):
 
     definitions: dict[str, tuple] = {}
     first_index: dict[str, int] = {}
-    resolved: list[tuple[BatchIndicatorItem, object, object, str]] = []
+    resolved: list[tuple[BatchIndicatorItem, object, object, object, str]] = []
     for index, item in enumerate(entries):
         key = str(item.key or "").strip()
         if not key:
             raise HTTPException(status_code=400, detail=f"indicators[{index}]: key is required")
         if key not in definitions:
             definitions[key] = _resolve_definition(key)
-        custom_row, builtin = definitions[key]
-        if custom_row is None and builtin is None:
+        custom_row, builtin, script = definitions[key]
+        if custom_row is None and builtin is None and script is None:
             raise HTTPException(
                 status_code=400,
                 detail=f"indicators[{index}]: unknown indicator '{key}'",
             )
-        formula = str(custom_row["formula"]) if custom_row else ""
-        resolved.append((item, custom_row, builtin, formula))
+        formula = (
+            str(custom_row["formula"])
+            if custom_row
+            else f"python:{script['version']}" if script else ""
+        )
+        resolved.append((item, custom_row, builtin, script, formula))
         first_index.setdefault(_batch_signature(key, item.params, formula), index)
 
     signatures = sorted(
-        {_batch_signature(item.key, item.params, formula) for item, _c, _b, formula in resolved}
+        {
+            _batch_signature(item.key, item.params, formula)
+            for item, _c, _b, _s, formula in resolved
+        }
     )
     cache_key = json.dumps(
         [
@@ -446,14 +584,32 @@ def indicator_values_batch(body: BatchValuesBody):
         )
 
     computed: dict[str, tuple] = {}
-    for item, custom_row, builtin, formula in resolved:
+    for item, custom_row, builtin, script, formula in resolved:
         signature = _batch_signature(item.key, item.params, formula)
         if signature in computed:
             continue
         try:
             computed[signature] = _evaluate_indicator(
-                item.key, frame, item.params, custom_row, builtin
+                item.key,
+                frame,
+                item.params,
+                custom_row,
+                builtin,
+                script,
+                market=body.market,
+                symbol=body.symbol,
+                interval=body.interval,
             )
+        except script_sandbox.SandboxBusy as exc:
+            raise HTTPException(
+                status_code=429,
+                detail=f"indicators[{first_index[signature]}]: {exc}",
+            ) from None
+        except script_sandbox.SandboxError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"indicators[{first_index[signature]}]: {exc}",
+            ) from None
         except compute.IndicatorError as exc:
             raise HTTPException(
                 status_code=400,
@@ -469,7 +625,7 @@ def indicator_values_batch(body: BatchValuesBody):
     info = compute.symbol_info(body.symbol, market=body.market)
     dates = _date_labels(frame.index, body.interval)
     results = []
-    for index, (item, _custom_row, _builtin, formula) in enumerate(resolved):
+    for index, (item, _custom_row, _builtin, _script, formula) in enumerate(resolved):
         signature = _batch_signature(item.key, item.params, formula)
         definition, series_map, resolved_params = computed[signature]
         results.append(
@@ -612,3 +768,18 @@ def delete_alert(alert_id: str):
     if not alert_service.delete(alert_id):
         raise HTTPException(status_code=404, detail=f"unknown alert '{alert_id}'")
     return {"status": "deleted", "alert_id": alert_id}
+
+
+@router.get("/tradingview", dependencies=[Depends(require_scope(SCOPE_READ))])
+def tradingview_catalog():
+    """The captured TradingView community library, ranked and reference only."""
+    return tradingview.catalog()
+
+
+@router.get("/tradingview/{key}", dependencies=[Depends(require_scope(SCOPE_READ))])
+def tradingview_script(key: str):
+    """One imported script with its Pine source."""
+    script = tradingview.get(key)
+    if script is None:
+        raise HTTPException(status_code=404, detail=f"unknown TradingView script '{key}'")
+    return script

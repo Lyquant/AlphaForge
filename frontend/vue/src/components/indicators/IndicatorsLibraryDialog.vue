@@ -29,6 +29,7 @@ const emit = defineEmits<{
   }]
   createCustom: []
   manageIndicators: []
+  openTradingView: []
   runBacktest: [payload: {
     strategyId: string
     strategyName: string
@@ -92,7 +93,7 @@ function categoryLabel(key: string) {
 }
 
 function isCustom(item: IndicatorDef) {
-  return Boolean(item.custom) || item.key.startsWith('custom:')
+  return Boolean(item.custom) || item.source === 'python' || item.key.startsWith('custom:')
 }
 
 const filtered = computed(() => {
@@ -403,6 +404,7 @@ watch(tab, (value) => {
 
     <template #footer>
       <span class="sub">{{ customTotal }} {{ t('custom indicators') }}</span>
+      <button class="btn btn-sm" @click="emit('openTradingView')">{{ t('TradingView library') }}</button>
       <button class="btn btn-sm" @click="emit('manageIndicators')">{{ t('Manage indicators') }}</button>
       <button class="btn btn-sm" @click="emit('createCustom')">{{ t('Create custom indicator') }}</button>
       <button class="btn btn-sm" @click="emit('close')">{{ t('Close') }}</button>

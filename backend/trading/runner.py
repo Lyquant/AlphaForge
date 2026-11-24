@@ -27,7 +27,10 @@ from backend.core import activity, events
 from backend.core.db import execute_one, transaction
 from backend.markets import bars as market_bars
 from backend.markets import spec as market_spec
+from backend.runtime import registry as script_registry
+from backend.runtime import strategy_service as python_strategy_service
 from backend.strategies import service as strategy_service
+from backend.strategies.spec import CostModel
 from backend.trading import reservations, service, snapshots
 from backend.trading.service import TradingError
 
@@ -237,30 +240,50 @@ def _prepare_step(account: dict, trade_date=None) -> dict:
     if not instance_id and not account.get("strategy_id"):
         raise TradingError("the account has no strategy or instance attached")
 
-    try:
-        if instance_id:
-            from backend.strategies import instances
-
-            spec, _version = instances.resolve_spec(instance_id)
-        else:
-            spec = strategy_service.load_spec(account["strategy_id"])
-    except Exception as exc:
-        raise TradingError(str(exc)) from exc
-
-    account_market = account.get("market") or spec.market
-    if account.get("market") and account["market"] != spec.market:
-        raise TradingError(
-            f"account market '{account['market']}' does not match the strategy market "
-            f"'{spec.market}'"
-        )
-    day = trade_date or market_bars.latest_bar_date(account_market)
-    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
-    if spec.engine == "code":
-        state = account_state(account, day, account_market)
-        signal = strategy_service.compute_signal(spec, end=day, state=state)
+    strategy_id = str(account.get("strategy_id") or "")
+    python_key = strategy_id.split(":", 1)[1] if strategy_id.startswith("python:") else ""
+    spec = None
+    if not instance_id and python_key:
+        script = script_registry.get_script(python_key)
+        if script is None or script.get("kind") != "strategy":
+            raise TradingError(f"unknown Python strategy '{python_key}'")
+        if script.get("status") != "active":
+            raise TradingError(f"Python strategy '{python_key}' is not active")
+        meta = script.get("meta") or {}
+        account_market = account.get("market") or meta.get("market") or "cn_a"
+        day = trade_date or market_bars.latest_bar_date(account_market)
+        try:
+            weights = python_strategy_service.latest_weights(script, end=day)
+        except Exception as exc:
+            raise TradingError(f"Python strategy failed: {exc}") from exc
+        cost_model = CostModel(**market_spec.get_market(account_market).default_cost_model)
     else:
-        signal = strategy_service.compute_signal(spec, end=day)
-    weights = signal.weights
+        try:
+            if instance_id:
+                from backend.strategies import instances
+
+                spec, _version = instances.resolve_spec(instance_id)
+            else:
+                spec = strategy_service.load_spec(account["strategy_id"])
+        except Exception as exc:
+            raise TradingError(str(exc)) from exc
+
+        account_market = account.get("market") or spec.market
+        if account.get("market") and account["market"] != spec.market:
+            raise TradingError(
+                f"account market '{account['market']}' does not match the strategy market "
+                f"'{spec.market}'"
+            )
+        day = trade_date or market_bars.latest_bar_date(account_market)
+        if spec.engine == "code":
+            state = account_state(account, day, account_market)
+            signal = strategy_service.compute_signal(spec, end=day, state=state)
+        else:
+            signal = strategy_service.compute_signal(spec, end=day)
+        weights = signal.weights
+        cost_model = spec.cost_model
+
+    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
     if weights.empty:
         raise TradingError("the strategy produced no weights")
 
@@ -276,6 +299,7 @@ def _prepare_step(account: dict, trade_date=None) -> dict:
     # loop; a completely empty book is a no-op rather than a failed step.
     return {
         "spec": spec,
+        "cost_model": cost_model,
         "market": account_market,
         "day": day,
         "target": target,
@@ -298,6 +322,7 @@ def _step_locked(account: dict, prepared: dict) -> dict:
             {"from": prepared.get("version"), "to": int(account.get("version") or 0)},
         )
     spec = prepared["spec"]
+    cost_model = prepared["cost_model"]
     account_market = prepared["market"]
     day = prepared["day"]
     target = prepared["target"]
@@ -307,7 +332,7 @@ def _step_locked(account: dict, prepared: dict) -> dict:
     cash = float(account["cash"])
     max_order_value = float(account["max_order_value"])
     max_positions = int(account["max_positions"])
-    slippage = spec.cost_model.slippage_bps / 10_000.0
+    slippage = cost_model.slippage_bps / 10_000.0
     rules = market_spec.get_market(account_market)
     lot = rules.lot_size
     fractional = rules.fractional
@@ -357,7 +382,7 @@ def _step_locked(account: dict, prepared: dict) -> dict:
             continue
         fill_price = float(price) * (1.0 - slippage)
         amount = quantity * fill_price
-        cost = spec.cost_model.sell_cost(amount)
+        cost = cost_model.sell_cost(amount)
         cash += amount - cost
         remaining = position["shares"] - quantity
         if remaining > 0:
@@ -426,14 +451,14 @@ def _step_locked(account: dict, prepared: dict) -> dict:
             continue
         fill_price = float(price) * (1.0 + slippage)
         affordable_shares = affordable_quantity(
-            cash, fill_price, lot, fractional, spec.cost_model
+            cash, fill_price, lot, fractional, cost_model
         )
         affordable_value = _round_qty(max_order_value / fill_price, lot, fractional)
         quantity = min(quantity, affordable_shares, affordable_value)
         if quantity <= 0:
             continue
         amount = quantity * fill_price
-        cost = spec.cost_model.buy_cost(amount)
+        cost = cost_model.buy_cost(amount)
         cash -= amount + cost
         if current:
             new_shares = current["shares"] + quantity

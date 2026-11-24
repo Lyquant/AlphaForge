@@ -160,3 +160,32 @@ export const strategiesApi = {
   preview: (id: string, body: { start_date?: string; end_date?: string; top?: number }) =>
     api.post(`/strategy/${encodeURIComponent(id)}/preview`, body, { timeout: 120000 }),
 }
+export const strategyScriptsApi = {
+  list: () => api.get('/strategy/scripts', { timeout: 30000 }),
+  get: (key: string) => api.get(`/strategy/scripts/${encodeURIComponent(key)}`, { timeout: 30000 }),
+  create: (body: { key: string; source: string; name?: string; author?: string; note?: string }) =>
+    api.post('/strategy/scripts', body, { timeout: 60000 }),
+  update: (key: string, body: { source: string; note?: string; author?: string }) =>
+    api.put(`/strategy/scripts/${encodeURIComponent(key)}`, body, { timeout: 60000 }),
+  remove: (key: string) =>
+    api.delete(`/strategy/scripts/${encodeURIComponent(key)}`, { timeout: 30000 }),
+  validate: (key: string) =>
+    api.post(`/strategy/scripts/${encodeURIComponent(key)}/validate`, {}, { timeout: 60000 }),
+  activate: (key: string) =>
+    api.post(`/strategy/scripts/${encodeURIComponent(key)}/activate`, {}, { timeout: 30000 }),
+  disable: (key: string) =>
+    api.post(`/strategy/scripts/${encodeURIComponent(key)}/disable`, {}, { timeout: 30000 }),
+  versions: (key: string) =>
+    api.get(`/strategy/scripts/${encodeURIComponent(key)}/versions`, { timeout: 30000 }),
+  rollback: (key: string, version: number) =>
+    api.post(
+      `/strategy/scripts/${encodeURIComponent(key)}/rollback/${version}`,
+      {},
+      { timeout: 30000 },
+    ),
+  backtest: (
+    key: string,
+    body: { start?: string; end?: string; initial_cash?: number; params?: Record<string, unknown> },
+  ) =>
+    api.post(`/strategy/scripts/${encodeURIComponent(key)}/backtest`, body, { timeout: 240000 }),
+}

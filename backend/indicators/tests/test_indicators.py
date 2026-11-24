@@ -220,3 +220,68 @@ def test_atr_uses_the_classic_wilder_seed():
     assert atr.iloc[: n - 1].isna().all()
     assert atr.iloc[n - 1] == pytest.approx(2.0)
     assert atr.iloc[-1] == pytest.approx(2.0)
+
+
+# ── TradingView library ───────────────────────────────────────────────
+
+
+def test_tradingview_library_has_every_captured_list():
+    from backend.indicators import tradingview
+
+    data = tradingview.catalog()
+    assert data["total"] >= 280
+    ranked = {entry["key"]: entry for entry in data["lists"]}
+    assert len(ranked["top"]["scripts"]) == 50
+    assert len(ranked["trending"]["scripts"]) == 50
+    assert len(ranked["standard"]["scripts"]) == 143
+    assert len(ranked["candlestick"]["scripts"]) == 45
+
+    popular = ranked["top"]["scripts"]
+    assert len({script["key"] for script in popular}) == 50
+    assert popular[0]["key"].startswith("tv-")
+    assert popular[0]["has_source"] is True
+
+    builtin = ranked["standard"]["scripts"][0]
+    assert builtin["key"].startswith("tvb-")
+    assert builtin["catalog_kind"] == "standard"
+    assert builtin["has_source"] is False
+
+
+def test_tradingview_script_detail_includes_source():
+    from backend.indicators import tradingview
+
+    script = tradingview.get("tv-supertrend")
+    assert script is not None
+    assert "study(" in script["pine_source"]
+    assert tradingview.get("does-not-exist") is None
+
+    builtin = tradingview.get("tvb-supertrend")
+    assert builtin is not None
+    assert builtin["catalog_kind"] == "standard"
+    assert builtin["pine_source"] == ""
+    assert builtin["ranks"] == {"standard": 118}
+
+
+# ── TradingView ports ─────────────────────────────────────────────────
+
+
+def test_tradingview_ports_resolve_to_implementations():
+    from backend.indicators import catalog, compute, tradingview_ports
+
+    for port in tradingview_ports.COMMUNITY_PORTS.values():
+        assert catalog.get(port) is not None
+        assert port in compute._COMPUTERS
+    for port in tradingview_ports.BUILTIN_ALIASES.values():
+        assert catalog.get(port) is not None
+        assert port in compute._COMPUTERS
+
+    assert tradingview_ports.resolve("tv-supertrend", "SuperTrend", "community") == "supertrend"
+    assert (
+        tradingview_ports.resolve(
+            "tvb-relative-strength-index", "Relative strength index", "standard"
+        )
+        == "rsi"
+    )
+    assert (
+        tradingview_ports.resolve("tv-smart-money-concepts-smc-luxalgo", "SMC", "community") is None
+    )

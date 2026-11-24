@@ -21,7 +21,9 @@ function clone<T>(value: T): T {
 
 function defaultsFor(def: IndicatorDef | null): Record<string, number> {
   const out: Record<string, number> = {}
-  for (const param of def?.params || []) out[param.name] = param.default
+  for (const param of def?.params || []) {
+    out[param.name] = typeof param.default === 'number' ? param.default : Number(param.default) || 0
+  }
   return out
 }
 
@@ -81,7 +83,9 @@ function apply() {
   const nextParams: Record<string, number> = {}
   for (const param of params.value) {
     const raw = Number(draft.value.params?.[param.name] ?? param.default)
-    nextParams[param.name] = Math.min(param.maximum, Math.max(param.minimum, raw))
+    const minimum = param.minimum ?? Number.NEGATIVE_INFINITY
+    const maximum = param.maximum ?? Number.POSITIVE_INFINITY
+    nextParams[param.name] = Math.min(maximum, Math.max(minimum, raw))
   }
   emit('apply', {
     params: nextParams,
@@ -120,9 +124,9 @@ function apply() {
             v-model.number="draft.params[param.name]"
             class="param-input"
             type="number"
-            :min="param.minimum"
-            :max="param.maximum"
-            :step="param.step"
+            :min="param.minimum ?? undefined"
+            :max="param.maximum ?? undefined"
+            :step="param.step ?? undefined"
           />
         </label>
         <label class="param-cell">

@@ -15,6 +15,8 @@ import TablePager from '../../components/TablePager.vue'
 import IndicatorsAlertsPanel from '../../components/indicators/IndicatorsAlertsPanel.vue'
 import IndicatorsLibrary from '../../components/indicators/IndicatorsLibrary.vue'
 import IndicatorsLibraryDialog from '../../components/indicators/IndicatorsLibraryDialog.vue'
+import PythonIndicatorScripts from '../../components/indicators/PythonIndicatorScripts.vue'
+import TradingViewLibrary from '../../components/indicators/TradingViewLibrary.vue'
 import IndicatorSettingsDialog from '../../components/indicators/IndicatorSettingsDialog.vue'
 import ChartStrategyTester from '../../components/indicators/ChartStrategyTester.vue'
 import IndicatorsCreateModal from '../../components/indicators/IndicatorsCreateModal.vue'
@@ -198,6 +200,7 @@ let observer: ResizeObserver | null = null
 
 const pageTitle = 'Chart'
 const showIndicatorLibrary = ref(false)
+const showTradingView = ref(false)
 
 const active = computed(
   () =>
@@ -497,6 +500,33 @@ function openCreate() {
   showCreate.value = true
 }
 
+function addTradingViewScript(payload: {
+  key: string
+  name: string
+  author: string
+  portKey: string
+}) {
+  if (!catalog.value.some(item => item.key === payload.key)) {
+    catalog.value = [
+      ...catalog.value,
+      {
+        key: payload.key,
+        label: payload.name,
+        category: 'tradingview',
+        description: `TradingView · ${payload.author}`,
+        params: [],
+        outputs: [payload.portKey],
+        panel: 'subpanel',
+        formula: `TradingView port: ${payload.portKey}`,
+        defaults: {},
+        source: 'tradingview',
+      } as any,
+    ]
+  }
+  showTradingView.value = false
+  addIndicator(payload.key)
+}
+
 function openLibrary(tab: 'all' | 'indicators' | 'custom' | 'strategies' = 'all') {
   pickerTab.value = tab
   showLibrary.value = true
@@ -691,7 +721,7 @@ async function createAlert() {
       symbol: scopeUniverse ? '' : symbol,
       market: market.value,
       universe: scopeUniverse ? alertForm.value.universe : '',
-      params: alertParams,
+      params: alertParams as Record<string, number>,
       rule,
       interval_seconds: Number(alertForm.value.interval_seconds) || 300,
     })
@@ -1981,6 +2011,7 @@ onUnmounted(() => {
         <button class="btn btn-sm" :disabled="!chartData" @click="openReplay">{{ t('Replay') }}</button>
         <button class="btn btn-sm" :class="{ 'btn-primary': showAlerts }" @click="toggleAlerts">{{ t('Alerts') }}</button>
         <button class="btn btn-sm" @click="toggleFullscreen">{{ t('Fullscreen') }}</button>
+        <PythonIndicatorScripts @refresh="loadCatalog" />
         <button class="btn btn-sm btn-primary" @click="openLibrary('all')">
           {{ t('Indicators & strategies') }}
         </button>
@@ -2284,6 +2315,13 @@ onUnmounted(() => {
       @run-backtest="startStrategyRun"
       @create-custom="showLibrary = false; openCreate()"
       @manage-indicators="showLibrary = false; showIndicatorLibrary = true"
+      @open-trading-view="showLibrary = false; showTradingView = true"
+    />
+
+    <TradingViewLibrary
+      v-if="showTradingView"
+      @close="showTradingView = false"
+      @add="addTradingViewScript"
     />
 
     <IndicatorSettingsDialog

@@ -61,12 +61,43 @@ async def lifespan(app: FastAPI):
         logger.error("PostgreSQL unavailable: %s", e)
 
     try:
+        from backend.indicators import tradingview
+
+        seeded = tradingview.seed()
+        if seeded:
+            logger.info("TradingView library ready (%s scripts)", seeded)
+    except Exception as e:
+        logger.warning("TradingView library seeding skipped: %s", e)
+
+    try:
+        from backend.system import settings as system_settings
+
+        system_settings.apply_runtime_settings()
+    except Exception as e:
+        logger.warning("Runtime settings not applied: %s", e)
+
+    try:
+        from backend.runtime import sandbox as script_sandbox
+
+        sandbox_info = script_sandbox.info()
+        logger.info(
+            "Script sandbox: %s (requested %s)",
+            sandbox_info["effective"],
+            sandbox_info["requested"],
+        )
+        if sandbox_info.get("warning"):
+            logger.warning("Script sandbox: %s", sandbox_info["warning"])
+    except Exception as e:
+        logger.warning("Script sandbox status unavailable: %s", e)
+
+    try:
         init_market_pool()
         logger.info("Market database pool ready")
     except Exception as e:
         logger.warning("Market database unavailable: %s", e)
 
     from backend.system.health import start_health_monitor
+
     start_health_monitor()
 
     try:
@@ -166,6 +197,7 @@ app.add_middleware(
 # Injects X-Request-ID into every request and logs it. Registered last so it is
 # the outermost middleware: auth and rate-limit denials carry the id too.
 
+
 class RequestIDMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         from backend.core.logging import generate_request_id, set_request_id
@@ -204,6 +236,7 @@ logger.info(
 )
 
 # ── Rate Limiting Middleware ──
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Rate limiter; in-process by default, PostgreSQL-backed when configured.
@@ -278,6 +311,7 @@ logger.info("Rate limiting enabled (write: 60/min, read: 300/min)")
 
 
 # ── Global Exception Handlers ──────────────────────────────────────────────
+
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -428,6 +462,7 @@ def ready():
 # Factor registry API
 try:
     from backend.factors.routes import router as factor_router
+
     app.include_router(factor_router)
 except ImportError as e:
     logger.warning(f"Factor routes not available: {e}")
@@ -435,6 +470,7 @@ except ImportError as e:
 # Data module API (market + reference data acquisition)
 try:
     from backend.datafeed.routes import router as data_router
+
     app.include_router(data_router)
 except ImportError as e:
     logger.warning(f"Data routes not available: {e}")
@@ -442,6 +478,7 @@ except ImportError as e:
 # Market catalog (asset classes, universes, coverage)
 try:
     from backend.markets.routes import router as market_router
+
     app.include_router(market_router)
 except ImportError as e:
     logger.warning(f"Market routes not available: {e}")
@@ -449,25 +486,44 @@ except ImportError as e:
 # Indicators module API (technical indicator library)
 try:
     from backend.indicators.routes import router as indicator_router
+
     app.include_router(indicator_router)
 except ImportError as e:
     logger.warning(f"Indicator routes not available: {e}")
 
+# User-authored Python indicators and strategies (sandboxed runtime)
+try:
+    from backend.runtime.routes import router as script_router
+
+    app.include_router(script_router)
+except ImportError as e:
+    logger.warning(f"Script routes not available: {e}")
+
+try:
+    from backend.runtime.strategy_routes import router as strategy_script_router
+
+    app.include_router(strategy_script_router)
+except ImportError as e:
+    logger.warning(f"Strategy script routes not available: {e}")
+
 # Strategies, backtest and trading modules
 try:
     from backend.strategies.routes import router as strategy_router
+
     app.include_router(strategy_router)
 except ImportError as e:
     logger.warning(f"Strategy routes not available: {e}")
 
 try:
     from backend.backtest.routes import router as backtest_router
+
     app.include_router(backtest_router)
 except ImportError as e:
     logger.warning(f"Backtest routes not available: {e}")
 
 try:
     from backend.trading.routes import router as trading_router
+
     app.include_router(trading_router)
 except ImportError as e:
     logger.warning(f"Trading routes not available: {e}")
@@ -481,6 +537,7 @@ except ImportError as e:
 # System monitoring API
 try:
     from backend.system.routes import router as system_router
+
     app.include_router(system_router)
 except ImportError as e:
     logger.warning(f"System routes not available: {e}")
@@ -494,6 +551,7 @@ except ImportError as e:
 # System health monitor
 try:
     from backend.system.health import router as health_router
+
     app.include_router(health_router)
 except ImportError as e:
     logger.warning(f"System health routes not available: {e}")
@@ -501,6 +559,7 @@ except ImportError as e:
 # System settings (centralized configuration)
 try:
     from backend.system.settings import router as settings_router
+
     app.include_router(settings_router)
 except ImportError as e:
     logger.warning(f"System settings routes not available: {e}")

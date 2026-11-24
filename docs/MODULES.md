@@ -154,11 +154,23 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
   （日线一年、日内按周期），最后一根 K 线用实时报价合成（报价 × 最近复权因子，
   因子随批量指标接口返回）。
 
-当前 17 个指标：MA、EMA、WMA、BOLL、MACD、RSI、KDJ、WR、CCI、ROC、PSY、MFI、BIAS、ATR、STD、OBV、Volume MA。
+当前内置指标：MA、EMA、WMA、BOLL、MACD、RSI、KDJ、WR、CCI、ROC、PSY、MFI、BIAS、ATR、STD、OBV、Volume MA，另有
+Supertrend、Squeeze Momentum 等 TradingView 移植实现。TradingView 社区/内置脚本库（288 条）通过图表内的
+「TradingView library」浏览；可移植的脚本用 `tradingview_ports.py` 映射到原生实现后即可加到图上，其余仅作 Pine 源码参考。
+
+用户也可以用 Python 写指标：`backend/runtime/` 提供沙箱执行、版本、校验、激活与运行告警；图表的
+「Python indicator」按钮打开编辑器，保存并激活后会出现在指标目录与添加弹窗中。
+
+### Experiment Ledger（实验台账）
+
+`backend/ledger/` 把每次回测汇总成 `experiment_ledger` 一行（策略、周期、参数、成本、净值指标、OOS 标记、
+人工 verdict/notes），`make ledger-collect` 增量收集、`make ledger-summary` 输出日报。人工字段不会被采集覆盖。
 
 ### Strategies（策略）
 
-把「因子表达式」或「Python 代码」变成「持仓规则」，一份定义同时给回测与交易用。
+把「因子表达式」或「Python 代码」变成「持仓规则」，一份定义同时给回测与交易用。另有一类
+**用户 Python 策略脚本**（`/api/strategy/scripts`，Strategies 页的「Python strategy」弹窗）：沙箱执行、
+版本/激活/回滚、独立回测；账户可以绑定 `python:<key>`，由交易 runner 取最新权重。
 
 **表达式策略**（`engine=expression`）：
 
