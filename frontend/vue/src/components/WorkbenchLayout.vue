@@ -76,7 +76,6 @@ onUnmounted(() => {
   gap: 0;
   align-items: stretch;
   min-height: 0;
-  background: var(--bg);
 }
 .workbench.wb-fill {
   height: calc(100dvh - var(--modulebar-h));

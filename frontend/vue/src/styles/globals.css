@@ -191,6 +191,9 @@ body {
    the list column runs edge to edge, so the shell must not scroll or clip it. */
 .content.content-workbench {
   overflow: hidden;
+  /* A workbench canvas is a sheet of paper, the same surface as the session
+     panel beside it. */
+  background: var(--card);
 }
 /* A session page is an artifact pane: no gutter, the artifact header sits on
    the column's top edge and the workbench runs to the window's edges. */
