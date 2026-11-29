@@ -7,6 +7,8 @@ const props = defineProps<{
   versions: any[]
   selectedRunId: string
   baselineRunIds: string[]
+  /** Narrow column: the hint moves into a tooltip and the table tightens. */
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -117,13 +119,18 @@ function onRow(event: MouseEvent, row: any) {
 </script>
 
 <template>
-  <div class="version-table-wrap">
+  <div class="version-table-wrap" :class="{ compact }">
     <div class="version-head">
-      <span class="sub">
+      <span
+        v-if="compact"
+        class="version-title"
+        :title="t('Each version uses its median run for the chosen metric; the range is worst–best (in-sample).')"
+      >{{ t('Versions') }}</span>
+      <span v-else class="sub">
         {{ t('Each version uses its median run for the chosen metric; the range is worst–best (in-sample).') }}
       </span>
       <label class="version-metric">
-        <span>{{ t('Metric') }}</span>
+        <span v-if="!compact">{{ t('Metric') }}</span>
         <select v-model="metric" class="version-select">
           <option v-for="item in METRICS" :key="item.key" :value="item.key">{{ t(item.label) }}</option>
         </select>
@@ -134,22 +141,24 @@ function onRow(event: MouseEvent, row: any) {
       <table class="af version-table">
         <thead>
           <tr>
-            <th>{{ t('Version') }}</th>
-            <th>{{ t('Note') }}</th>
-            <th class="num">{{ t('Runs') }}</th>
+            <th v-if="!compact">{{ t('Version') }}</th>
+            <th v-else></th>
+            <th v-if="!compact">{{ t('Note') }}</th>
+            <th v-if="!compact" class="num">{{ t('Runs') }}</th>
             <th class="num">{{ t('Return') }}</th>
             <th class="num">{{ t('Sharpe') }}</th>
             <th class="num">{{ t('Max DD') }}</th>
-            <th class="num">{{ t('Calmar') }}</th>
-            <th class="num">Δ {{ t(metricLabel) }}</th>
+            <th v-if="!compact" class="num">{{ t('Calmar') }}</th>
+            <th class="num" :title="t(metricLabel)">{{ compact ? 'Δ' : `Δ ${t(metricLabel)}` }}</th>
             <th class="num">{{ t('Range') }}</th>
-            <th>{{ t('Status') }}</th>
+            <th v-if="!compact">{{ t('Status') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr
             v-for="row in rows"
             :key="row.version"
+            :title="compact ? row.note || undefined : undefined"
             :class="{
               'selected-run': selectedVersion === row.version,
               'baseline-run': baselineRank(row.version) > 0,
@@ -159,17 +168,18 @@ function onRow(event: MouseEvent, row: any) {
           >
             <td>
               <span class="badge" :class="selectedVersion === row.version ? 'blue' : 'gray'">v{{ row.version }}</span>
+              <span v-if="compact && row.count" class="version-count">×{{ row.count }}</span>
               <span v-if="baselineRank(row.version)" class="baseline-rank">{{ baselineRank(row.version) }}</span>
-              <span v-if="!row.previousVersion" class="badge purple version-first">{{ t('first') }}</span>
+              <span v-if="!compact && !row.previousVersion" class="badge purple version-first">{{ t('first') }}</span>
             </td>
-            <td class="version-note" :title="row.note">{{ row.note || '—' }}</td>
-            <td class="num">{{ row.count }}</td>
+            <td v-if="!compact" class="version-note" :title="row.note">{{ row.note || '—' }}</td>
+            <td v-if="!compact" class="num">{{ row.count }}</td>
             <td class="num" :class="(row.median?.metrics?.total_return ?? 0) >= 0 ? 'pos' : 'neg'">
               {{ fmt('total_return', row.median?.metrics?.total_return) }}
             </td>
             <td class="num">{{ fmt('sharpe', row.median?.metrics?.sharpe) }}</td>
             <td class="num">{{ fmt('max_drawdown', row.median?.metrics?.max_drawdown) }}</td>
-            <td class="num">{{ fmt('calmar', row.median?.metrics?.calmar) }}</td>
+            <td v-if="!compact" class="num">{{ fmt('calmar', row.median?.metrics?.calmar) }}</td>
             <td class="num">
               <span
                 v-if="row.delta !== null"
@@ -183,13 +193,13 @@ function onRow(event: MouseEvent, row: any) {
                 ? '—'
                 : `${fmt(metric, row.worstValue)} – ${fmt(metric, row.bestValue)}` }}
             </td>
-            <td>
+            <td v-if="!compact">
               <span v-if="row.median" class="badge green">{{ t('completed') }}</span>
               <span v-else class="badge amber">{{ t('no completed run') }}</span>
             </td>
           </tr>
           <tr v-if="!rows.length">
-            <td colspan="9" class="empty">{{ t('No versions with runs yet.') }}</td>
+            <td :colspan="compact ? 6 : 10" class="empty">{{ t('No versions with runs yet.') }}</td>
           </tr>
         </tbody>
       </table>
@@ -207,6 +217,7 @@ function onRow(event: MouseEvent, row: any) {
   margin-bottom: 6px;
 }
 .version-metric { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text2); }
+.version-title { font-size: 12px; font-weight: 600; color: var(--text); cursor: help; }
 .version-select {
   height: 24px;
   padding: 0 6px;
@@ -217,6 +228,12 @@ function onRow(event: MouseEvent, row: any) {
   font-size: 11px;
 }
 .version-scroll { max-height: 240px; overflow: auto; }
+.version-table-wrap.compact .version-scroll { max-height: 218px; }
+.version-table-wrap.compact .version-table th,
+.version-table-wrap.compact .version-table td { padding: 3px 3px; font-size: 10px; }
+.version-table-wrap.compact .version-note { max-width: 104px; }
+.version-table-wrap.compact .version-range { font-size: 9.5px; }
+.version-count { margin-left: 3px; font-size: 9px; color: var(--text2); }
 .version-table tbody tr.selectable { cursor: pointer; }
 .version-table tbody tr.selected-run > td { background: color-mix(in srgb, var(--primary) 8%, transparent); }
 .version-table tbody tr.baseline-run > td { background: color-mix(in srgb, var(--primary) 4%, transparent); }

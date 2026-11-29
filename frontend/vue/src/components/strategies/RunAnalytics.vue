@@ -3,24 +3,42 @@ import * as echarts from 'echarts'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import { useMarketsStore } from '../../stores/markets'
+import EquityCurveChart from '../charts/EquityCurveChart.vue'
 
 const props = withDefaults(
   defineProps<{
-    equity?: any[]
-    market?: string
-    runName?: string
+    points?: any[]
+    baselines?: Array<{ label?: string; points: any[] }>
     metrics?: Record<string, any>
+    market?: string
+    showBenchmark?: boolean
     height?: number
+    /** Let the pane take the height its card leaves instead of a fixed one. */
+    fill?: boolean
   }>(),
-  { equity: () => [], market: 'cn_a', runName: '', metrics: () => ({}), height: 150 },
+  {
+    points: () => [],
+    baselines: () => [],
+    metrics: () => ({}),
+    market: 'cn_a',
+    showBenchmark: true,
+    height: 250,
+    fill: false,
+  },
 )
 
 const markets = useMarketsStore()
-
 const barsPerYear = computed(() => markets.market(props.market)?.bars_per_year || 252)
 
-const points = computed(() =>
-  (props.equity || [])
+const VIEWS = [
+  { key: 'equity', label: 'Equity' },
+  { key: 'monthly', label: 'Monthly' },
+  { key: 'rolling', label: 'Rolling' },
+] as const
+const view = ref<'equity' | 'monthly' | 'rolling'>('equity')
+
+const rows = computed(() =>
+  (props.points || [])
     .map(point => ({
       date: String(point.trade_date || point.date || '').slice(0, 10),
       equity: Number(point.equity ?? point.value ?? 0),
@@ -32,28 +50,32 @@ const points = computed(() =>
 
 /** Monthly returns: last equity of a month over the previous month's last. */
 const monthlyRows = computed(() => {
-  const rows = points.value
-  if (rows.length < 2) return []
+  const points = rows.value
+  if (points.length < 2) return []
   const monthEnd = new Map<string, number>()
-  for (const point of rows) monthEnd.set(point.date.slice(0, 7), point.equity)
+  for (const point of points) monthEnd.set(point.date.slice(0, 7), point.equity)
   const months = [...monthEnd.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-  const yearRows = new Map<number, { year: number; months: (number | null)[]; total: number | null }>()
-  let previous = rows[0].equity
-  let previousYearEnd = rows[0].equity
+  const byYear = new Map<number, { year: number; months: (number | null)[]; total: number | null }>()
+  let previous = points[0].equity
+  let previousYearEnd = points[0].equity
   for (const [key, value] of months) {
     const year = Number(key.slice(0, 4))
     const month = Number(key.slice(5, 7))
     const change = value / previous - 1
     previous = value
-    if (!yearRows.has(year)) yearRows.set(year, { year, months: Array(12).fill(null), total: null })
-    const row = yearRows.get(year)!
+    if (!byYear.has(year)) byYear.set(year, { year, months: Array(12).fill(null), total: null })
+    const row = byYear.get(year)!
     row.months[month - 1] = change
-    if (month === 12 || key === months[months.length - 1][0]) {
-      row.total = value / previousYearEnd - 1
-    }
+    if (month === 12 || key === months[months.length - 1][0]) row.total = value / previousYearEnd - 1
     if (month === 12) previousYearEnd = value
   }
-  return [...yearRows.values()].sort((a, b) => b.year - a.year)
+  return [...byYear.values()].sort((a, b) => b.year - a.year)
+})
+
+const monthSummary = computed(() => {
+  const values = monthlyRows.value.flatMap(row => row.months).filter((v): v is number => v !== null)
+  if (!values.length) return null
+  return { best: Math.max(...values), worst: Math.min(...values), count: values.length }
 })
 
 function cellStyle(value: number | null) {
@@ -67,12 +89,12 @@ function cellStyle(value: number | null) {
 
 /** Rolling Sharpe over one year of bars, annualised by the market's calendar. */
 const rolling = computed(() => {
-  const rows = points.value
+  const points = rows.value
   const window = Math.max(20, Math.round(barsPerYear.value))
-  if (rows.length <= window) return []
+  if (points.length <= window) return []
   const returns: number[] = []
-  for (let index = 1; index < rows.length; index += 1) {
-    returns.push(rows[index].equity / rows[index - 1].equity - 1)
+  for (let index = 1; index < points.length; index += 1) {
+    returns.push(points[index].equity / points[index - 1].equity - 1)
   }
   const out: Array<{ date: string; value: number }> = []
   let sum = 0
@@ -86,10 +108,9 @@ const rolling = computed(() => {
     }
     if (index >= window - 1) {
       const mean = sum / window
-      const variance = Math.max(0, sumSq / window - mean * mean)
-      const std = Math.sqrt(variance)
+      const std = Math.sqrt(Math.max(0, sumSq / window - mean * mean))
       out.push({
-        date: rows[index + 1].date,
+        date: points[index + 1].date,
         value: std > 0 ? (mean / std) * Math.sqrt(barsPerYear.value) : 0,
       })
     }
@@ -100,7 +121,7 @@ const rolling = computed(() => {
 const underwater = computed(() => {
   let longest = 0
   let current = 0
-  for (const point of points.value) {
+  for (const point of rows.value) {
     if (point.drawdown < -1e-9) {
       current += 1
       longest = Math.max(longest, current)
@@ -114,10 +135,7 @@ const underwater = computed(() => {
 const rollingStats = computed(() => {
   const values = rolling.value.map(item => item.value).sort((a, b) => a - b)
   if (!values.length) return null
-  return {
-    median: values[Math.floor(values.length / 2)],
-    min: values[0],
-  }
+  return { median: values[Math.floor(values.length / 2)], min: values[0] }
 })
 
 const hasDrawdownDays = computed(
@@ -141,7 +159,7 @@ function render() {
     {
       animation: false,
       backgroundColor: 'transparent',
-      grid: { left: 46, right: 12, top: 18, bottom: 22 },
+      grid: { left: 40, right: 12, top: 14, bottom: 20 },
       tooltip: {
         trigger: 'axis',
         backgroundColor: '#1a1a2e',
@@ -187,10 +205,10 @@ function render() {
 }
 
 watch(
-  () => [props.equity, props.market],
+  () => [props.points, props.market, view.value],
   async () => {
     await nextTick()
-    render()
+    if (view.value === 'rolling') render()
   },
   { deep: true },
 )
@@ -198,7 +216,7 @@ watch(
 onMounted(async () => {
   if (!markets.catalog) void markets.load()
   await nextTick()
-  render()
+  if (view.value === 'rolling') render()
 })
 
 onUnmounted(() => {
@@ -209,22 +227,51 @@ onUnmounted(() => {
 })
 
 const monthLabels = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']
+
+function pct(value: number | null) {
+  return value === null ? '—' : `${(value * 100).toFixed(1)}%`
+}
 </script>
 
 <template>
-  <div v-if="monthlyRows.length || rolling.length" class="card stability-card">
-    <div class="detail-head">
-      <div>
-        <h4>{{ t('Returns and stability') }}</h4>
-        <span class="sub">{{ runName }} · {{ t('Monthly returns, rolling Sharpe and time under water') }}</span>
+  <div class="run-analytics">
+    <div class="ra-bar">
+      <div class="ra-tabs">
+        <button
+          v-for="item in VIEWS"
+          :key="item.key"
+          class="ra-tab"
+          :class="{ active: view === item.key }"
+          @click="view = item.key"
+        >{{ t(item.label) }}</button>
       </div>
-      <span class="sub stability-bars">{{ barsPerYear }} {{ t('bars per year') }}</span>
+      <div class="ra-note sub">
+        <template v-if="view === 'monthly' && monthSummary">
+          {{ t('Monthly returns') }} (%)
+          · {{ t('{n} months', { n: monthSummary.count }) }}
+          · {{ t('best {best} · worst {worst}', { best: pct(monthSummary.best), worst: pct(monthSummary.worst) }) }}
+        </template>
+        <template v-else-if="view === 'rolling' && rollingStats">
+          {{ barsPerYear }} {{ t('bars per year') }}
+          · {{ t('median {median} · min {min}', {
+            median: rollingStats.median.toFixed(2),
+            min: rollingStats.min.toFixed(2),
+          }) }}
+        </template>
+      </div>
     </div>
 
-    <div v-if="monthlyRows.length" class="monthly-block">
-      <div class="stability-label">{{ t('Monthly returns') }}</div>
-      <div class="table-scroll">
-        <table class="af monthly-table">
+    <div class="ra-body" :class="{ fill }" :style="fill ? undefined : { height: `${height}px` }">
+      <EquityCurveChart
+        v-if="view === 'equity'"
+        :points="points"
+        :baselines="baselines"
+        :show-benchmark="showBenchmark"
+        :height="fill ? 0 : height"
+      />
+
+      <div v-else-if="view === 'monthly'" class="ra-scroll">
+        <table v-if="monthlyRows.length" class="af monthly-table">
           <thead>
             <tr>
               <th>{{ t('Year') }}</th>
@@ -240,59 +287,71 @@ const monthLabels = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10',
                 :key="index"
                 class="num mono month-cell"
                 :style="cellStyle(value)"
-              >{{ value === null ? '' : `${(value * 100).toFixed(1)}%` }}</td>
+              >{{ value === null ? '' : (value * 100).toFixed(1) }}</td>
               <td class="num mono year-cell" :class="(row.total ?? 0) >= 0 ? 'pos' : 'neg'">
-                {{ row.total === null ? '—' : `${(row.total * 100).toFixed(1)}%` }}
+                {{ pct(row.total) }}
               </td>
             </tr>
           </tbody>
         </table>
+        <div v-else class="empty-inline sub">{{ t('No monthly history yet.') }}</div>
       </div>
-    </div>
 
-    <div v-if="rolling.length" class="rolling-block">
-      <div class="stability-label">
-        {{ t('Rolling Sharpe') }} · {{ barsPerYear }} {{ t('bars') }}
-      </div>
-      <div ref="chartEl" class="stability-chart" :style="{ height: `${height}px` }"></div>
-      <div class="sub stability-stats">
-        <template v-if="hasDrawdownDays">
-          {{ t('Max drawdown days') }} {{ metrics.max_drawdown_days }}
-          <template v-if="metrics.recovery_days !== undefined && metrics.recovery_days !== null">
-            · {{ t('Recovery days') }} {{ metrics.recovery_days }}
+      <div v-else class="ra-rolling">
+        <div
+          ref="chartEl"
+          class="ra-chart"
+          :style="fill ? { flex: 1, height: 'auto' } : { height: `${height - 22}px` }"
+        ></div>
+        <div class="ra-stats sub">
+          <template v-if="hasDrawdownDays">
+            {{ t('Max drawdown days') }} {{ metrics.max_drawdown_days }}
+            <template v-if="metrics.recovery_days !== undefined && metrics.recovery_days !== null">
+              · {{ t('Recovery days') }} {{ metrics.recovery_days }}
+            </template>
+            ·
           </template>
-          ·
-        </template>
-        <template v-else>
-          {{ t('Longest time under water: {n} bars', { n: underwater.longest }) }} ·
-        </template>
-        {{ t('Currently under water: {n} bars', { n: underwater.current }) }}
-        <template v-if="rollingStats">
-          · {{ t('Rolling Sharpe median {median} · min {min}', {
-            median: rollingStats.median.toFixed(2),
-            min: rollingStats.min.toFixed(2),
-          }) }}
-        </template>
+          <template v-else>
+            {{ t('Longest time under water: {n} bars', { n: underwater.longest }) }} ·
+          </template>
+          {{ t('Currently under water: {n} bars', { n: underwater.current }) }}
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.stability-card { padding: 12px; }
-.stability-card h4 { margin: 0; font-size: 13px; }
-.stability-bars { flex: none; }
-.stability-label {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text2);
-  margin: 8px 0 4px;
+.run-analytics { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.ra-bar { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+.ra-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
 }
-.month-cell { font-size: 10px; min-width: 44px; text-align: right; }
+.ra-tab {
+  padding: 2px 9px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ra-tab:hover { color: var(--text); }
+.ra-tab.active { background: var(--card); color: var(--text); box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06)); }
+.ra-note { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ra-body { min-height: 0; min-width: 0; }
+.ra-body.fill { flex: 1; }
+.run-analytics.fill { flex: 1; min-height: 0; }
+.ra-scroll { height: 100%; overflow: auto; }
+.monthly-table { font-size: 10px; }
+.monthly-table th, .monthly-table td { padding: 2px 2px; white-space: nowrap; }
+.month-cell { text-align: right; min-width: 30px; }
 .year-cell { font-weight: 600; }
-.rolling-block { margin-top: 6px; }
-.stability-chart { width: 100%; }
-.stability-stats { margin-top: 4px; }
+.ra-rolling { display: flex; flex-direction: column; height: 100%; }
+.ra-chart { width: 100%; }
+.ra-stats { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

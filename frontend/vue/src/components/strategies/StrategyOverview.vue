@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { t } from '../../i18n'
-import EquityCurveChart from '../charts/EquityCurveChart.vue'
 import StrategyRunTable from './StrategyRunTable.vue'
 import BatchResearch from './BatchResearch.vue'
-import RunStability from './RunStability.vue'
+import RunAnalytics from './RunAnalytics.vue'
 import VersionTable from './VersionTable.vue'
 import type { StrategyRow } from '../../services/strategies'
 
@@ -146,6 +145,15 @@ const windowHint = computed(() => {
   return t('Aligned to {start} → {end}', { start, end })
 })
 
+/** The parameter combination behind the selected run, when it came from a sweep. */
+const runParams = computed(() => {
+  const params = (props.selectedRun as any)?.params || {}
+  return Object.entries(params)
+    .filter(([key]) => !['batch_id', 'grid', 'instance_id'].includes(key))
+    .map(([key, value]) => `${key.replace(/^params\./, '')}=${value}`)
+    .join(' · ')
+})
+
 /** Runs and sweeps belong to the selected version; "all versions" is an escape hatch. */
 const selectedVersion = computed(() =>
   Number((props.selectedRun as any)?.source_version || props.version || 0),
@@ -175,15 +183,6 @@ const tableScope = computed(() =>
       : `v${selectedVersion.value || '—'}`,
 )
 
-/** The parameter combination behind the selected run, when it came from a sweep. */
-const runParams = computed(() => {
-  const params = (props.selectedRun as any)?.params || {}
-  return Object.entries(params)
-    .filter(([key]) => !['batch_id', 'grid', 'instance_id'].includes(key))
-    .map(([key, value]) => `${key.replace(/^params\./, '')}=${value}`)
-    .join(' · ')
-})
-
 function when(value: string | null | undefined) {
   if (!value) return '—'
   const date = new Date(value)
@@ -207,285 +206,311 @@ function inputsLabel(manifest: any): string {
 </script>
 
 <template>
-            <div v-if="selectedRun" class="card overview-chart">
-              <div class="detail-head compare-head">
-                <div class="compare-pickers">
-                  <div v-if="baselineRuns.length" class="baseline-chips">
-                    <span
-                      v-for="(run, index) in baselineRuns"
-                      :key="run.run_id"
-                      class="baseline-chip"
-                      :style="{ borderColor: BASELINE_COLORS[index % BASELINE_COLORS.length] }"
-                    >
-                      <span class="baseline-dot" :style="{ background: BASELINE_COLORS[index % BASELINE_COLORS.length] }"></span>
-                      {{ runLabel(run) }}
-                      <button
-                        class="baseline-remove"
-                        :title="t('Remove from the comparison')"
-                        @click="emit('toggleBaseline', run.run_id)"
-                      >×</button>
-                    </span>
-                  </div>
-                </div>
-                <button class="btn btn-xs" @click="emit('tab', 'backtest')">{{ t('All backtests') }}</button>
-              </div>
-              <VersionTable
-                :runs="runs"
-                :versions="versions"
-                :selected-run-id="selectedRunId"
-                :baseline-run-ids="baselineRunIds"
-                @select-run="emit('selectRun', $event)"
-                @toggle-run="emit('toggleBaseline', $event)"
-              />
-
-              <div class="sub compare-meta">
-                {{ selectedRun.name || selectedRun.run_id }}
-                <template v-if="selectedRun.start_date"> · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}</template>
-                <template v-if="windowHint"> · {{ windowHint }}</template>
-                <span class="compare-facts">
-                  {{ strategy.market }} / {{ strategy.universe }} · {{ strategy.interval }}
-                  <template v-if="runParams"> · {{ runParams }}</template>
-                </span>
-              </div>
-              <EquityCurveChart
-                :points="selectedEquity"
-                :baselines="chartBaselines"
-                :show-benchmark="!baselineRuns.length"
-                :height="250"
-              />
-              <div class="run-metrics">
-                <span v-if="baselineRuns.length" class="run-metrics-note">
-                  {{ t('Δ vs {name}', { name: chartBaselines[0]?.label }) }}
-                </span>
-                <div v-for="metric in metricRows" :key="metric.key" class="run-metric">
-                  <span class="run-metric-label">{{ t(metric.label) }}</span>
-                  <span class="run-metric-value" :class="runTone(metric)">{{ metricValue(metric) }}</span>
-                  <span
-                    v-if="metric.deltaText"
-                    class="run-metric-delta"
-                    :class="metric.neutral ? 'muted' : metric.delta !== null && metric.delta < 0 ? 'neg' : 'pos'"
-                  >{{ metric.deltaText }}</span>
-                </div>
-              </div>
+  <div class="research-canvas">
+    <div class="research-grid">
+    <section class="research-main">
+      <div class="card overview-chart">
+        <div class="detail-head compare-head">
+          <div class="compare-pickers">
+            <div v-if="baselineRuns.length" class="baseline-chips">
+              <span
+                v-for="(run, index) in baselineRuns"
+                :key="run.run_id"
+                class="baseline-chip"
+                :style="{ borderColor: BASELINE_COLORS[index % BASELINE_COLORS.length] }"
+              >
+                <span class="baseline-dot" :style="{ background: BASELINE_COLORS[index % BASELINE_COLORS.length] }"></span>
+                {{ runLabel(run) }}
+                <button
+                  class="baseline-remove"
+                  :title="t('Remove from the comparison')"
+                  @click="emit('toggleBaseline', run.run_id)"
+                >×</button>
+              </span>
             </div>
+            <span v-else class="sub compare-hint">
+              {{ t('Shift-click a run or a version row to add it to the comparison') }}
+            </span>
+          </div>
+          <button class="btn btn-xs" @click="emit('tab', 'backtest')">{{ t('All backtests') }}</button>
+        </div>
 
-            <RunStability
-              v-if="selectedRun"
-              :equity="selectedEquity"
-              :metrics="selectedMetrics"
-              :market="(selectedRun as any).market || strategy.market"
-              :run-name="runLabel(selectedRun)"
-            />
-
-            <BatchResearch
-              :batches="batches"
-              :version="version"
-              :latest-version="latestVersion"
-              :selected-batch-id="selectedBatchId"
-              :detail="batchDetail"
-              :loading="batchLoading"
-              @select-batch="emit('selectBatch', $event)"
-              @select-run="emit('selectRun', $event)"
-              @compare-top="emit('compareRuns', $event)"
-              @sweep="emit('sweep')"
-            />
-
-            <div v-if="!selectedRun" class="card overview-chart empty-overview">
-              <h4>{{ t('No backtests yet.') }}</h4>
-              <p class="sub">
-                {{ t('Run a backtest from the header, or ask the assistant to write and run one — the comparison shows up here.') }}
-              </p>
+        <template v-if="selectedRun">
+          <div class="sub compare-meta">
+            {{ selectedRun.name || selectedRun.run_id }}
+            <template v-if="selectedRun.start_date"> · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}</template>
+            <template v-if="windowHint"> · {{ windowHint }}</template>
+            <span class="compare-facts">
+              {{ strategy.market }} / {{ strategy.universe }} · {{ strategy.interval }}
+              <template v-if="runParams"> · {{ runParams }}</template>
+            </span>
+          </div>
+          <RunAnalytics
+            class="analytics-fill"
+            fill
+            :points="selectedEquity"
+            :baselines="chartBaselines"
+            :metrics="selectedMetrics"
+            :market="(selectedRun as any).market || strategy.market"
+            :show-benchmark="!baselineRuns.length"
+            :height="220"
+          />
+          <div class="run-metrics">
+            <span v-if="baselineRuns.length" class="run-metrics-note">
+              {{ t('Δ vs {name}', { name: chartBaselines[0]?.label }) }}
+            </span>
+            <div v-for="metric in metricRows" :key="metric.key" class="run-metric">
+              <span class="run-metric-label">{{ t(metric.label) }}</span>
+              <span class="run-metric-value" :class="runTone(metric)">{{ metricValue(metric) }}</span>
+              <span
+                v-if="metric.deltaText"
+                class="run-metric-delta"
+                :class="metric.neutral ? 'muted' : metric.delta !== null && metric.delta < 0 ? 'neg' : 'pos'"
+              >{{ metric.deltaText }}</span>
             </div>
+          </div>
+        </template>
 
-            <StrategyRunTable
-              :runs="tableRuns"
-              :selected-run-id="selectedRunId"
-              :baseline-run-ids="baselineRunIds"
-              :param-keys="tableParamKeys"
-              :scope-label="tableScope"
-              :all-versions="scopeAll"
-              @select-run="emit('selectRun', $event)"
-              @toggle-baseline="emit('toggleBaseline', $event)"
-              @toggle-scope="scopeAll = !scopeAll"
-            />
+        <div v-else class="empty-overview">
+          <h4>{{ t('No backtests yet.') }}</h4>
+          <p class="sub">
+            {{ t('Run a backtest from the header, or ask the assistant to write and run one — the comparison shows up here.') }}
+          </p>
+        </div>
+      </div>
+    </section>
 
-            <div class="overview-stack">
-                <div class="card overview-card">
-                  <div class="detail-head">
-                    <div>
-                      <h4>
-                        {{ t('Current configuration') }}
-                        <span v-if="versions.length" class="badge gray">v{{ versions[0].version }}</span>
-                      </h4>
-                      <span class="sub">{{ strategy.engine === 'code' ? t('Python code') : strategy.engine === 'pool' ? t('Factor pool') : t('Factor expression') }}</span>
-                    </div>
-                    <button class="btn btn-xs" @click="emit('edit')">{{ t('Edit') }}</button>
-                  </div>
-                  <dl class="spec-grid compact">
-                    <div v-if="strategy.engine === 'code'">
-                      <dt>{{ t('Engine') }}</dt><dd><span class="badge purple">{{ t('Python code') }}</span></dd>
-                    </div>
-                    <div v-else-if="strategy.engine === 'expression'">
-                      <dt>{{ t('Expression') }}</dt><dd class="mono">{{ strategy.expression }}</dd>
-                    </div>
-                    <div v-else>
-                      <dt>{{ t('Factor pool') }}</dt>
-                      <dd class="mono">
-                        {{ strategy.factor_pool_id || '—' }}
-                        <span v-if="strategy.factor_pool_version"> · v{{ strategy.factor_pool_version }}</span>
-                      </dd>
-                    </div>
-                    <div><dt>{{ t('Market') }}</dt><dd>{{ strategy.market }}</dd></div>
-                    <div><dt>{{ t('Benchmark') }}</dt><dd class="mono">{{ strategy.benchmark || t('equal-weight universe') }}</dd></div>
-                    <div><dt>{{ t('Universe') }}</dt><dd>{{ strategy.engine === 'code' ? t('{n} names', { n: (strategy.manifest as any)?.universe?.length || 0 }) : strategy.universe }}</dd></div>
-                    <div><dt>{{ t('Interval') }}</dt><dd>{{ strategy.interval }}</dd></div>
-                    <div><dt>{{ t('Rebalance') }}</dt><dd>{{ t(strategy.rebalance) }}</dd></div>
-                    <div v-if="strategy.engine === 'code'"><dt>{{ t('Benchmark') }}</dt><dd>{{ (strategy.manifest as any)?.benchmark || '—' }}</dd></div>
-                    <div v-else><dt>{{ t('Selection') }}</dt><dd>{{ strategy.selection?.mode === 'quantile' ? t('quantile {value}', { value: pct(strategy.selection?.quantile) }) : t('top {n}', { n: strategy.selection?.top_n }) }}</dd></div>
-                    <div><dt>{{ t('Weighting') }}</dt><dd>{{ t(strategy.weighting) }}</dd></div>
-                    <div v-if="strategy.engine === 'code'"><dt>{{ t('Warmup') }}</dt><dd>{{ (strategy.manifest as any)?.warmup ?? '—' }}</dd></div>
-                    <div v-else><dt>{{ t('Direction') }}</dt><dd>{{ strategy.direction === 'lower_is_long' ? t('lower is long') : t('higher is long') }}</dd></div>
-                    <div v-if="strategy.engine === 'code'"><dt>{{ t('Schedules') }}</dt><dd>{{ scheduleLabel(strategy.manifest) }}</dd></div>
-                    <div v-if="strategy.engine === 'code'"><dt>{{ t('Inputs') }}</dt><dd class="mono">{{ inputsLabel(strategy.manifest) }}</dd></div>
-                    <div v-else><dt>{{ t('Max weight') }}</dt><dd>{{ pct(strategy.constraints?.max_weight) }}</dd></div>
-                    <div><dt>{{ t('Commission') }}</dt><dd>{{ strategy.cost_model?.commission_bps }} bps</dd></div>
-                    <div><dt>{{ t('Slippage') }}</dt><dd>{{ strategy.cost_model?.slippage_bps }} bps</dd></div>
-                    <div><dt>{{ t('Stamp duty') }}</dt><dd>{{ strategy.cost_model?.stamp_duty_bps }} bps</dd></div>
-                  </dl>
-                  <div v-if="strategy.engine === 'code'" class="mono sub" style="margin-top:8px">
-                    {{ t('Code hash') }} · {{ (strategy.code_hash || '').slice(0, 18) }}…
-                  </div>
-                </div>
+    <aside class="research-side">
+      <div class="card side-card">
+        <VersionTable
+          compact
+          :runs="runs"
+          :versions="versions"
+          :selected-run-id="selectedRunId"
+          :baseline-run-ids="baselineRunIds"
+          @select-run="emit('selectRun', $event)"
+          @toggle-run="emit('toggleBaseline', $event)"
+        />
+      </div>
 
-                <div v-if="preview" id="preview-holdings" class="card overview-card">
-                  <div class="detail-head">
-                    <div>
-                      <h4>{{ t('Latest holdings') }}</h4>
-                      <span class="sub">{{ preview.dates?.[0] || '—' }} → {{ preview.latest_date || '—' }} · {{ t('{n} names', { n: preview.latest_holdings?.length || 0 }) }}</span>
-                    </div>
-                  </div>
-                  <div class="table-scroll">
-                    <table class="af">
-                      <thead><tr><th>{{ t('Instrument') }}</th><th class="num">{{ t('Weight') }}</th></tr></thead>
-                      <tbody>
-                        <tr v-for="h in preview.latest_holdings" :key="h.ts_code">
-                          <td class="mono">{{ h.ts_code }}</td>
-                          <td class="num">{{ pct(h.weight) }}</td>
-                        </tr>
-                        <tr v-if="!preview.latest_holdings.length"><td colspan="2" class="empty">{{ t('No names strategy.') }}</td></tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+      <BatchResearch
+        class="side-research"
+        :batches="batches"
+        :version="version"
+        :latest-version="latestVersion"
+        :selected-batch-id="selectedBatchId"
+        :detail="batchDetail"
+        :loading="batchLoading"
+        @select-batch="emit('selectBatch', $event)"
+        @select-run="emit('selectRun', $event)"
+        @compare-top="emit('compareRuns', $event)"
+        @sweep="emit('sweep')"
+      />
 
-                <details class="card overview-card activity-card">
-                  <summary class="activity-summary">
-                    <span>{{ t('Activity') }}</span>
-                    <span class="sub">{{ t('{n} entries', { n: logs.length }) }}</span>
-                  </summary>
-                  <div v-if="logs.length" class="table-scroll activity-table">
-                    <table class="af">
-                      <thead>
-                        <tr>
-                          <th>{{ t('Time') }}</th>
-                          <th>{{ t('Scope') }}</th>
-                          <th>{{ t('Level') }}</th>
-                          <th>{{ t('Message') }}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="item in logs" :key="item.id">
-                          <td class="mono">{{ when(item.created_at) }}</td>
-                          <td>{{ item.scope }}</td>
-                          <td><span class="badge" :class="item.level === 'error' ? 'red' : item.level === 'warning' ? 'amber' : 'gray'">{{ item.level }}</span></td>
-                          <td>{{ item.message }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <div v-else class="empty-inline">{{ t('No activity yet.') }}</div>
-                </details>
+      <details class="card side-more">
+        <summary class="side-more-summary">
+          <span>{{ t('Configuration, holdings and activity') }}</span>
+          <span class="sub">{{ t('{n} entries', { n: logs.length }) }}</span>
+        </summary>
+        <div class="side-more-body">
+          <div class="side-section-head">
+            <h5>
+              {{ t('Current configuration') }}
+              <span v-if="versions.length" class="badge gray">v{{ versions[0].version }}</span>
+            </h5>
+            <button class="btn btn-xs" @click="emit('edit')">{{ t('Edit') }}</button>
+          </div>
+          <dl class="spec-grid compact">
+            <div v-if="strategy.engine === 'code'">
+              <dt>{{ t('Engine') }}</dt><dd><span class="badge purple">{{ t('Python code') }}</span></dd>
             </div>
-          
+            <div v-else-if="strategy.engine === 'expression'">
+              <dt>{{ t('Expression') }}</dt><dd class="mono">{{ strategy.expression }}</dd>
+            </div>
+            <div v-else>
+              <dt>{{ t('Factor pool') }}</dt>
+              <dd class="mono">
+                {{ strategy.factor_pool_id || '—' }}
+                <span v-if="strategy.factor_pool_version"> · v{{ strategy.factor_pool_version }}</span>
+              </dd>
+            </div>
+            <div><dt>{{ t('Market') }}</dt><dd>{{ strategy.market }}</dd></div>
+            <div><dt>{{ t('Benchmark') }}</dt><dd class="mono">{{ strategy.benchmark || t('equal-weight universe') }}</dd></div>
+            <div><dt>{{ t('Universe') }}</dt><dd>{{ strategy.engine === 'code' ? t('{n} names', { n: (strategy.manifest as any)?.universe?.length || 0 }) : strategy.universe }}</dd></div>
+            <div><dt>{{ t('Interval') }}</dt><dd>{{ strategy.interval }}</dd></div>
+            <div><dt>{{ t('Rebalance') }}</dt><dd>{{ t(strategy.rebalance) }}</dd></div>
+            <div v-if="strategy.engine === 'code'"><dt>{{ t('Benchmark') }}</dt><dd>{{ (strategy.manifest as any)?.benchmark || '—' }}</dd></div>
+            <div v-else><dt>{{ t('Selection') }}</dt><dd>{{ strategy.selection?.mode === 'quantile' ? t('quantile {value}', { value: pct(strategy.selection?.quantile) }) : t('top {n}', { n: strategy.selection?.top_n }) }}</dd></div>
+            <div><dt>{{ t('Weighting') }}</dt><dd>{{ t(strategy.weighting) }}</dd></div>
+            <div v-if="strategy.engine === 'code'"><dt>{{ t('Warmup') }}</dt><dd>{{ (strategy.manifest as any)?.warmup ?? '—' }}</dd></div>
+            <div v-else><dt>{{ t('Direction') }}</dt><dd>{{ strategy.direction === 'lower_is_long' ? t('lower is long') : t('higher is long') }}</dd></div>
+            <div v-if="strategy.engine === 'code'"><dt>{{ t('Schedules') }}</dt><dd>{{ scheduleLabel(strategy.manifest) }}</dd></div>
+            <div v-if="strategy.engine === 'code'"><dt>{{ t('Inputs') }}</dt><dd class="mono">{{ inputsLabel(strategy.manifest) }}</dd></div>
+            <div v-else><dt>{{ t('Max weight') }}</dt><dd>{{ pct(strategy.constraints?.max_weight) }}</dd></div>
+            <div><dt>{{ t('Commission') }}</dt><dd>{{ strategy.cost_model?.commission_bps }} bps</dd></div>
+            <div><dt>{{ t('Slippage') }}</dt><dd>{{ strategy.cost_model?.slippage_bps }} bps</dd></div>
+            <div><dt>{{ t('Stamp duty') }}</dt><dd>{{ strategy.cost_model?.stamp_duty_bps }} bps</dd></div>
+          </dl>
+
+          <div v-if="preview" id="preview-holdings" class="side-section">
+            <div class="side-section-head">
+              <h5>{{ t('Latest holdings') }}</h5>
+              <span class="sub">{{ preview.latest_date || '—' }} · {{ t('{n} names', { n: preview.latest_holdings?.length || 0 }) }}</span>
+            </div>
+            <div class="table-scroll side-table">
+              <table class="af">
+                <thead><tr><th>{{ t('Instrument') }}</th><th class="num">{{ t('Weight') }}</th></tr></thead>
+                <tbody>
+                  <tr v-for="h in preview.latest_holdings" :key="h.ts_code">
+                    <td class="mono">{{ h.ts_code }}</td>
+                    <td class="num">{{ pct(h.weight) }}</td>
+                  </tr>
+                  <tr v-if="!preview.latest_holdings.length"><td colspan="2" class="empty">{{ t('No names strategy.') }}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="side-section">
+            <div class="side-section-head">
+              <h5>{{ t('Activity') }}</h5>
+              <span class="sub">{{ t('{n} entries', { n: logs.length }) }}</span>
+            </div>
+            <div v-if="logs.length" class="table-scroll side-table">
+              <table class="af">
+                <thead>
+                  <tr>
+                    <th>{{ t('Time') }}</th>
+                    <th>{{ t('Level') }}</th>
+                    <th>{{ t('Message') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in logs" :key="item.id">
+                    <td class="mono">{{ when(item.created_at) }}</td>
+                    <td><span class="badge" :class="item.level === 'error' ? 'red' : item.level === 'warning' ? 'amber' : 'gray'">{{ item.level }}</span></td>
+                    <td>{{ item.message }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="empty-inline">{{ t('No activity yet.') }}</div>
+          </div>
+        </div>
+      </details>
+    </aside>
+
+    <StrategyRunTable
+      class="research-runs run-fill"
+      :runs="tableRuns"
+      :selected-run-id="selectedRunId"
+      :baseline-run-ids="baselineRunIds"
+      :param-keys="tableParamKeys"
+      :scope-label="tableScope"
+      :all-versions="scopeAll"
+      @select-run="emit('selectRun', $event)"
+      @toggle-baseline="emit('toggleBaseline', $event)"
+      @toggle-scope="scopeAll = !scopeAll"
+    />
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.overview-chart { padding: 12px; }
-.overview-chart .detail-head { margin-bottom: 4px; }
-.compare-head {
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.compare-head > .btn { margin-left: auto; }
-.compare-pickers {
+.research-canvas {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
+  container-type: inline-size;
 }
+.research-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "main side"
+    "runs runs";
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.research-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.research-side {
+  grid-area: side;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.overview-chart {
+  padding: 10px 12px 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.analytics-fill { flex: 1; min-height: 0; }
+.overview-chart h4 { margin: 0; font-size: 13px; }
+.compare-head { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 2px; }
+.compare-head > .btn { margin-left: auto; }
+.compare-pickers { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.compare-hint { font-size: 10px; }
 .compare-meta {
-  margin: 2px 0 6px;
+  margin: 0 0 4px;
+  font-size: 10.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.compare-facts {
-  display: block;
-  font-size: 10px;
-  color: var(--text2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.compare-facts { display: block; font-size: 10px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; }
+
 .run-metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 22px;
-  margin-top: 8px;
-  padding-top: 8px;
+  gap: 2px 16px;
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--border);
 }
-.run-metrics-note {
-  font-size: 9.5px;
-  color: var(--text2);
-  letter-spacing: 0.03em;
-}
-.run-metric {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
-}
+.run-metrics-note { font-size: 9.5px; color: var(--text2); letter-spacing: 0.03em; }
+.run-metric { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
 .run-metric-label {
-  font-size: 9.5px;
+  font-size: 9px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text2);
 }
-.run-metric-value {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
+.run-metric-value { font-size: 12px; font-weight: 600; color: var(--text); }
 .run-metric-value.neg { color: var(--red); }
-.run-metric-delta {
-  font-size: 10px;
-  font-weight: 500;
-}
+.run-metric-delta { font-size: 9.5px; font-weight: 500; }
 .run-metric-delta.pos { color: var(--green); }
 .run-metric-delta.neg { color: var(--red); }
 .run-metric-delta.muted { color: var(--text2); }
+
 .baseline-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .baseline-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 260px;
-  padding: 3px 5px 3px 7px;
+  max-width: 240px;
+  padding: 2px 5px 2px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text);
   background: var(--card);
 }
@@ -500,42 +525,75 @@ function inputsLabel(manifest: any): string {
   padding: 0 2px;
 }
 .baseline-remove:hover { color: var(--text); }
-.run-chip-more { min-width: 0; align-items: center; justify-content: center; font-size: 10px; color: var(--text2); }
-.run-chip-label {
-  max-width: 100%;
-  font-size: 9px;
-  color: var(--text2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.overview-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.overview-card { padding: 12px; }
-.overview-card h4 { font-size: 13px; margin: 0; }
-.spec-grid { display: grid; gap: 8px 14px; }
-.spec-grid.compact { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-.spec-grid dt { font-size: 9px; text-transform: uppercase; color: var(--text2); }
-.spec-grid dd { margin: 2px 0 0; font-size: 12px; }
-.empty-overview { padding: 20px; }
+
+.empty-overview { padding: 24px 4px; }
 .empty-overview h4 { margin-bottom: 4px; font-size: 13px; }
-.activity-card { padding: 12px; }
-.activity-summary {
+
+/* The run table spans both columns and takes what its rows need, up to a cap. */
+.research-runs {
+  grid-area: runs;
+  max-height: 240px;
+  min-height: 0;
+}
+.run-fill { display: flex; flex-direction: column; }
+.run-fill :deep(.run-table-scroll) { max-height: none; flex: 1; min-height: 0; }
+
+.side-card { padding: 10px 12px; flex: none; }
+.side-research {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+/* The side column is narrow: one row of controls, not two. */
+.side-research :deep(.research-head) { gap: 6px; }
+.side-research :deep(.research-select) { max-width: 108px; height: 23px; font-size: 10.5px; }
+.side-research :deep(.research-controls) { gap: 4px; }
+.side-more { padding: 8px 12px; flex: none; }
+.side-more-summary {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text);
   cursor: pointer;
   list-style: none;
 }
-.activity-summary::-webkit-details-marker { display: none; }
-.activity-summary::before {
+.side-more-summary::-webkit-details-marker { display: none; }
+.side-more-summary::before {
   content: '▸';
-  font-size: 10px;
+  font-size: 9px;
   color: var(--text2);
   transition: transform 0.15s;
 }
-.activity-card[open] .activity-summary::before { transform: rotate(90deg); }
-.activity-table { margin-top: 8px; max-height: 260px; overflow: auto; }
+.side-more[open] .side-more-summary::before { transform: rotate(90deg); }
+.side-more-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.side-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.side-section-head h5 { margin: 0; font-size: 11px; font-weight: 600; }
+.side-section { display: flex; flex-direction: column; gap: 4px; }
+.side-table { max-height: 220px; overflow: auto; }
+.spec-grid { display: grid; gap: 6px 14px; }
+.spec-grid.compact { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.spec-grid dt { font-size: 9px; text-transform: uppercase; color: var(--text2); }
+.spec-grid dd { margin: 2px 0 0; font-size: 11.5px; }
+
+@container (max-width: 620px) {
+  .research-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-template-areas:
+      "main"
+      "side"
+      "runs";
+    overflow: auto;
+    align-content: start;
+  }
+  .research-main { overflow: visible; }
+  .research-side { overflow: visible; }
+  .research-runs { max-height: 360px; }
+  /* No definite card height to fill here, so the pane keeps its own size. */
+  .overview-chart { flex: none; }
+  .analytics-fill { flex: none; }
+  .analytics-fill :deep(.ra-body.fill) { height: 220px; flex: none; }
+}
 </style>

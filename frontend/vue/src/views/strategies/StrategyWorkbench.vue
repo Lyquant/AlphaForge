@@ -1397,15 +1397,18 @@ defineExpose({
 <style scoped>
 .strategy-workbench {
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 10px;
   min-width: 0;
+  flex: 1;
+  min-height: 0;
 }
 .sw-main {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  min-height: 0;
   flex: 1;
 }
 /* The artifact header itself (.artifact-*) is a shell primitive; only the

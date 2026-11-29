@@ -303,7 +303,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="equity-curve" :style="{ height: `${height}px` }">
+  <div class="equity-curve" :style="height ? { height: `${height}px` } : { height: '100%' }">
     <div v-if="!points.length" class="equity-empty sub">{{ t(emptyText) }}</div>
     <div v-else ref="chartEl" class="equity-canvas"></div>
   </div>
