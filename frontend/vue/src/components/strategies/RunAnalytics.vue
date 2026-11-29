@@ -168,14 +168,14 @@ function render() {
         data: rolling.value.map(item => item.date),
         boundaryGap: false,
         axisTick: { show: false },
-        axisLine: { lineStyle: { color: '#e5e7eb' } },
-        axisLabel: { fontSize: 9, color: '#6b7280' },
+        axisLine: { lineStyle: { color: '#dcdfe5' } },
+        axisLabel: { fontSize: 10, color: '#4b5563' },
       },
       yAxis: {
         type: 'value',
         scale: true,
-        axisLabel: { fontSize: 9, color: '#6b7280' },
-        splitLine: { lineStyle: { color: '#f0f2f5' } },
+        axisLabel: { fontSize: 10, color: '#4b5563' },
+        splitLine: { lineStyle: { color: '#e9ecf1' } },
       },
       series: [
         {

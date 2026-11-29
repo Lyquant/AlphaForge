@@ -128,8 +128,8 @@ function render() {
     gridIndex: index,
     boundaryGap: false,
     axisTick: { show: false },
-    axisLine: { lineStyle: { color: '#e5e7eb' } },
-    axisLabel: { show: !hasDrawdown || index === 1, fontSize: 9, color: '#6b7280' },
+    axisLine: { lineStyle: { color: '#dcdfe5' } },
+    axisLabel: { show: !hasDrawdown || index === 1, fontSize: 10, color: '#4b5563' },
     axisPointer: { label: { backgroundColor: '#1a1a2e' } },
   }))
 
@@ -138,16 +138,17 @@ function render() {
       type: 'value' as const,
       gridIndex: 0,
       scale: true,
-      axisLabel: { fontSize: 9, color: '#6b7280', formatter: compact },
-      splitLine: { lineStyle: { color: '#f0f2f5' } },
+      axisLabel: { fontSize: 10, color: '#4b5563', formatter: compact },
+      splitLine: { lineStyle: { color: '#e9ecf1' } },
     },
     ...(hasDrawdown
       ? [
           {
             type: 'value' as const,
             gridIndex: 1,
+            splitNumber: 2,
             axisLabel: { fontSize: 9, color: '#6b7280', formatter: '{value}%' },
-            splitLine: { lineStyle: { color: '#f0f2f5' } },
+            splitLine: { lineStyle: { color: '#e9ecf1' } },
           },
         ]
       : []),
@@ -159,12 +160,12 @@ function render() {
       type: 'line',
       data: values,
       showSymbol: false,
-      lineStyle: { width: 1.6, color: '#3b82f6' },
+      lineStyle: { width: 1.8, color: '#3b82f6' },
       itemStyle: { color: '#3b82f6' },
       areaStyle: {
         color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: 'rgba(59, 130, 246, 0.18)' },
-          { offset: 1, color: 'rgba(59, 130, 246, 0.01)' },
+          { offset: 0, color: 'rgba(59, 130, 246, 0.13)' },
+          { offset: 1, color: 'rgba(59, 130, 246, 0)' },
         ]),
       },
     },
@@ -197,7 +198,7 @@ function render() {
       xAxisIndex: 1,
       yAxisIndex: 1,
       showSymbol: false,
-      areaStyle: { color: 'rgba(220, 38, 38, 0.16)' },
+      areaStyle: { color: 'rgba(220, 38, 38, 0.11)' },
       lineStyle: { width: 1, color: '#dc2626' },
       itemStyle: { color: '#dc2626' },
     })
@@ -231,7 +232,7 @@ function render() {
         left: 56,
         itemWidth: 14,
         itemHeight: 8,
-        textStyle: { fontSize: 10, color: '#6b7280' },
+        textStyle: { fontSize: 10, color: '#4b5563' },
         // Baseline drawdowns are colour-matched to their equity line; listing
         // them too would double the legend for no information.
         data: [

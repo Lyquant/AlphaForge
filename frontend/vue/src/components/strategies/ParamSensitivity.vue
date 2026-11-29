@@ -41,7 +41,7 @@ function render() {
       animation: false,
       backgroundColor: 'transparent',
       grid: { left: 46, right: 10, top: 26, bottom: 22 },
-      legend: { top: 0, left: 46, itemWidth: 12, itemHeight: 7, textStyle: { fontSize: 9, color: '#6b7280' } },
+      legend: { top: 0, left: 46, itemWidth: 12, itemHeight: 7, textStyle: { fontSize: 10, color: '#4b5563' } },
       tooltip: {
         trigger: 'axis',
         backgroundColor: '#1a1a2e',
@@ -53,18 +53,18 @@ function render() {
         type: 'category',
         data: values,
         axisTick: { show: false },
-        axisLine: { lineStyle: { color: '#e5e7eb' } },
-        axisLabel: { fontSize: 9, color: '#6b7280' },
+        axisLine: { lineStyle: { color: '#dcdfe5' } },
+        axisLabel: { fontSize: 10, color: '#4b5563' },
       },
       yAxis: {
         type: 'value',
         scale: true,
         axisLabel: {
-          fontSize: 9,
-          color: '#6b7280',
+          fontSize: 10,
+          color: '#4b5563',
           formatter: (value: number) => (isPct() ? `${(value * 100).toFixed(1)}%` : String(value)),
         },
-        splitLine: { lineStyle: { color: '#f0f2f5' } },
+        splitLine: { lineStyle: { color: '#e9ecf1' } },
       },
       series: [
         {
