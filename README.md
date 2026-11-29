@@ -1,5 +1,7 @@
 # AlphaForge
 
+[English](README.en.md) | 中文
+
 **多市场因子注册与管理平台** — 多个 in-house 挖掘项目（Qlib / AlphaGPT / AlphaGen 等）的统一登记点。A 股是默认且数据最全的市场，同时支持美股、外汇、贵金属/期货（加密与港股已声明、等 provider）。它存储因子元数据，既能接收挖掘侧推送的 IC，也能用**自研轻量表达式引擎**直接读 PostgreSQL 行情计算因子。
 
 ## 定位
@@ -378,4 +380,4 @@ make test
 
 ## License
 
-Internal use.
+MIT — 见 [LICENSE](LICENSE)。
