@@ -51,21 +51,6 @@ body {
 }
 /* A frameless desktop window draws the traffic lights over the page; every
    column starts below that strip so the sidebar head is not under them. */
-.af-shell .app-layout {
-  padding-top: var(--titlebar-inset, 0px);
-}
-/* The empty strip is the window's drag handle; the top-right controls are not. */
-.af-shell .app-layout::before {
-  content: '';
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: var(--titlebar-inset, 0px);
-  -webkit-app-region: drag;
-  z-index: 45;
-}
-.af-shell .top-actions { -webkit-app-region: no-drag; z-index: 50; }
 
 
 /* First-layer sidebar: module menu on top, sessions below it. */
@@ -81,6 +66,21 @@ body {
   z-index: 101;
   flex-shrink: 0;
   min-height: 0;
+}
+/* The traffic lights sit over the sidebar's top-left corner only: the sidebar
+   starts below them, the drawer and content keep the full height. */
+.af-shell .rail {
+  position: relative;
+  padding-top: calc(12px + var(--titlebar-inset, 0px));
+}
+.af-shell .rail::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--titlebar-inset, 0px);
+  -webkit-app-region: drag;
 }
 .af-shell .rail-head { -webkit-app-region: drag; }
 .af-shell .rail-head button { -webkit-app-region: no-drag; }
@@ -406,7 +406,22 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
 @media (max-width: 900px) {
   :root { --rail-w: var(--rail-w-collapsed); }
   .rail { padding: 10px 6px; }
-  .af-shell .rail-head { -webkit-app-region: drag; }
+  /* The traffic lights sit over the sidebar's top-left corner only: the sidebar
+   starts below them, the drawer and content keep the full height. */
+.af-shell .rail {
+  position: relative;
+  padding-top: calc(12px + var(--titlebar-inset, 0px));
+}
+.af-shell .rail::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--titlebar-inset, 0px);
+  -webkit-app-region: drag;
+}
+.af-shell .rail-head { -webkit-app-region: drag; }
 .af-shell .rail-head button { -webkit-app-region: no-drag; }
 .rail-head { justify-content: center; padding: 0 0 10px; }
   .rail-brand,
