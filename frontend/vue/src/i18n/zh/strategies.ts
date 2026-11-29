@@ -82,6 +82,9 @@ export const zh: Record<string, string> = {
   'Max holdings': '最大持仓数',
   'Min amount (CNY)': '最小成交额（元）',
   'Skip limit-moved': '跳过涨跌停',
+  'Allow short': '允许卖空',
+  'Max gross exposure': '最大总敞口',
+  'Max short exposure': '最大空头敞口',
   'Cost model (bps)': '成本模型（bps）',
   Commission: '佣金',
   'Stamp duty': '印花税',
@@ -287,4 +290,183 @@ Object.assign(zh, {
   'Choose a pool to see its scope.': '选择因子池后可查看其作用域。',
   'The pool defines the universe; selection, weighting and costs are applied on its combined signal.':
     '因子池定义标的范围；选股、权重和成本作用在它的合成信号上。',
+})
+
+Object.assign(zh, {
+  'Select a strategy': '选择一个策略',
+  'Pick a strategy from the browser to see its overview, backtests, source and deployments without leaving the list.':
+    '从左侧浏览器选择策略，即可在不离开列表的情况下查看概览、回测、源码和部署。',
+  'Select a strategy to see its context.': '选择策略后查看上下文。',
+  'No strategies match these filters.': '没有符合筛选条件的策略。',
+  'Search strategies': '搜索策略',
+  'Latest backtest': '最近回测',
+  'Context': '上下文',
+  'Backtests': '回测',
+  'Source & versions': '源码与版本',
+  'Deployments': '部署',
+  'Activity': '动态',
+  'Save the script first — Validate runs the saved source, not the editor.':
+    '请先保存脚本——校验针对的是已保存的代码，不是编辑器里的内容。',
+  'Save the script first — Activate publishes the saved source.':
+    '请先保存脚本——启用发布的是已保存的代码。',
+  'Save the script first — the backtest runs the saved source.':
+    '请先保存脚本——回测运行的是已保存的代码。',
+  Agent: '智能体',
+  'Agent activity': '智能体动态',
+  Follow: '跟随',
+  Following: '跟随着',
+  'All versions': '全部版本',
+  Source: '来源',
+  Me: '我',
+  runs: '次',
+  'Nothing yet.': '暂无。',
+  saved: '已保存',
+  'running backtests': '运行回测',
+  '{name} · running a backtest on v{version}': '{name} · 正在跑 v{version} 的回测',
+  '{name} · backtest on v{version} finished{result}': '{name} · v{version} 回测完成{result}',
+  '{name} · strategy saved': '{name} · 策略已保存',
+  '{name} · backtest failed': '{name} · 回测失败',
+  '{name} · backtest cancelled': '{name} · 回测已取消',
+  '{n} step': '{n} 步',
+  '{n}s ago': '{n} 秒前',
+  '{n}m ago': '{n} 分钟前',
+  '{n}h ago': '{n} 小时前',
+  'Strategy workbench': '策略工作台',
+  'No open tabs': '没有打开的标签',
+  'Close strategy': '关闭策略',
+  'Research assistant': '研究助手',
+  'No model configured': '未配置模型',
+  'Set AGENT_LLM_API_KEY (or DEEPSEEK_API_KEY) on the backend to use the assistant.':
+    '在后端设置 AGENT_LLM_API_KEY（或 DEEPSEEK_API_KEY）后即可使用助手。',
+  'This assistant only sees {name}. It can read versions, save a new one, run backtests and sweeps.':
+    '这个助手只能看到「{name}」，可以读版本、存新版本、跑回测和参数扫描。',
+  Open: '打开',
+  Arguments: '参数',
+  Result: '结果',
+  'Working…': '处理中…',
+  'Sending…': '发送中…',
+  'Compacting…': '压缩上下文中…',
+  'Clearing…': '清空上下文中…',
+  'Fold the session into a summary': '把会话折叠成摘要',
+  'Delete the transcript and start over': '删除聊天记录，重新开始',
+  'Stop the running turn first': '请先停止正在进行的回合',
+  'Clear this session? The transcript cannot be recovered.':
+    '清空这个会话？聊天记录无法恢复。',
+  'Could not clear the session': '无法清空该会话',
+  'Context compacted': '已压缩上下文',
+  '{n} messages → summary': '{n} 条消息 → 摘要',
+  'Unknown command: {name}': '未知命令：{name}',
+  'Stop the running turn before compacting': '请先停止正在进行的回合再压缩',
+  'Send a message first': '先发一条消息',
+  'Nothing to compact': '没有可压缩的内容',
+  'Could not compact the session': '无法压缩该会话',
+  Queued: '排队中',
+  Remove: '移除',
+  'Ask about this strategy…': '问点关于这个策略的…',
+  Send: '发送',
+  Stop: '停止',
+  'Could not create a strategy': '无法创建策略',
+  'Creating…': '创建中…',
+  "Pick a strategy to open it in this tab, or create an empty one and let the assistant write it.":
+    '选择一个策略在这个标签页打开，或新建一个空策略让助手来写。',
+  'Describe the strategy you want…': '描述你想做的策略…',
+  '{name} is still empty. Describe the idea and I will write the code, name the strategy and save the first version.':
+    '「{name}」还是空的。把想法说清楚，我来写代码、起名字并存成第一个版本。',
+  'This strategy': '这个策略',
+  'Could not load the assistant': '无法加载助手',
+  'Could not start the assistant': '无法启动助手',
+  'Could not cancel the assistant': '无法取消助手',
+  'Pick a strategy from the browser, or start a new one. Each strategy opens in its own tab and keeps its own research context.':
+    '从左侧选择策略，或新建一个。每个策略单独一个标签，各自保留研究上下文。',
+  'Open a strategy': '打开策略',
+  'All sources': '全部来源',
+  'No strategy open': '还没有打开策略',
+  'Each strategy opens in its own tab and keeps its own research context.':
+    '每个策略单独一个标签，各自保留研究上下文。',
+  'Open a strategy to research it with the assistant.':
+    '打开一个策略后，可以在这里和助手一起研究它。',
+})
+
+Object.assign(zh, {
+  Current: '当前',
+  'Restore this version': '恢复此版本',
+  'Click a run to compare it; shift-click sets the baseline':
+    '点击一次回测进行对比；Shift+点击设为基线',
+  '{n} entries': '{n} 条',
+  'New deployment': '新建部署',
+  '{running} running / {total} total': '{running} 个运行中 / 共 {total} 个',
+})
+
+Object.assign(zh, {
+  Holdings: '持仓数',
+  Turnover: '换手',
+  Price: '价格',
+  Exposure: '持仓暴露',
+  'Instrument & fills': '标的与买卖点',
+  'Holdings and turnover across the selected run': '选中回测期间的持仓数与换手',
+  'No price data for this run.': '这次回测没有可用于绘图的行情数据。',
+  'No exposure data for this run.': '这次回测没有持仓数据。',
+})
+
+Object.assign(zh, {
+  'Show all runs': '查看全部回测',
+})
+
+Object.assign(zh, {
+  Date: '日期',
+  Side: '方向',
+  Reason: '原因',
+  Status: '状态',
+  'Trade ledger': '成交明细',
+  '{n} fills': '{n} 笔',
+  'showing the latest {n}': '显示最近 {n} 笔',
+  'No fills for this run.': '这次回测没有成交。',
+  'Current configuration': '当前配置',
+  'Run a backtest from the header, or ask the assistant to write and run one — the comparison shows up here.':
+    '点右上角「运行回测」，或让助手写一个并跑一次，对比结果会出现在这里。',
+})
+
+Object.assign(zh, {
+  'Compare with': '对比',
+  'Add a run': '添加回测',
+  'Auto (best of the previous version)': '自动（上一版本最佳）',
+  'Remove from the comparison': '移出对比',
+  'Aligned to {start} → {end}': '对齐到 {start} → {end}',
+  'Click to select a run; shift-click adds or removes it as a comparison':
+    '点击选为当前回测；Shift+点击加入或移出对比',
+})
+
+Object.assign(zh, {
+  'Δ vs {name}': '差值相对 {name}',
+})
+
+Object.assign(zh, {
+  'Run details': '回测明细',
+  'All versions': '全部版本',
+  '{n} runs across {m} versions': '共 {n} 次回测 · {m} 个版本',
+  'Click a row to select; shift-click compares it': '点行选中，Shift+点击加入对比',
+})
+
+Object.assign(zh, {
+  'Parameter research': '参数研究',
+  'Compare a sweep across its parameter values': '按参数值对比一次扫描',
+  Sweep: '批次',
+  Metric: '指标',
+  Best: '最佳',
+  Mean: '均值',
+  'Parameter surface': '参数面',
+  'Compare top 3': '对比前 3',
+  'Select the best three runs and compare them': '选该批次指标最好的 3 个回测做对比',
+  'No parameter sweeps yet. Run one to see how the metric moves across a parameter.':
+    '还没有参数扫描。跑一组参数，看看指标随参数怎么变化。',
+  'Pick a sweep to see its parameter surface.': '选一个参数扫描批次查看参数面。',
+  'This batch has no parameter overrides.': '该批次没有参数覆盖。',
+  '{n} completed runs': '{n} 次已完成回测',
+  'All runs': '全部回测',
+})
+
+Object.assign(zh, {
+  'No parameter sweeps in this version. Sweeps run on the latest version (v{n}).':
+    '这个版本没有参数扫描；扫描只对最新版本（v{n}）发起。',
+  'Only this version': '仅当前版本',
 })

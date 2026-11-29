@@ -50,8 +50,7 @@ def list_reservations(account_id: str = "") -> list[dict]:
 
 def delete(reservation_id: str) -> bool:
     return (
-        execute("DELETE FROM position_reservations WHERE reservation_id=%s", (reservation_id,))
-        > 0
+        execute("DELETE FROM position_reservations WHERE reservation_id=%s", (reservation_id,)) > 0
     )
 
 

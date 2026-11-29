@@ -9,9 +9,12 @@ import TradingPlansPage from '../components/trading/TradingPlansPage.vue'
 import TradingLedgerPage from '../components/trading/TradingLedgerPage.vue'
 import TradingAccountDetail from '../components/trading/TradingAccountDetail.vue'
 import TradingOperations from '../components/trading/TradingOperations.vue'
-import TradingInstancesPage from '../components/trading/TradingInstancesPage.vue'
 import TradingInstanceDetail from '../components/trading/TradingInstanceDetail.vue'
+import TradingBrowser from '../components/trading/TradingBrowser.vue'
+import TradingModeBar from '../components/trading/TradingModeBar.vue'
+import WorkbenchLayout from '../components/WorkbenchLayout.vue'
 import { strategiesApi, strategyScriptsApi } from '../services/strategies'
+import { marketsApi } from '../services/markets'
 import { tradingApi } from '../services/trading'
 import { jobsApi } from '../services/jobs'
 import type { StrategyRow } from '../services/strategies'
@@ -19,6 +22,7 @@ import type { ScriptRow } from '../services/indicators'
 import type { RebalancePlan, TradeAccount, TradeOrder } from '../services/trading'
 import { useMarketsStore } from '../stores/markets'
 import { useToast } from '../stores/toast'
+import { useLastEntity } from '../composables'
 
 const { addToast } = useToast()
 const route = useRoute()
@@ -30,7 +34,11 @@ const strategies = ref<StrategyRow[]>([])
 const instances = ref<any[]>([])
 const pythonStrategies = ref<ScriptRow[]>([])
 const brokers = ref<BrokerRow[]>([])
+const quoteFeeds = ref<{ feed_id: string; name: string; market: string; provider: string }[]>([])
 const selectedId = ref('')
+const { last: lastAccount, remember: rememberAccount, clear: clearLastAccount } = useLastEntity('account')
+const { last: lastInstance, remember: rememberInstance, clear: clearLastInstance } = useLastEntity('instance')
+let autoInstanceDone = false
 const snapshot = ref<any>(null)
 const orders = ref<TradeOrder[]>([])
 const audit = ref<any[]>([])
@@ -39,6 +47,7 @@ const plansList = ref<RebalancePlan[]>([])
 const reservationsList = ref<any[]>([])
 const portfolioPlans = ref<any[]>([])
 const fleet = ref<any>(null)
+const portfolio = ref<any>(null)
 const portfolioName = ref('')
 const portfolioAccounts = ref<string[]>([])
 const portfolioMode = ref('paper_pending')
@@ -56,6 +65,7 @@ const view = computed(() => {
   const raw = String(route.query.view || '')
   return TRADING_VIEWS.includes(raw) ? raw : 'operations'
 })
+const showWorkbench = computed(() => ['operations', 'instances', 'accounts'].includes(view.value))
 const VIEW_SUBTITLES: Record<string, string> = {
   operations: 'Fleet status, exceptions and recent activity',
   instances: 'Strategy instances and their plans, orders and positions',
@@ -97,6 +107,7 @@ function tabFromRoute(): AccountTab {
   return ACCOUNT_TABS.includes(raw as AccountTab) ? (raw as AccountTab) : 'positions'
 }
 const tab = ref<AccountTab>(tabFromRoute())
+let tabAutoDone = false
 const tabs = [
   { key: 'positions', label: 'Positions' },
   { key: 'equity', label: 'Equity' },
@@ -124,6 +135,7 @@ const form = ref({
   strategy_id: '',
   instance_id: '',
   broker_id: '',
+  quote_feed_id: '',
   max_order_value: 100_000,
   max_positions: 20,
 })
@@ -134,9 +146,14 @@ const editForm = ref({
   strategy_id: '',
   instance_id: '',
   broker_id: '',
+  quote_feed_id: '',
   max_order_value: 100_000,
   max_positions: 20,
 })
+
+function feedsFor(market: string) {
+  return quoteFeeds.value.filter(f => f.market === market)
+}
 
 const selected = computed(() => modeAccounts.value.find(a => a.account_id === selectedId.value) || null)
 const accountActive = computed(() => selected.value?.status === 'active')
@@ -239,6 +256,7 @@ function startEdit() {
     strategy_id: account.strategy_id || '',
     instance_id: account.instance_id || '',
     broker_id: account.broker_id || '',
+    quote_feed_id: (account as any).quote_feed_id || '',
     max_order_value: Number(account.max_order_value || 0),
     max_positions: Number(account.max_positions || 1),
   }
@@ -264,27 +282,29 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [a, s, b, inst, py] = await Promise.all([
+    const [a, s, b, inst, py, feeds] = await Promise.all([
       tradingApi.accounts() as unknown as Promise<{ accounts: TradeAccount[] }>,
       strategiesApi.list() as unknown as Promise<{ strategies: StrategyRow[] }>,
       brokersApi.list() as unknown as Promise<{ brokers: BrokerRow[] }>,
       strategiesApi.instances('', { limit: 500 }) as unknown as Promise<{ instances: any[] }>,
       strategyScriptsApi.list() as unknown as Promise<{ scripts: ScriptRow[] }>,
+      marketsApi.feeds() as unknown as Promise<{ feeds: any[] }>,
     ])
     accounts.value = a.accounts || []
     strategies.value = s.strategies || []
     pythonStrategies.value = (py.scripts || []).filter(row => row.status === 'active')
     brokers.value = (b.brokers || []).filter(row => row.status === 'active')
+    quoteFeeds.value = feeds.feeds || []
     instances.value = inst.instances || []
     if (view.value === 'accounts') {
-      const wanted = preferredAccount || selectedId.value
-      if (!preferredAccount && !wanted) {
+      const wanted = preferredAccount || selectedId.value || lastAccount.value
+      if (!wanted && !modeAccounts.value.length) {
         selectedId.value = ''
         snapshot.value = null
         orders.value = []
         audit.value = []
       } else {
-        if (modeAccounts.value.some(item => item.account_id === wanted)) selectedId.value = wanted
+        if (wanted && modeAccounts.value.some(item => item.account_id === wanted)) selectedId.value = wanted
         else if (!modeAccounts.value.some(item => item.account_id === selectedId.value)) {
           selectedId.value = modeAccounts.value[0]?.account_id || ''
         }
@@ -303,6 +323,21 @@ async function load() {
       planDetails.value = {}
       void loadFleet()
     }
+    if (
+      !autoInstanceDone
+      && view.value === 'instances'
+      && !String(route.query.instance || '')
+      && modeInstances.value.length
+    ) {
+      autoInstanceDone = true
+      const candidate = [lastInstance.value, modeInstances.value[0]?.instance_id].find(
+        id => id && modeInstances.value.some(item => item.instance_id === id),
+      )
+      if (candidate) {
+        rememberInstance(candidate)
+        void router.replace({ query: { ...route.query, view: 'instances', instance: candidate } })
+      }
+    }
   } catch (e: any) {
     loadError.value = e?.response?.data?.detail || t('Failed to load accounts')
   } finally {
@@ -312,7 +347,10 @@ async function load() {
 }
 
 function onAccountHeaderChange(event: Event) {
-  const id = (event.target as HTMLSelectElement).value
+  selectAccountHeader((event.target as HTMLSelectElement).value)
+}
+
+function selectAccountHeader(id: string) {
   if (id) {
     void openAccount(id)
     return
@@ -353,17 +391,19 @@ async function loadLedger() {
   }
 }
 
-function setMode(next: 'paper' | 'live') {
+function setMode(next: string) {
+  if (next !== 'paper' && next !== 'live') return
   if (next === mode.value) return
   void router.replace({ query: { ...route.query, mode: next } })
 }
 
 async function loadFleet() {
-  try {
-    fleet.value = await tradingApi.fleet(mode.value)
-  } catch {
-    // The operations page still renders from the account/instance lists.
-  }
+  const [fleetRes, portfolioRes] = await Promise.allSettled([
+    tradingApi.fleet(mode.value),
+    tradingApi.overview(),
+  ])
+  if (fleetRes.status === 'fulfilled') fleet.value = fleetRes.value
+  if (portfolioRes.status === 'fulfilled') portfolio.value = portfolioRes.value
 }
 
 async function loadPlans() {
@@ -412,9 +452,17 @@ watch(
     if (tab.value !== next) tab.value = next
   },
 )
+watch(equity, value => {
+  if (tabAutoDone || !value.length) return
+  tabAutoDone = true
+  if (!String(route.query.tab || '') && value.length >= 2) tab.value = 'equity'
+})
 
 async function openAccount(accountId: string) {
   selectedId.value = accountId
+  rememberAccount(accountId)
+  tabAutoDone = false
+  equity.value = []
   busy.value = false
   expandedPlan.value = ''
   planDetails.value = {}
@@ -1062,10 +1110,12 @@ async function planFleetInstance(id: string) {
 }
 
 function openFleetInstance(inst: any) {
+  rememberInstance(inst.instance_id)
   void router.push({ query: { ...route.query, view: 'instances', instance: inst.instance_id } })
 }
 
 function closeInstance() {
+  clearLastInstance()
   const query = { ...route.query }
   delete query.instance
   void router.replace({ query })
@@ -1074,296 +1124,292 @@ function closeInstance() {
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2 v-if="view === 'operations'">{{ t('Trading operations') }}</h2>
-        <h2 v-else-if="view === 'instances'">{{ t('Strategy instances') }}</h2>
-        <h2 v-else-if="view === 'orders'">{{ t('Orders') }}</h2>
-        <h2 v-else-if="view === 'plans'">{{ t('Plans') }}</h2>
-        <h2 v-else-if="view === 'audit'">{{ t('Activity') }}</h2>
-        <h2 v-else>{{ t('Trading accounts') }}</h2>
-        <span class="sub">
-          {{ mode === 'live' ? t('Live execution is locked until a broker adapter is installed') : t(viewSubtitle) }}
-        </span>
-      </div>
-      <div class="header-actions">
-        <div class="mode-switch">
-          <button class="mode-btn" :class="{ active: mode === 'paper' }" @click="setMode('paper')">
-            {{ t('Paper') }}
-          </button>
-          <button class="mode-btn" :class="{ active: mode === 'live' }" @click="setMode('live')">
-            {{ t('Live') }} <span class="badge gray">{{ t('not installed') }}</span>
-          </button>
-        </div>
-        <select
-          v-if="view === 'accounts' && modeAccounts.length"
-          class="select-sm"
-          :value="selectedId"
-          @change="onAccountHeaderChange"
-        >
-          <option value="">{{ t('All accounts') }}</option>
-          <option v-for="a in modeAccounts" :key="a.account_id" :value="a.account_id">{{ a.name }}</option>
-        </select>
-        <span class="badge" :class="mode === 'live' ? 'red' : 'amber'">
-          {{ mode === 'live' ? t('live · not installed') : t('paper mode only') }}
-        </span>
-        <button v-if="view === 'accounts' && mode === 'paper'" class="btn btn-sm btn-primary" @click="startNewAccount">+ {{ t('New account') }}</button>
-      </div>
+    <div v-if="!showWorkbench" class="page-toolbar">
+      <TradingModeBar
+        :mode="mode"
+        :view="view"
+        :accounts="modeAccounts"
+        :selected-id="selectedId"
+        @mode="setMode"
+        @account="selectAccountHeader"
+        @new-account="startNewAccount"
+      />
     </div>
 
-    <div v-if="mode === 'live'" class="notice warn">
-      {{ t('Live trading is not available: no broker adapter is installed. Paper accounts and the paper runtime remain fully usable.') }}
-    </div>
+    <AsyncState v-if="!showWorkbench && loading && !snapshot" loading />
+    <AsyncState v-else-if="!showWorkbench && loadError && !snapshot" :error="loadError" :retry="load" />
 
-    <AsyncState v-if="loading && !snapshot" loading />
-    <AsyncState v-else-if="loadError && !snapshot" :error="loadError" :retry="load" />
+    <WorkbenchLayout
+      v-if="showWorkbench"
+      browser-label="Accounts & instances"
+      flush
+    >
+      <template #toolbar>
+        <TradingModeBar
+          :mode="mode"
+          :view="view"
+          :accounts="modeAccounts"
+          :selected-id="selectedId"
+          @mode="setMode"
+          @account="selectAccountHeader"
+          @new-account="startNewAccount"
+        />
+      </template>
 
-    <div v-if="showForm" class="card form-bar">
-      <div class="run-fields">
-        <div class="field">
-          <label>{{ t('Name') }}</label>
-          <input v-model="form.name" class="param-input" :placeholder="t('csi300 momentum')" />
-        </div>
-        <div class="field">
-          <label>{{ t('Strategy') }}</label>
-          <select v-model="form.strategy_id" class="select-sm wide" @change="onStrategyChange('form')">
-            <option value="">{{ t('— none —') }}</option>
-            <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
-              {{ s.strategy_name }} · {{ marketLabel(s.market) }}
-            </option>
-            <optgroup v-if="pythonStrategies.length" label="Python strategies">
-              <option
-                v-for="s in pythonStrategies"
-                :key="`python:${s.script_key}`"
-                :value="`python:${s.script_key}`"
-              >
-                {{ s.name }}
-              </option>
-            </optgroup>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Instance') }}</label>
-          <select v-model="form.instance_id" class="select-sm wide" @change="onInstanceChange('form')">
-            <option value="">{{ t('— none —') }}</option>
-            <option
-              v-for="i in instances"
-              :key="i.instance_id"
-              :value="i.instance_id"
-              :disabled="!!i.account_id && i.account_id !== selectedId"
-            >
-              {{ i.name }} (v{{ i.source_version }}){{ i.account_id && i.account_id !== selectedId ? ` · ${t('already attached')}` : '' }}
-            </option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Market') }}</label>
-          <select v-model="form.market" class="select-sm wide">
-            <option v-for="m in tradeableMarkets" :key="m.market" :value="m.market">
-              {{ m.label }} · {{ m.currency }}
-            </option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Broker') }}</label>
-          <select v-model="form.broker_id" class="select-sm wide">
-            <option value="">{{ t('— default —') }}</option>
-            <option v-for="b in brokers" :key="b.broker_id" :value="b.broker_id">{{ b.name }}</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Initial cash') }}</label>
-          <input v-model.number="form.initial_cash" class="param-input" type="number" step="100000" />
-        </div>
-        <div class="field">
-          <label>{{ t('Max order value') }}</label>
-          <input v-model.number="form.max_order_value" class="param-input" type="number" step="10000" />
-        </div>
-        <div class="field">
-          <label>{{ t('Max positions') }}</label>
-          <input v-model.number="form.max_positions" class="param-input" type="number" min="1" />
-        </div>
-        <button class="btn btn-primary btn-sm" :disabled="busy" @click="createAccount">{{ t('Create') }}</button>
-      </div>
-      <div class="sub" style="margin-top:6px">
-        {{ t("Paper accounts fill at the close of the latest trade date with the strategy's cost model. No order leaves the system.") }}
-      </div>
-    </div>
+      <template #browser>
+        <TradingBrowser
+          :accounts="modeAccounts"
+          :instances="modeInstances"
+          :selected-account="selectedId"
+          :selected-instance="selectedInstanceId"
+          :mode="mode"
+          @account="openAccount"
+          @instance="openFleetInstance"
+        />
+      </template>
 
-    <div v-if="editing" class="card form-bar">
-      <div class="run-fields">
-        <div class="field">
-          <label>{{ t('Name') }}</label>
-          <input v-model="editForm.name" class="param-input" />
+      <template #canvas>
+        <div v-if="mode === 'live'" class="notice warn">
+          {{ t('Live trading is not available: no broker adapter is installed. Paper accounts and the paper runtime remain fully usable.') }}
         </div>
-        <div class="field">
-          <label>{{ t('Strategy') }}</label>
-          <select v-model="editForm.strategy_id" class="select-sm wide" @change="onStrategyChange('edit')">
-            <option value="">{{ t('— none —') }}</option>
-            <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
-              {{ s.strategy_name }} · {{ marketLabel(s.market) }}
-            </option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Instance') }}</label>
-          <select v-model="editForm.instance_id" class="select-sm wide" @change="onInstanceChange('edit')">
-            <option value="">{{ t('— none —') }}</option>
-            <option
-              v-for="i in instances"
-              :key="i.instance_id"
-              :value="i.instance_id"
-              :disabled="!!i.account_id && i.account_id !== selectedId"
-            >
-              {{ i.name }} (v{{ i.source_version }}){{ i.account_id && i.account_id !== selectedId ? ` · ${t('already attached')}` : '' }}
-            </option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Market') }}</label>
-          <select v-model="editForm.market" class="select-sm wide">
-            <option v-for="m in tradeableMarkets" :key="m.market" :value="m.market">
-              {{ m.label }} · {{ m.currency }}
-            </option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Broker') }}</label>
-          <select v-model="editForm.broker_id" class="select-sm wide">
-            <option value="">{{ t('— default —') }}</option>
-            <option v-for="b in brokers" :key="b.broker_id" :value="b.broker_id">{{ b.name }}</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>{{ t('Cash') }}</label>
-          <input v-model.number="editForm.cash" class="param-input" type="number" step="1000" />
-        </div>
-        <div class="field">
-          <label>{{ t('Max order value') }}</label>
-          <input v-model.number="editForm.max_order_value" class="param-input" type="number" step="10000" />
-        </div>
-        <div class="field">
-          <label>{{ t('Max positions') }}</label>
-          <input v-model.number="editForm.max_positions" class="param-input" type="number" min="1" />
-        </div>
-        <button class="btn btn-primary btn-sm" :disabled="busy" @click="saveEdit">{{ t('Save') }}</button>
-        <button class="btn btn-sm" :disabled="busy" @click="editing = false">{{ t('Cancel') }}</button>
-      </div>
-      <div class="sub" style="margin-top:6px">
-        {{ t('Changing the market, strategy or instance is rejected when they disagree.') }}
-      </div>
-    </div>
 
-    <TradingOperations
-      v-if="view === 'operations'"
-      :fleet="fleet"
-      :instances="modeInstances"
-      :accounts="modeAccounts"
-      :mode="mode"
-      :loading="loading"
-      :busy="busy"
-      :run-tick="runFleetTick"
-      :match-all="matchAllOrders"
-      :refresh="load"
-      :open-account="openAccount"
-      :open-instance="openFleetInstance"
-      :plan-instance="planFleetInstance"
-      :set-instance-status="setFleetInstanceStatus"
-    />
+        <AsyncState v-if="loading && !snapshot" loading />
+        <AsyncState v-else-if="loadError && !snapshot" :error="loadError" :retry="load" />
 
-    <TradingInstanceDetail
-      v-else-if="view === 'instances' && selectedInstance"
-      :instance="selectedInstance"
-      :accounts="modeAccounts"
-      :source-name="strategyName(selectedInstance.source_id)"
-      @close="closeInstance"
-    />
-
-    <TradingInstancesPage
-      v-else-if="view === 'instances'"
-      :instances="modeInstances"
-      :accounts="modeAccounts"
-      :strategies="strategies"
-      :mode="mode"
-      :busy="busy"
-      :open-instance="openFleetInstance"
-      :open-account="openAccount"
-      :plan-instance="planFleetInstance"
-      :set-instance-status="setFleetInstanceStatus"
-      :refresh="load"
-    />
-
-    <div v-if="view === 'accounts' && !loading && !showForm && !snapshot" class="card">
-      <div class="detail-head">
-        <div>
-          <h3>{{ t('Accounts') }}</h3>
-          <span class="sub">{{ mode === 'live' ? t('{n} live accounts', { n: modeAccounts.length }) : t('{n} paper accounts', { n: modeAccounts.length }) }}</span>
+        <div v-if="showForm" class="card form-bar">
+          <div class="run-fields">
+            <div class="field">
+              <label>{{ t('Name') }}</label>
+              <input v-model="form.name" class="param-input" :placeholder="t('csi300 momentum')" />
+            </div>
+            <div class="field">
+              <label>{{ t('Strategy') }}</label>
+              <select v-model="form.strategy_id" class="select-sm wide" @change="onStrategyChange('form')">
+                <option value="">{{ t('— none —') }}</option>
+                <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
+                  {{ s.strategy_name }} · {{ marketLabel(s.market) }}
+                </option>
+                <optgroup v-if="pythonStrategies.length" label="Python strategies">
+                  <option
+                    v-for="s in pythonStrategies"
+                    :key="`python:${s.script_key}`"
+                    :value="`python:${s.script_key}`"
+                  >
+                    {{ s.name }}
+                  </option>
+                </optgroup>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Instance') }}</label>
+              <select v-model="form.instance_id" class="select-sm wide" @change="onInstanceChange('form')">
+                <option value="">{{ t('— none —') }}</option>
+                <option
+                  v-for="i in instances"
+                  :key="i.instance_id"
+                  :value="i.instance_id"
+                  :disabled="!!i.account_id && i.account_id !== selectedId"
+                >
+                  {{ i.name }} (v{{ i.source_version }}){{ i.account_id && i.account_id !== selectedId ? ` · ${t('already attached')}` : '' }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Market') }}</label>
+              <select v-model="form.market" class="select-sm wide" @change="form.quote_feed_id = ''">
+                <option v-for="m in tradeableMarkets" :key="m.market" :value="m.market">
+                  {{ m.label }} · {{ m.currency }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Broker') }}</label>
+              <select v-model="form.broker_id" class="select-sm wide">
+                <option value="">{{ t('— default —') }}</option>
+                <option v-for="b in brokers" :key="b.broker_id" :value="b.broker_id">{{ b.name }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Quote feed') }}</label>
+              <select v-model="form.quote_feed_id" class="select-sm wide">
+                <option value="">{{ t('— market default —') }}</option>
+                <option v-for="f in feedsFor(form.market)" :key="f.feed_id" :value="f.feed_id">
+                  {{ f.name }} · {{ f.provider }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Initial cash') }}</label>
+              <input v-model.number="form.initial_cash" class="param-input" type="number" step="100000" />
+            </div>
+            <div class="field">
+              <label>{{ t('Max order value') }}</label>
+              <input v-model.number="form.max_order_value" class="param-input" type="number" step="10000" />
+            </div>
+            <div class="field">
+              <label>{{ t('Max positions') }}</label>
+              <input v-model.number="form.max_positions" class="param-input" type="number" min="1" />
+            </div>
+            <button class="btn btn-primary btn-sm" :disabled="busy" @click="createAccount">{{ t('Create') }}</button>
+          </div>
+          <div class="sub" style="margin-top:6px">
+            {{ t("Paper accounts fill at the close of the latest trade date with the strategy's cost model. No order leaves the system.") }}
+          </div>
         </div>
-      </div>
-      <div class="table-scroll">
-        <table class="af">
-          <thead>
-            <tr>
-              <th>{{ t('Name') }}</th><th>{{ t('Market') }}</th><th>{{ t('Mode') }}</th>
-              <th>{{ t('Status') }}</th><th class="num">{{ t('Cash') }}</th><th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="account in modeAccounts" :key="account.account_id" class="row-click" @click="openAccount(account.account_id)">
-              <td>{{ account.name }}</td>
-              <td class="mono">{{ marketLabel(account.market) }}</td>
-              <td><span class="badge gray">{{ t(account.mode) }}</span></td>
-              <td><span class="badge" :class="account.status === 'active' ? 'green' : account.status === 'paused' ? 'amber' : 'gray'">{{ t(account.status) }}</span></td>
-              <td class="num">{{ money(account.cash) }} {{ currencyLabel(account.market) }}</td>
-              <td class="row-actions"><button class="btn btn-xs" @click.stop="openAccount(account.account_id)">{{ t('Open') }}</button></td>
-            </tr>
-            <tr v-if="!modeAccounts.length"><td colspan="6" class="empty">{{ mode === 'live' ? t('No live accounts. A live broker adapter is not installed.') : t('No paper accounts yet.') }}</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
 
-    <TradingAccountDetail
-      v-if="view === 'accounts'"
-      :snapshot="snapshot"
-      :accounts="modeAccounts"
-      :loading="loading"
-      :detail-loading="detailLoading"
-      :detail-error="detailError"
-      :load-error="loadError"
-      :busy="busy"
-      :account-active="accountActive"
-      :paused-hint="pausedHint"
-      :tabs="tabs"
-      :equity="equity"
-      :reservations="reservationsList"
-      :tab-errors="tabErrors"
-      :market-label="marketLabel"
-      :currency-label="currencyLabel"
-      :broker-name="brokerName"
-      :instance-name="instanceName"
-      :strategy-name="strategyName"
-      :price-source-label="priceSourceLabel"
-      :format-time="formatTime"
-      :money="money"
-      :pct="pct"
-      :run-step="runStep"
-      :match-orders="matchOrders"
-      :start-edit="startEdit"
-      :set-status="setStatus"
-      :remove-account="removeAccount"
-      :adjust-cash="adjustCash"
-      :download-statement="downloadStatement"
-      :add-reservation="addReservation"
-      :remove-reservation="removeReservation"
-      :retry-extras="retryExtras"
-      :retry-detail="() => selectedId && loadDetail(selectedId)"
-      v-model:tab="tab"
-      v-model:cash-amount="cashAmount"
-      v-model:cash-note="cashNote"
-      v-model:reservation-form="reservationForm"
-      @new-account="showForm = true"
-    />
+        <div v-if="editing" class="card form-bar">
+          <div class="run-fields">
+            <div class="field">
+              <label>{{ t('Name') }}</label>
+              <input v-model="editForm.name" class="param-input" />
+            </div>
+            <div class="field">
+              <label>{{ t('Strategy') }}</label>
+              <select v-model="editForm.strategy_id" class="select-sm wide" @change="onStrategyChange('edit')">
+                <option value="">{{ t('— none —') }}</option>
+                <option v-for="s in strategies" :key="s.strategy_id" :value="s.strategy_id">
+                  {{ s.strategy_name }} · {{ marketLabel(s.market) }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Instance') }}</label>
+              <select v-model="editForm.instance_id" class="select-sm wide" @change="onInstanceChange('edit')">
+                <option value="">{{ t('— none —') }}</option>
+                <option
+                  v-for="i in instances"
+                  :key="i.instance_id"
+                  :value="i.instance_id"
+                  :disabled="!!i.account_id && i.account_id !== selectedId"
+                >
+                  {{ i.name }} (v{{ i.source_version }}){{ i.account_id && i.account_id !== selectedId ? ` · ${t('already attached')}` : '' }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Market') }}</label>
+              <select v-model="editForm.market" class="select-sm wide" @change="editForm.quote_feed_id = ''">
+                <option v-for="m in tradeableMarkets" :key="m.market" :value="m.market">
+                  {{ m.label }} · {{ m.currency }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Broker') }}</label>
+              <select v-model="editForm.broker_id" class="select-sm wide">
+                <option value="">{{ t('— default —') }}</option>
+                <option v-for="b in brokers" :key="b.broker_id" :value="b.broker_id">{{ b.name }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Quote feed') }}</label>
+              <select v-model="editForm.quote_feed_id" class="select-sm wide">
+                <option value="">{{ t('— market default —') }}</option>
+                <option v-for="f in feedsFor(editForm.market)" :key="f.feed_id" :value="f.feed_id">
+                  {{ f.name }} · {{ f.provider }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>{{ t('Cash') }}</label>
+              <input v-model.number="editForm.cash" class="param-input" type="number" step="1000" />
+            </div>
+            <div class="field">
+              <label>{{ t('Max order value') }}</label>
+              <input v-model.number="editForm.max_order_value" class="param-input" type="number" step="10000" />
+            </div>
+            <div class="field">
+              <label>{{ t('Max positions') }}</label>
+              <input v-model.number="editForm.max_positions" class="param-input" type="number" min="1" />
+            </div>
+            <button class="btn btn-primary btn-sm" :disabled="busy" @click="saveEdit">{{ t('Save') }}</button>
+            <button class="btn btn-sm" :disabled="busy" @click="editing = false">{{ t('Cancel') }}</button>
+          </div>
+          <div class="sub" style="margin-top:6px">
+            {{ t('Changing the market, strategy or instance is rejected when they disagree.') }}
+          </div>
+        </div>
+        <TradingOperations
+          v-if="view === 'operations'"
+          :fleet="fleet"
+          :portfolio="portfolio"
+          :instances="modeInstances"
+          :accounts="modeAccounts"
+          :mode="mode"
+          :loading="loading"
+          :busy="busy"
+          :run-tick="runFleetTick"
+          :match-all="matchAllOrders"
+          :refresh="load"
+          :open-account="openAccount"
+          :open-instance="openFleetInstance"
+          :plan-instance="planFleetInstance"
+          :set-instance-status="setFleetInstanceStatus"
+        />
+
+        <TradingInstanceDetail
+          v-else-if="view === 'instances' && selectedInstance"
+          :instance="selectedInstance"
+          :accounts="modeAccounts"
+          :source-name="strategyName(selectedInstance.source_id)"
+          :approve-plan="approvePlan"
+          :execute-plan="executePlan"
+          @close="closeInstance"
+        />
+
+        <div v-else-if="view === 'instances'" class="card trading-canvas-empty">
+          <h3>{{ t('Select an instance') }}</h3>
+          <p class="sub">{{ t('Pick an instance from the browser to see its plans, orders, positions and activity.') }}</p>
+        </div>
+
+        <div v-if="view === 'accounts' && !loading && !showForm && !snapshot" class="card trading-canvas-empty">
+          <h3>{{ t('Select an account') }}</h3>
+          <p class="sub">{{ t('Pick an account from the browser to see positions, equity, plans and reservations without leaving the fleet.') }}</p>
+        </div>
+
+        <TradingAccountDetail
+          v-if="view === 'accounts'"
+          :snapshot="snapshot"
+          :accounts="modeAccounts"
+          :loading="loading"
+          :detail-loading="detailLoading"
+          :detail-error="detailError"
+          :load-error="loadError"
+          :busy="busy"
+          :account-active="accountActive"
+          :paused-hint="pausedHint"
+          :tabs="tabs"
+          :equity="equity"
+          :reservations="reservationsList"
+          :tab-errors="tabErrors"
+          :market-label="marketLabel"
+          :currency-label="currencyLabel"
+          :broker-name="brokerName"
+          :instance-name="instanceName"
+          :strategy-name="strategyName"
+          :price-source-label="priceSourceLabel"
+          :format-time="formatTime"
+          :money="money"
+          :pct="pct"
+          :run-step="runStep"
+          :match-orders="matchOrders"
+          :start-edit="startEdit"
+          :set-status="setStatus"
+          :remove-account="removeAccount"
+          :adjust-cash="adjustCash"
+          :download-statement="downloadStatement"
+          :add-reservation="addReservation"
+          :remove-reservation="removeReservation"
+          :retry-extras="retryExtras"
+          :retry-detail="() => selectedId && loadDetail(selectedId)"
+          v-model:tab="tab"
+          v-model:cash-amount="cashAmount"
+          v-model:cash-note="cashNote"
+          v-model:reservation-form="reservationForm"
+          @new-account="showForm = true"
+        />
+      </template>
+    </WorkbenchLayout>
 
     <TradingPlansPage
       v-if="view === 'plans'"
@@ -1427,6 +1473,8 @@ function closeInstance() {
 .field { min-width: 130px; }
 .field label { display: block; font-size: 10px; color: var(--text2); margin-bottom: 2px; }
 .trading-layout { margin-bottom: 12px; }
+.trading-canvas-empty { padding: 28px 20px; text-align: center; }
+.trading-context { display: flex; flex-direction: column; gap: 5px; }
 .account-detail { padding: 14px; }
 .identity-line { display: block; margin-top: 2px; }
 .stat-strip {
@@ -1464,8 +1512,4 @@ function closeInstance() {
 .order-row:hover { background: var(--hover); }
 .order-detail { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
 .plans-page { padding: 14px; }
-.mode-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-.mode-btn { border: none; background: var(--card); color: var(--text2); font-size: 11px; padding: 4px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
-.mode-btn.active { background: var(--primary); color: #fff; }
-.mode-btn + .mode-btn { border-left: 1px solid var(--border); }
 </style>

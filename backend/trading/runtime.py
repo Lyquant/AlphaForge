@@ -87,7 +87,9 @@ def run_tick_job(job: dict, ctx: jobs.JobContext) -> None:
     mode = str(params.get("mode") or DEFAULT_PLAN_MODE)
 
     def progress(done: int, total: int, name: str) -> None:
-        ctx.update(progress=int(95 * done / max(total, 1)), computed=done, total=total, current=name)
+        ctx.update(
+            progress=int(95 * done / max(total, 1)), computed=done, total=total, current=name
+        )
 
     try:
         result = tick(mode=mode, progress=progress)
@@ -116,9 +118,7 @@ def run_match_job(job: dict, ctx: jobs.JobContext) -> None:
     params = job.get("params") or {}
     account_id = str(params.get("account_id") or "")
     try:
-        result = (
-            matcher.match_account(account_id) if account_id else matcher.match_all()
-        )
+        result = matcher.match_account(account_id) if account_id else matcher.match_all()
     except Exception as exc:  # noqa: BLE001
         ctx.log(f"match failed: {exc}", "error")
         ctx.finish("failed", str(exc))

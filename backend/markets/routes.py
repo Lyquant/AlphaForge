@@ -10,7 +10,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from backend.auth_tokens import SCOPE_DATA, SCOPE_READ, SCOPE_REGISTER, require_scope
-from backend.markets import bars, health, history, instruments, quotes, spec, universes, watchlist
+from backend.markets import (
+    bars,
+    health,
+    history,
+    instruments,
+    quotes,
+    spec,
+    ticks,
+    universes,
+    watchlist,
+)
+from backend.markets import rules as trading_rules
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/markets", tags=["markets"])
@@ -73,6 +84,9 @@ def list_quote_feeds(market: str = ""):
     return {
         "feeds": quotes.list_feeds(market),
         "providers": list(quotes.PROVIDERS),
+        "providers_by_market": {
+            key: list(value) for key, value in quotes.MARKET_PROVIDERS.items()
+        },
         "intervals": list(quotes.INTERVALS),
     }
 
@@ -80,15 +94,17 @@ def list_quote_feeds(market: str = ""):
 @router.post("/feeds", dependencies=[Depends(require_scope(SCOPE_REGISTER))])
 def create_quote_feed(body: FeedBody):
     try:
-        return {"feed": quotes.create_feed(
-            body.name,
-            body.market,
-            provider=body.provider,
-            interval=body.interval,
-            endpoint=body.endpoint,
-            credential_env=body.credential_env,
-            enabled=body.enabled,
-        )}
+        return {
+            "feed": quotes.create_feed(
+                body.name,
+                body.market,
+                provider=body.provider,
+                interval=body.interval,
+                endpoint=body.endpoint,
+                credential_env=body.credential_env,
+                enabled=body.enabled,
+            )
+        }
     except quotes.QuoteError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -148,15 +164,14 @@ def market_instruments(
     q: str = "",
     limit: int = Query(50, ge=1, le=500),
 ):
-    """Search one market's instruments."""
+    """Search one market's instruments, each with its effective trading rules."""
     market_spec = _market(market)
     if market_spec.key == "cn_a":
         from backend.indicators.compute import symbol_search
 
-        return {"instruments": symbol_search(q, limit, market="cn_a")}
-    rows = instruments.search(market_spec.key, q, limit)
-    return {
-        "instruments": [
+        rows = symbol_search(q, limit, market="cn_a")
+    else:
+        rows = [
             {
                 "market": row["market"],
                 "symbol": row["symbol"],
@@ -165,9 +180,73 @@ def market_instruments(
                 "market_type": row["market_type"] or "",
                 "currency": row["currency"] or "",
             }
-            for row in rows
+            for row in instruments.search(market_spec.key, q, limit)
         ]
-    }
+    rule_map = trading_rules.resolve_many(market_spec.key, [str(row["symbol"]) for row in rows])
+    for row in rows:
+        row["rules"] = rule_map.for_symbol(str(row["symbol"])).as_dict()
+    return {"instruments": rows}
+
+
+class RulesBody(BaseModel):
+    lot_size: float | None = None
+    tick_size: float | None = None
+    price_limit_pct: float | None = None
+    multiplier: float | None = None
+    margin_rate: float | None = None
+    maintenance_margin_rate: float | None = None
+    t_plus_one: bool | None = None
+    shortable: bool | None = None
+    tradable: bool | None = None
+
+
+@router.get("/{market}/instrument-rules", dependencies=[Depends(require_scope(SCOPE_READ))])
+def read_instrument_rules(market: str, symbol: str = Query(..., min_length=1)):
+    market_spec = _market(market)
+    return {"rules": trading_rules.resolve(market_spec.key, symbol).as_dict()}
+
+
+@router.put("/{market}/instrument-rules", dependencies=[Depends(require_scope(SCOPE_DATA))])
+def write_instrument_rules(market: str, body: RulesBody, symbol: str = Query(..., min_length=1)):
+    market_spec = _market(market)
+    try:
+        row = trading_rules.upsert_rules(market_spec.key, symbol, body.model_dump())
+    except (ValueError, spec.MarketError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"rules": row.as_dict()}
+
+
+@router.get("/{market}/ticks", dependencies=[Depends(require_scope(SCOPE_READ))])
+def market_ticks(
+    market: str,
+    symbol: str = Query(..., min_length=1),
+    start: str = "",
+    end: str = "",
+    limit: int = Query(1_000, ge=1, le=ticks.MAX_READ_TICKS),
+):
+    """Raw prints for one instrument; ``start``/``end`` are inclusive dates."""
+    market_spec = _market(market)
+    for value in (start, end):
+        if value and _parse_date(value) is None:
+            raise HTTPException(status_code=400, detail=f"invalid date '{value}'")
+    try:
+        return {
+            "market": market_spec.key,
+            "symbol": symbol,
+            "ticks": ticks.load_ticks(market_spec.key, symbol, start=start, end=end, limit=limit),
+        }
+    except spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get("/{market}/ticks/coverage", dependencies=[Depends(require_scope(SCOPE_READ))])
+def market_tick_coverage(market: str, symbol: str = Query(..., min_length=1)):
+    """Imported tick months for one instrument."""
+    market_spec = _market(market)
+    try:
+        return ticks.coverage(market_spec.key, symbol)
+    except spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get("/{market}/coverage", dependencies=[Depends(require_scope(SCOPE_READ))])

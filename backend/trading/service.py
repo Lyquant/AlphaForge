@@ -48,6 +48,7 @@ def create_account(
     max_order_value: float = 100_000.0,
     max_positions: int = 20,
     broker_id: str = "",
+    quote_feed_id: str = "",
 ) -> dict:
     if get_account_by_name(name):
         raise TradingError(f"an account named '{name}' already exists")
@@ -55,6 +56,7 @@ def create_account(
         raise TradingError("mode must be 'paper' or 'live'")
     if mode == "live":
         raise TradingError("no live broker adapter is installed; create a paper account")
+    quote_feed_id = _validate_quote_feed(market, quote_feed_id)
     if instance_id:
         instance = execute_one(
             "SELECT account_id FROM strategy_instances WHERE instance_id=%s",
@@ -71,8 +73,8 @@ def create_account(
     account_id = new_id("acc")
     execute(
         "INSERT INTO trade_accounts (account_id, name, mode, broker, market, initial_cash, cash, "
-        "status, strategy_id, instance_id, max_order_value, max_positions, broker_id) "
-        "VALUES (%s, %s, %s, 'paper', %s, %s, %s, 'active', %s, %s, %s, %s, %s)",
+        "status, strategy_id, instance_id, max_order_value, max_positions, broker_id, quote_feed_id) "
+        "VALUES (%s, %s, %s, 'paper', %s, %s, %s, 'active', %s, %s, %s, %s, %s, %s)",
         (
             account_id,
             name,
@@ -85,12 +87,12 @@ def create_account(
             float(max_order_value),
             int(max_positions),
             broker_id,
+            quote_feed_id,
         ),
     )
     if instance_id:
         execute(
-            "UPDATE strategy_instances SET account_id=%s, updated_at=NOW() "
-            "WHERE instance_id=%s",
+            "UPDATE strategy_instances SET account_id=%s, updated_at=NOW() WHERE instance_id=%s",
             (account_id, instance_id),
         )
     return get_account(account_id) or {}
@@ -98,6 +100,21 @@ def create_account(
 
 def get_account_by_name(name: str) -> dict | None:
     return execute_one("SELECT * FROM trade_accounts WHERE name=%s", (name,))
+
+
+def _validate_quote_feed(market: str, quote_feed_id: str) -> str:
+    from backend.markets import quotes as quote_feeds
+
+    feed_id = str(quote_feed_id or "").strip()
+    if not feed_id:
+        return ""
+    feed = quote_feeds.get_feed(feed_id)
+    if not feed:
+        raise TradingError(f"unknown quote feed '{feed_id}'")
+    market_key = str(feed["market"])
+    if market_key != market:
+        raise TradingError(f"quote feed '{feed_id}' serves market '{market_key}', not '{market}'")
+    return feed_id
 
 
 def update_account(account_id: str, **fields) -> dict | None:
@@ -111,7 +128,16 @@ def update_account(account_id: str, **fields) -> dict | None:
         "max_positions",
         "broker_id",
         "market",
+        "quote_feed_id",
     }
+    requested_feed = fields.get("quote_feed_id")
+    if requested_feed is not None:
+        if fields.get("market"):
+            account_market = str(fields["market"])
+        else:
+            current = get_account(account_id)
+            account_market = str((current or {}).get("market") or "")
+        fields["quote_feed_id"] = _validate_quote_feed(account_market, requested_feed)
     requested_instance = fields.get("instance_id")
     if requested_instance:
         instance = execute_one(
@@ -176,9 +202,7 @@ def delete_account(account_id: str) -> bool:
                     "DELETE FROM rebalance_plans WHERE account_id=%s",
                     (account_id,),
                 )
-                deleted = execute(
-                    "DELETE FROM trade_accounts WHERE account_id=%s", (account_id,)
-                )
+                deleted = execute("DELETE FROM trade_accounts WHERE account_id=%s", (account_id,))
             return deleted > 0
         except psycopg.errors.DeadlockDetected:
             if attempt == 2:
@@ -215,6 +239,20 @@ def list_positions(account_id: str) -> list[dict]:
         if row.get("last_price") is not None:
             row["last_price"] = float(row["last_price"])
     return rows
+
+
+def get_position(account_id: str, market: str, symbol: str) -> dict | None:
+    row = execute_one(
+        "SELECT * FROM trade_positions WHERE account_id=%s AND market=%s AND symbol=%s",
+        (account_id, market, symbol),
+    )
+    if not row:
+        return None
+    row["shares"] = float(row["shares"] or 0)
+    row["avg_cost"] = float(row["avg_cost"] or 0)
+    if row.get("last_price") is not None:
+        row["last_price"] = float(row["last_price"])
+    return row
 
 
 def set_position(
@@ -279,9 +317,7 @@ def create_intent(
             reason,
         ),
     )
-    return execute_one(
-        "SELECT * FROM trade_order_intents WHERE intent_id=%s", (intent_id,)
-    ) or {}
+    return execute_one("SELECT * FROM trade_order_intents WHERE intent_id=%s", (intent_id,)) or {}
 
 
 def create_pending_order(
@@ -300,13 +336,16 @@ def create_pending_order(
     limit_price: float | None = None,
     stop_price: float | None = None,
     reason: str = "",
+    multiplier: float = 1.0,
+    position_effect: str = "",
 ) -> str:
     order_id = new_id("ord")
     execute(
         "INSERT INTO trade_orders "
         "(order_id, account_id, strategy_id, instance_id, intent_id, market, trade_date, "
-        "symbol, side, order_type, shares, price, limit_price, stop_price, status, reason) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s)",
+        "symbol, side, order_type, shares, price, limit_price, stop_price, status, reason, "
+        "multiplier, position_effect) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s)",
         (
             order_id,
             account_id,
@@ -323,6 +362,8 @@ def create_pending_order(
             limit_price,
             stop_price,
             reason,
+            float(multiplier),
+            str(position_effect or ""),
         ),
     )
     return order_id
@@ -386,8 +427,12 @@ def statement_rows(account_id: str) -> list[dict]:
 
 def realized_pnl(account_id: str) -> float:
     """Replay fills to compute realized P&L; no separate ledger to drift."""
+    from backend.markets import accounting
+    from backend.markets.rules import TradingRules
+
     rows = query(
-        "SELECT o.symbol, o.side, f.quantity, f.price, f.fee "
+        "SELECT o.symbol, o.side, f.quantity, f.price, f.fee, "
+        "COALESCE(f.multiplier, 1) AS multiplier "
         "FROM trade_fills f JOIN trade_orders o ON o.order_id = f.order_id "
         "WHERE o.account_id=%s ORDER BY f.fill_id",
         (account_id,),
@@ -399,18 +444,25 @@ def realized_pnl(account_id: str) -> float:
         quantity = float(row["quantity"])
         price = float(row["price"])
         fee = float(row["fee"])
+        rules = TradingRules(
+            market="",
+            symbol=symbol,
+            fractional=True,
+            multiplier=float(row.get("multiplier") or 1.0),
+        )
         book = state.setdefault(symbol, {"shares": 0.0, "cost": 0.0})
-        if str(row["side"]) == "buy":
-            book["shares"] += quantity
-            book["cost"] += quantity * price + fee
-        else:
-            if book["shares"] <= 0:
-                realized += quantity * price - fee
-                continue
-            average = book["cost"] / book["shares"]
-            realized += quantity * price - fee - average * quantity
-            book["cost"] = max(0.0, book["cost"] - average * quantity)
-            book["shares"] = max(0.0, book["shares"] - quantity)
+        delta = quantity if str(row["side"]) == "buy" else -quantity
+        fill = accounting.apply_fill(
+            quantity=book["shares"],
+            avg_cost=book["cost"],
+            delta=delta,
+            price=price,
+            fee=fee,
+            rules=rules,
+        )
+        realized += fill.realized_pnl
+        book["shares"] = fill.quantity
+        book["cost"] = fill.avg_cost
     return round(realized, 6)
 
 
@@ -428,8 +480,9 @@ def fill_order(
     if order["status"] in ("cancelled", "rejected"):
         raise TradingError(f"order is {order['status']}")
     execute(
-        "INSERT INTO trade_fills (order_id, intent_id, quantity, price, fee, bar_date) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
+        "INSERT INTO trade_fills "
+        "(order_id, intent_id, quantity, price, fee, bar_date, multiplier, position_effect) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
         (
             order_id,
             order.get("intent_id") or "",
@@ -437,6 +490,8 @@ def fill_order(
             float(price),
             float(fee),
             trade_date or order.get("trade_date"),
+            float(order.get("multiplier") or 1.0),
+            str(order.get("position_effect") or ""),
         ),
     )
     filled = float(order.get("filled_quantity") or 0.0) + float(quantity)
@@ -508,9 +563,7 @@ def list_fills(order_id: str, limit: int = 500, offset: int = 0) -> list[dict]:
 
 
 def count_fills(order_id: str) -> int:
-    row = execute_one(
-        "SELECT count(*) AS n FROM trade_fills WHERE order_id=%s", (order_id,)
-    )
+    row = execute_one("SELECT count(*) AS n FROM trade_fills WHERE order_id=%s", (order_id,))
     return int(row["n"]) if row else 0
 
 
@@ -519,9 +572,7 @@ def get_order(order_id: str) -> dict | None:
 
 
 def get_intent(intent_id: str) -> dict | None:
-    return execute_one(
-        "SELECT * FROM trade_order_intents WHERE intent_id=%s", (intent_id,)
-    )
+    return execute_one("SELECT * FROM trade_order_intents WHERE intent_id=%s", (intent_id,))
 
 
 def list_strategy_positions(instance_id: str) -> list[dict]:
@@ -541,11 +592,17 @@ def sync_strategy_position(
 ) -> None:
     if not instance_id:
         return
+    side = "short" if float(size) < 0 else "long"
+    other = "long" if side == "short" else "short"
     unrealized = (float(current_price) - float(entry_price)) * float(size)
+    execute(
+        "DELETE FROM strategy_positions WHERE instance_id=%s AND symbol=%s AND side=%s",
+        (instance_id, symbol, other),
+    )
     execute(
         "INSERT INTO strategy_positions "
         "(instance_id, symbol, side, size, entry_price, current_price, unrealized_pnl) "
-        "VALUES (%s, %s, 'long', %s, %s, %s, %s) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (instance_id, symbol, side) DO UPDATE SET "
         "size=EXCLUDED.size, entry_price=EXCLUDED.entry_price, "
         "current_price=EXCLUDED.current_price, unrealized_pnl=EXCLUDED.unrealized_pnl, "
@@ -553,6 +610,7 @@ def sync_strategy_position(
         (
             instance_id,
             symbol,
+            side,
             float(size),
             float(entry_price),
             float(current_price),
@@ -565,7 +623,7 @@ def remove_strategy_position(instance_id: str, symbol: str) -> None:
     if not instance_id:
         return
     execute(
-        "DELETE FROM strategy_positions WHERE instance_id=%s AND symbol=%s AND side='long'",
+        "DELETE FROM strategy_positions WHERE instance_id=%s AND symbol=%s",
         (instance_id, symbol),
     )
 

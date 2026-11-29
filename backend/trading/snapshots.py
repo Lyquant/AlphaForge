@@ -14,21 +14,24 @@ def record(
     equity: float,
     cash: float,
     market_value: float,
+    margin_used: float = 0.0,
     instance_id: str = "",
 ) -> None:
     execute(
         "INSERT INTO strategy_equity_snapshots "
-        "(account_id, trade_date, equity, cash, market_value, instance_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s) "
+        "(account_id, trade_date, equity, cash, market_value, margin_used, instance_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (account_id, trade_date) DO UPDATE SET "
         "equity=EXCLUDED.equity, cash=EXCLUDED.cash, "
-        "market_value=EXCLUDED.market_value, instance_id=EXCLUDED.instance_id",
+        "market_value=EXCLUDED.market_value, margin_used=EXCLUDED.margin_used, "
+        "instance_id=EXCLUDED.instance_id",
         (
             account_id,
             trade_date,
             float(equity),
             float(cash),
             float(market_value),
+            float(margin_used),
             instance_id,
         ),
     )
@@ -36,7 +39,7 @@ def record(
 
 def series(account_id: str, limit: int = 500, offset: int = 0) -> list[dict]:
     return query(
-        "SELECT account_id, instance_id, trade_date, equity, cash, market_value "
+        "SELECT account_id, instance_id, trade_date, equity, cash, market_value, margin_used "
         "FROM strategy_equity_snapshots WHERE account_id=%s "
         "ORDER BY trade_date DESC LIMIT %s OFFSET %s",
         (account_id, int(limit), int(offset)),

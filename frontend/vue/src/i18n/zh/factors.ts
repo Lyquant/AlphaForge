@@ -291,3 +291,16 @@ Object.assign(zh, {
   'Updated': '更新时间',
   'Create strategy': '创建策略',
 })
+
+Object.assign(zh, {
+  'Select a factor': '选择一个因子',
+  'Pick a factor from the browser to see its expression, IC analysis and health without leaving the list.':
+    '从左侧浏览器选择因子，即可在不离开列表的情况下查看表达式、IC 分析与健康状态。',
+  'Select a factor to see its context.': '选择因子后查看上下文。',
+  'Search factor, expression, tag or author': '搜索因子、表达式、标签或作者',
+  'Filters': '筛选',
+  'No factors match these filters.': '没有符合筛选条件的因子。',
+  'Context': '上下文',
+  'Batch': '批次',
+  'IC analysis': 'IC 分析',
+})

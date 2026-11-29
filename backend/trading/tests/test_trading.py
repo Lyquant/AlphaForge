@@ -57,9 +57,7 @@ def test_concurrent_steps_keep_cash_non_negative():
     )
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(
-                pool.map(lambda _: runner.step(account["account_id"]), range(2))
-            )
+            results = list(pool.map(lambda _: runner.step(account["account_id"]), range(2)))
         assert len(results) == 2
         refreshed = service.get_account(account["account_id"])
         assert float(refreshed["cash"]) >= 0
@@ -250,9 +248,12 @@ def test_delete_account_detaches_instance_and_clears_history():
     try:
         assert service.delete_account(account_id)
         assert instances.get(instance["instance_id"])["account_id"] == ""
-        assert execute_one(
-            "SELECT 1 AS ok FROM trade_audit WHERE account_id=%s LIMIT 1", (account_id,)
-        ) is None
+        assert (
+            execute_one(
+                "SELECT 1 AS ok FROM trade_audit WHERE account_id=%s LIMIT 1", (account_id,)
+            )
+            is None
+        )
         assert service.list_positions(account_id) == []
     finally:
         instances.delete(instance["instance_id"])

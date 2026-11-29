@@ -10,7 +10,7 @@ defineProps<{
   healthHistory: any[]
   healthAlerts: any[]
 }>()
-const emit = defineEmits<{ check: []; open: []; ack: [alert: any] }>()
+const emit = defineEmits<{ check: []; ack: [alert: any] }>()
 
 function fmtIC(value: number | null | undefined) {
   return value == null ? '—' : value.toFixed(4)
@@ -40,7 +40,6 @@ function fmtDate(value: string | null | undefined) {
               <button class="btn btn-sm" :disabled="healthChecking" @click="emit('check')">
                 {{ healthChecking ? t('Checking…') : t('Check now') }}
               </button>
-              <button class="btn btn-sm" @click="emit('open')">{{ t('Open in Factor Health') }}</button>
             </div>
           </div>
 

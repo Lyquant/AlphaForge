@@ -3,6 +3,7 @@
 Serves frontend + factor/system API routes.
 """
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -70,6 +71,18 @@ async def lifespan(app: FastAPI):
         logger.warning("TradingView library seeding skipped: %s", e)
 
     try:
+        from backend.agent import definitions as agent_definitions
+        from backend.agent import skills as agent_skills
+
+        agent_definitions.ensure_seeded()
+        agent_skills.ensure_seeded()
+        from backend.agent import settings as agent_model_settings
+
+        agent_model_settings.ensure_default_model()
+    except Exception as e:
+        logger.warning("Agent definitions seeding skipped: %s", e)
+
+    try:
         from backend.system import settings as system_settings
 
         system_settings.apply_runtime_settings()
@@ -127,6 +140,15 @@ async def lifespan(app: FastAPI):
         logger.warning("History feed seed skipped: %s", e)
 
     try:
+        from backend.markets.instruments import seed_forex_extras
+
+        seeded = seed_forex_extras()
+        if seeded:
+            logger.info("Seeded %s extra forex instruments (metals and CNH)", seeded)
+    except Exception as e:
+        logger.warning("Forex extras seed skipped: %s", e)
+
+    try:
         from backend.datafeed.scheduler import SCHEDULER
 
         SCHEDULER.start()
@@ -147,9 +169,29 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("Indicator alert scheduler unavailable: %s", e)
 
+    try:
+        from backend.agent.schedule import start_scheduler as start_agent_scheduler
+
+        start_agent_scheduler()
+    except Exception as e:
+        logger.warning("Agent scheduler unavailable: %s", e)
+
+    try:
+        from backend.core.realtime import hub as realtime_hub
+
+        realtime_hub.start(asyncio.get_running_loop())
+    except Exception as e:
+        logger.warning("Realtime listener unavailable: %s", e)
+
     logger.info("AlphaForge Dashboard started")
     yield
     logger.info("AlphaForge Dashboard shutdown")
+    try:
+        from backend.core.realtime import hub as realtime_hub
+
+        realtime_hub.stop()
+    except Exception:
+        pass
     try:
         from backend.datafeed.scheduler import SCHEDULER
 
@@ -160,6 +202,12 @@ async def lifespan(app: FastAPI):
         from backend.datafeed.store import close_pools
 
         close_pools()
+    except Exception:
+        pass
+    try:
+        from backend.agent.schedule import stop_scheduler as stop_agent_scheduler
+
+        stop_agent_scheduler()
     except Exception:
         pass
     close()
@@ -301,6 +349,10 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         route = request.scope.get("route")
         template = getattr(route, "path", None) or "unmatched"
+        # A stream lives for as long as the client keeps it open; recording that
+        # as request latency would drown the histogram.
+        if response.headers.get("X-AlphaForge-Stream"):
+            return response
         observe(request.method, template, response.status_code, time.perf_counter() - started)
         return response
 
@@ -529,10 +581,20 @@ except ImportError as e:
     logger.warning(f"Trading routes not available: {e}")
 
 try:
-    from backend.agent.routes import router as agent_router
-    app.include_router(agent_router)
+    from backend.agent.settings_routes import router as agent_settings_router
+
+    app.include_router(agent_settings_router)
 except ImportError as e:
-    logger.warning(f"Agent routes not available: {e}")
+    logger.warning(f"Assistant settings routes not available: {e}")
+
+try:
+    from backend.agent.assistant_routes import chart_router as chart_assistant_router
+    from backend.agent.assistant_routes import strategy_router as strategy_assistant_router
+
+    app.include_router(strategy_assistant_router)
+    app.include_router(chart_assistant_router)
+except ImportError as e:
+    logger.warning(f"Assistant routes not available: {e}")
 
 # System monitoring API
 try:
@@ -568,6 +630,9 @@ except ImportError as e:
 try:
     from backend.core.job_routes import router as jobs_router
     app.include_router(jobs_router)
+
+    from backend.realtime.routes import router as realtime_router
+    app.include_router(realtime_router)
 except ImportError as e:
     logger.warning(f"Job routes not available: {e}")
 

@@ -7,7 +7,10 @@ import MarketPicker from '../../components/MarketPicker.vue'
 import { indicatorsApi } from '../../services/indicators'
 import { jobsApi } from '../../services/jobs'
 import { marketsApi } from '../../services/markets'
+import { streamUrl } from '../../services/stream'
+import { DEFAULT_SYMBOLS } from '../../services/marketDefaults'
 import { t } from '../../i18n'
+import { useLastEntity } from '../../composables'
 import { useToast } from '../../stores/toast'
 import { useMarketsStore } from '../../stores/markets'
 import { useResearchStore } from '../../stores/research'
@@ -18,22 +21,63 @@ import IndicatorsLibraryDialog from '../../components/indicators/IndicatorsLibra
 import PythonIndicatorScripts from '../../components/indicators/PythonIndicatorScripts.vue'
 import TradingViewLibrary from '../../components/indicators/TradingViewLibrary.vue'
 import IndicatorSettingsDialog from '../../components/indicators/IndicatorSettingsDialog.vue'
-import ChartStrategyTester from '../../components/indicators/ChartStrategyTester.vue'
 import IndicatorsCreateModal from '../../components/indicators/IndicatorsCreateModal.vue'
-import { backtestApi } from '../../services/backtest'
+import WorkbenchLayout from '../../components/WorkbenchLayout.vue'
+import TabAssistantPanel from '../../components/TabAssistantPanel.vue'
 import type {
   ActiveIndicator,
-  ChartStrategy,
   IndicatorDef,
   IndicatorSymbol,
-  SavedChartStrategy,
 } from '../../types'
+
+const chartAssistantContext = computed(() => {
+  const list = activeIndicators.value
+    .map((item) => {
+      const values = Object.values(item.params || {}).join(',')
+      return values ? `${item.key}(${values})` : item.key
+    })
+    .filter(Boolean)
+  return `${market.value} · ${loadedSymbol.value || symbolInput.value} · ${interval.value}；叠加：${
+    list.length ? list.join(', ') : '无'
+  }`
+})
 
 const { addToast } = useToast()
 const marketsStore = useMarketsStore()
 const research = useResearchStore()
 const route = useRoute()
 const router = useRouter()
+
+// A chart tab supplies its own instrument; the route only carries it so links
+// and tab labels stay shareable. Props win over the query at mount time.
+const props = withDefaults(
+  defineProps<{
+    chartId?: string
+    market?: string
+    symbol?: string
+    interval?: string
+  }>(),
+  { chartId: '', market: '', symbol: '', interval: '' },
+)
+
+/**
+ * The query this chart may write to the URL.
+ *
+ * A chart is replaced by another one while its own in-flight work (a symbol
+ * load, a queued interval change) is still finishing. Writing `{...route.query}`
+ * from that late callback would carry the NEW chart's id with the OLD
+ * instrument. So a write is dropped once the URL names a different chart.
+ */
+function ownQuery(patch: Record<string, any>): Record<string, any> | null {
+  const current = String(route.query.chart || '')
+  if (props.chartId && current && current !== props.chartId) return null
+  return { ...route.query, ...patch }
+}
+
+function ownReplace(patch: Record<string, any>) {
+  const query = ownQuery(patch)
+  if (query) void router.replace({ query })
+}
 
 const PALETTE = ['#3b82f6', '#f59e0b', '#8b5cf6', '#10b981', '#ef4444', '#06b6d4']
 
@@ -49,51 +93,41 @@ const libraryTab = ref<'builtin' | 'custom'>('builtin')
 let customTimer: number | undefined
 const LAYOUT_KEY = '{{SECRET_vpqtu9wv}}'
 const activeIndicators = ref<ActiveIndicator[]>([])
-const chartStrategies = ref<ChartStrategy[]>([])
-const strategyRunState = ref<Record<string, { busy: boolean; progress: number; error: string }>>({})
-const savedStrategyRefs = ref<SavedChartStrategy[]>([])
 const showLibrary = ref(false)
-const pickerTab = ref<'all' | 'indicators' | 'custom' | 'strategies'>('all')
+const pickerTab = ref<'all' | 'indicators' | 'custom'>('all')
 const settingsId = ref('')
-const testerCollapsed = ref(false)
-const STRATEGY_PALETTE = ['#0ea5e9', '#f97316', '#a855f7', '#14b8a6', '#e11d48', '#84cc16']
-let strategySeq = 0
-let strategySymbol = ''
 const focusedId = ref('')
 const activeKey = ref('')
 const params = ref<Record<string, number>>({})
 let instanceSeq = 0
 
-const market = ref(String(route.query.market || research.market || 'cn_a'))
-const interval = ref(String(route.query.interval || '1d'))
+const market = ref(props.market || String(route.query.market || research.market || 'cn_a'))
+const interval = ref(props.interval || String(route.query.interval || '1d'))
 const indicatorUniverse = ref('all')
-const placeholders: Record<string, string> = {
-  cn_a: '600000.SH',
-  us: 'AAPL',
-  hk: '00700.HK',
-  crypto: 'BTC/USDT',
-  forex: 'EURUSD',
-  futures: 'GC00Y',
-}
-const symbolInput = ref(String(route.query.symbol || placeholders[market.value] || ''))
+const placeholders = DEFAULT_SYMBOLS
+const { last: lastSymbol, remember: rememberSymbol } = useLastEntity('symbol')
+const lastForMarket = lastSymbol.value.startsWith(`${market.value}:`)
+  ? lastSymbol.value.slice(market.value.length + 1)
+  : ''
+const symbolInput = ref(String(props.symbol || route.query.symbol || lastForMarket || placeholders[market.value] || ''))
 
 watch(market, (key) => {
   research.apply({ market: key })
   if (String(route.query.market || '') !== key) {
-    void router.replace({ query: { ...route.query, market: key } })
+    ownReplace({ market: key })
   }
   const allowed = marketsStore.intervalsFor(key)
   if (!allowed.includes(interval.value)) interval.value = allowed[0] || '1d'
   selectedSymbol.value = null
   symbolInput.value = placeholders[key] || ''
   if (route.query.symbol) {
-    void router.replace({ query: { ...route.query, market: key, symbol: undefined } })
+    ownReplace({ market: key, symbol: undefined })
   }
   chartData.value = null
+  loadedSymbol.value = ''
   results.value = {}
   symbolOptions.value = []
   symbolOpen.value = false
-  strategySymbol = ''
   closeReplay()
   startLiveQuote()
   // Reload rather than leaving the chart blank: the placeholder is the market's
@@ -104,6 +138,10 @@ const symbolQuery = ref('')
 const symbolOptions = ref<IndicatorSymbol[]>([])
 const symbolOpen = ref(false)
 const selectedSymbol = ref<IndicatorSymbol | null>(null)
+let symbolTimer: number | undefined
+let symbolSeq = 0
+const symbolFocused = ref(false)
+const symbolInputEl = ref<HTMLInputElement | null>(null)
 
 
 const showCreate = ref(false)
@@ -112,8 +150,12 @@ const createError = ref('')
 const draft = ref({ name: '', formula: 'EMA(CLOSE,12)-EMA(CLOSE,26)', panel: 'subpanel', description: '' })
 
 const chartData = ref<any>(null)
+// The instrument the chart actually shows; the input is only a command box, so
+// typing a search must not move the header or start polling that text.
+const loadedSymbol = ref('')
 const chartCard = ref<HTMLElement | null>(null)
 const showAlerts = ref(false)
+
 const replayMode = ref(false)
 const replayPlaying = ref(false)
 const replayPicking = ref(false)
@@ -130,8 +172,7 @@ function replayInput(value: string) {
 const liveQuote = ref<any>(null)
 const liveError = ref('')
 const liveLoading = ref(false)
-const liveEnabled = ref(true)
-let liveTimer: number | undefined
+let liveStream: EventSource | null = null
 let quoteSeq = 0
 const quoteChange = computed<number | null>(() => {
   const value = liveQuote.value?.change_pct
@@ -197,8 +238,36 @@ const versionFormula = ref('')
 const versionNote = ref('')
 let chart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
+let cardObserver: ResizeObserver | null = null
+let chartFitRaf = 0
+let lastAvailable = 0
 
-const pageTitle = 'Chart'
+function availableChartHeight() {
+  if (!chartCard.value || !chartEl.value) return 520
+  const formulaH = active.value ? 34 : 0
+  if (document.fullscreenElement === chartCard.value) {
+    return Math.max(320, chartCard.value.clientHeight - chartEl.value.offsetTop - formulaH - 12)
+  }
+  const canvas = chartCard.value.parentElement
+  if (!canvas) return 520
+  const canvasRect = canvas.getBoundingClientRect()
+  const cardRect = chartCard.value.getBoundingClientRect()
+  const roomForCard = canvasRect.height - (cardRect.top - canvasRect.top) - 12
+  return Math.max(320, roomForCard - chartEl.value.offsetTop - formulaH - 12)
+}
+
+function scheduleChartFit() {
+  if (chartFitRaf) cancelAnimationFrame(chartFitRaf)
+  chartFitRaf = requestAnimationFrame(() => {
+    chartFitRaf = 0
+    if (!chartEl.value || !chartCard.value) return
+    if (Math.abs(availableChartHeight() - lastAvailable) > 24) renderChart()
+    else chart?.resize()
+  })
+}
+
+watch(replayMode, () => scheduleChartFit())
+
 const showIndicatorLibrary = ref(false)
 const showTradingView = ref(false)
 
@@ -258,21 +327,6 @@ function legendMove(id: string, delta: number) {
 function legendRemoveIndicator(id: string) {
   removeIndicator(id)
   legendMenuId.value = ''
-}
-
-function legendOpenStrategy(id: string) {
-  legendMenuId.value = ''
-  openStrategy(id)
-}
-
-function legendRemoveStrategy(id: string) {
-  removeStrategy(id)
-  legendMenuId.value = ''
-}
-
-function strategyReturn(strategy: ChartStrategy) {
-  const value = strategy.metrics?.total_return
-  return value === null || value === undefined ? '—' : `${(Number(value) * 100).toFixed(1)}%`
 }
 
 function marketLabel() {
@@ -381,9 +435,6 @@ function loadLayout() {
     activeIndicators.value = rawIndicators
       .map((item: any, index: number) => normalizeInstance(item, index))
       .filter((item: ActiveIndicator | null): item is ActiveIndicator => Boolean(item))
-    savedStrategyRefs.value = Array.isArray(raw?.strategies)
-      ? raw.strategies.filter((item: any) => item?.runId)
-      : []
   } catch {
     // A corrupted layout falls back to the default pair.
   }
@@ -394,19 +445,9 @@ function loadLayout() {
 
 function saveLayout() {
   try {
-    const strategies: SavedChartStrategy[] = chartStrategies.value.map((item) => ({
-      runId: item.runId,
-      sourceId: item.sourceId,
-      strategyName: item.strategyName,
-      runName: item.runName,
-      market: item.market,
-      color: item.color,
-      visible: item.visible,
-    }))
-    savedStrategyRefs.value = strategies
     localStorage.setItem(
       LAYOUT_KEY,
-      JSON.stringify({ v: 2, indicators: activeIndicators.value, strategies }),
+      JSON.stringify({ v: 3, indicators: activeIndicators.value }),
     )
   } catch {
     // Storage can be unavailable; the layout still lives for this session.
@@ -527,7 +568,7 @@ function addTradingViewScript(payload: {
   addIndicator(payload.key)
 }
 
-function openLibrary(tab: 'all' | 'indicators' | 'custom' | 'strategies' = 'all') {
+function openLibrary(tab: 'all' | 'indicators' | 'custom' = 'all') {
   pickerTab.value = tab
   showLibrary.value = true
 }
@@ -592,25 +633,22 @@ async function removeCustom() {
 const alertFocus = computed(() => String(route.query.alert || ''))
 
 function openAlert(alertId: string) {
-  void router.replace({ query: { ...route.query, alert: alertId } })
+  ownReplace({ alert: alertId })
 }
 
 async function openAlertChart(alert: any) {
   symbolInput.value = alert.symbol
   if (alert.market) market.value = alert.market
   if (alert.indicator_key) addIndicator(alert.indicator_key, alert.params || {})
-  await router.replace({
-    path: '/markets',
-    query: { ...route.query, market: market.value, symbol: alert.symbol },
-  })
+  const query = ownQuery({ market: market.value, symbol: alert.symbol })
+  if (query) await router.replace({ path: '/markets', query })
   await nextTick()
   void load()
 }
 
 function clearAlertFocus() {
-  const query = { ...route.query }
-  delete query.alert
-  void router.replace({ query })
+  const query = ownQuery({ alert: undefined })
+  if (query) void router.replace({ query })
 }
 
 watch(alertFocus, () => { void loadAlerts() })
@@ -823,15 +861,22 @@ async function restoreVersion(version: number) {
   }
 }
 
-function toggleAlerts() {
-  showAlerts.value = !showAlerts.value
-  if (!showAlerts.value) return
+function openAlerts() {
+  showAlerts.value = true
   if (activeKey.value && catalog.value.some(item => item.key === activeKey.value)) {
     alertForm.value.indicator_key = activeKey.value
     syncAlertForm()
   }
   if (selectedSymbol.value?.symbol) symbolInput.value = selectedSymbol.value.symbol
   void loadAlerts()
+}
+
+function toggleAlerts() {
+  if (showAlerts.value) {
+    showAlerts.value = false
+    return
+  }
+  openAlerts()
 }
 
 function syncAlertForm() {
@@ -915,19 +960,52 @@ async function loadCatalog() {
   }
 }
 
-async function searchSymbols() {
-  try {
-    const res = (await indicatorsApi.symbols(market.value, symbolQuery.value, 20)) as any
-    symbolOptions.value = res.symbols || []
-    symbolOpen.value = true
-  } catch {
-    symbolOptions.value = []
-  }
+function onSymbolFocus() {
+  symbolFocused.value = true
+  // Typing replaces the current code instead of appending to it.
+  symbolInputEl.value?.select()
+  // Focusing browses the market instead of re-filtering by the symbol already
+  // in the box, so every pair is reachable without typing first.
+  queueSymbolSearch('')
+}
+
+function onSymbolClick() {
+  // The focus handler already queued a browse for the click that focused the
+  // box; only a later click (the box keeps focus after a pick) reopens it.
+  if (symbolOpen.value || symbolTimer) return
+  symbolFocused.value = true
+  queueSymbolSearch(symbolInput.value.trim() === loadedSymbol.value ? '' : symbolInput.value)
+}
+
+function onSymbolInput() {
+  queueSymbolSearch(symbolInput.value)
+}
+
+function queueSymbolSearch(text: string) {
+  if (symbolTimer) window.clearTimeout(symbolTimer)
+  const q = text.trim()
+  const seq = ++symbolSeq
+  // Typing hits the API per keystroke; wait for a pause and drop stale replies.
+  symbolTimer = window.setTimeout(async () => {
+    symbolTimer = undefined
+    try {
+      const res = (await indicatorsApi.symbols(market.value, q, 200)) as any
+      if (seq !== symbolSeq || !symbolFocused.value) return
+      symbolQuery.value = q
+      symbolOptions.value = res.symbols || []
+      symbolOpen.value = true
+    } catch {
+      if (seq !== symbolSeq || !symbolFocused.value) return
+      symbolQuery.value = q
+      symbolOptions.value = []
+    }
+  }, 150)
 }
 
 function syncSymbolQuery(symbol: string) {
+  rememberSymbol(`${market.value}:${symbol}`)
   if (String(route.query.symbol || '') === symbol) return
-  void router.replace({ query: { ...route.query, symbol } })
+  ownReplace({ symbol })
 }
 
 function pickSymbol(row: IndicatorSymbol) {
@@ -935,16 +1013,19 @@ function pickSymbol(row: IndicatorSymbol) {
   symbolInput.value = row.symbol
   symbolOpen.value = false
   symbolQuery.value = ''
+  symbolSeq += 1
   syncSymbolQuery(row.symbol)
   void load()
 }
 
 function closeSymbolMenuSoon() {
-  window.setTimeout(() => { symbolOpen.value = false }, 120)
+  window.setTimeout(() => { symbolFocused.value = false; symbolOpen.value = false }, 120)
 }
 
 function closeSymbolMenu() {
+  symbolFocused.value = false
   symbolOpen.value = false
+  symbolSeq += 1
 }
 
 // Parameters, dates and the symbol all recompute on their own; the chart
@@ -970,7 +1051,7 @@ function applySoon() {
 watch(interval, () => {
   closeReplay()
   if (String(route.query.interval || '1d') !== interval.value) {
-    void router.replace({ query: { ...route.query, interval: interval.value } })
+    ownReplace({ interval: interval.value })
   }
   liveQuote.value = null
   applySoon()
@@ -1066,6 +1147,7 @@ async function load(retry = true) {
   }
   if (!activeIndicators.value.length) {
     chartData.value = null
+    loadedSymbol.value = ''
     results.value = {}
     loading.value = false
     renderChart()
@@ -1092,6 +1174,7 @@ async function load(retry = true) {
       bars: res.bars || {},
       name: res.name || '',
     }
+    loadedSymbol.value = tsCode
     const next: Record<string, any> = {}
     for (const row of res.series || []) next[row.id] = row
     results.value = next
@@ -1101,7 +1184,6 @@ async function load(retry = true) {
     renderChart()
     startLiveQuote()
     syncSymbolQuery(tsCode)
-    void syncStrategySymbol(tsCode)
     void refreshIntradayBars(tsCode)
   } catch (e: any) {
     if (seq !== valuesSeq) return
@@ -1116,6 +1198,7 @@ async function load(retry = true) {
     }
     if (seq !== valuesSeq) return
     chartData.value = null
+    loadedSymbol.value = ''
     results.value = {}
     loading.value = false
     addToast(
@@ -1126,7 +1209,7 @@ async function load(retry = true) {
 }
 
 async function refreshQuote() {
-  const symbol = symbolInput.value.trim()
+  const symbol = loadedSymbol.value
   if (!symbol) return
   const seq = ++quoteSeq
   if (!liveQuote.value) liveLoading.value = true
@@ -1148,269 +1231,55 @@ async function refreshQuote() {
 }
 
 function stopLiveQuote() {
-  if (liveTimer) window.clearInterval(liveTimer)
-  liveTimer = undefined
+  if (liveStream) liveStream.close()
+  liveStream = null
   quoteSeq += 1
 }
 
-/** Poll the market's quote feed while the chart is open and not replaying. */
+/**
+ * Subscribe to the quote push stream while the chart is open and not replaying.
+ * The server pushes only when a value changes, so a flat market costs nothing.
+ */
 function startLiveQuote() {
   stopLiveQuote()
   liveQuote.value = null
   liveError.value = ''
   liveLoading.value = false
-  if (!liveEnabled.value || replayMode.value) return
-  if (!symbolInput.value.trim()) return
-  void refreshQuote()
-  liveTimer = window.setInterval(() => {
-    if (document.hidden || replayMode.value) return
-    void refreshQuote()
-  }, 10000)
-}
-
-watch(liveEnabled, () => startLiveQuote())
-watch(replayMode, () => startLiveQuote())
-
-function nextStrategyColor() {
-  return STRATEGY_PALETTE[chartStrategies.value.length % STRATEGY_PALETTE.length]
-}
-
-interface StrategyRef {
-  runId: string
-  sourceId: string
-  strategyName: string
-  runName: string
-  market: string
-  color?: string
-  visible?: boolean
-}
-
-async function fetchStrategyOverlay(ref: StrategyRef): Promise<ChartStrategy> {
-  const symbol = symbolInput.value.trim()
-  const res: any = await backtestApi.overlay(ref.runId, symbol, 1200)
-  const run = res?.run || {}
-  return {
-    id: `${ref.runId}-${Date.now()}-${++strategySeq}`,
-    runId: ref.runId,
-    sourceId: ref.sourceId || String(run.source_id || ''),
-    strategyName: ref.strategyName || String(run.name || ref.runId),
-    runName: ref.runName || String(run.name || ref.runId),
-    market: ref.market || String(run.market || market.value),
-    interval: String(run.interval || '1d'),
-    color: ref.color || nextStrategyColor(),
-    visible: ref.visible !== false,
-    markers: (res?.markers || []).map((row: any) => ({
-      date: String(row.trade_date),
-      side: row.side === 'sell' ? 'sell' : 'buy',
-      price: Number(row.price || 0),
-      shares: Number(row.shares || 0),
-      reason: String(row.reason || ''),
-    })),
-    equity: (res?.equity || []).map((row: any) => ({
-      date: String(row.trade_date),
-      equity: Number(row.equity || 0),
-      benchmark: row.benchmark === null || row.benchmark === undefined ? null : Number(row.benchmark),
-    })),
-    metrics: (run.metrics || {}) as Record<string, number | null>,
-    status: 'ready',
-  }
-}
-
-async function attachStrategy(payload: StrategyRef) {
-  if (!symbolInput.value.trim()) {
-    addToast(t('Pick an instrument first'), 'error')
-    return
-  }
-  if (chartStrategies.value.some(item => item.runId === payload.runId)) {
-    addToast(t('This backtest is already on the chart'), 'info')
-    return
-  }
-  const placeholder: ChartStrategy = {
-    id: `${payload.runId}-${Date.now()}-${++strategySeq}`,
-    runId: payload.runId,
-    sourceId: payload.sourceId,
-    strategyName: payload.strategyName,
-    runName: payload.runName,
-    market: payload.market,
-    interval: '1d',
-    color: payload.color || nextStrategyColor(),
-    visible: true,
-    markers: [],
-    equity: [],
-    metrics: {},
-    status: 'loading',
-  }
-  chartStrategies.value = [...chartStrategies.value, placeholder]
-  saveLayout()
-  try {
-    const loaded = await fetchStrategyOverlay({ ...payload, color: placeholder.color })
-    chartStrategies.value = chartStrategies.value.map(item =>
-      item.id === placeholder.id ? { ...loaded, id: placeholder.id } : item,
-    )
-    saveLayout()
-    renderChart()
-    testerCollapsed.value = false
-    addToast(t('Backtest added to the chart'), 'success')
-    if (chartStrategies.value.length === 1) {
-      nextTick(() => {
-        document
-          .getElementById('section-strategy-tester')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      })
-    }
-  } catch (e: any) {
-    const message = e?.response?.data?.detail || t('Could not load this backtest')
-    chartStrategies.value = chartStrategies.value.filter(item => item.id !== placeholder.id)
-    saveLayout()
-    addToast(message, 'error')
-  }
-}
-
-function sleep(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-function setStrategyRunState(
-  id: string,
-  patch: Partial<{ busy: boolean; progress: number; error: string }>,
-) {
-  strategyRunState.value = {
-    ...strategyRunState.value,
-    [id]: { ...(strategyRunState.value[id] || { busy: false, progress: 0, error: '' }), ...patch },
-  }
-}
-
-async function startStrategyRun(payload: {
-  strategyId: string
-  strategyName: string
-  market: string
-  start: string
-  end: string
-  cash: number
-  name: string
-}) {
-  const id = payload.strategyId
-  if (strategyRunState.value[id]?.busy) return
-  setStrategyRunState(id, { busy: true, progress: 0, error: '' })
-  const runName =
-    payload.name || `${payload.strategyName} ${payload.start}..${payload.end}`
-  try {
-    const res: any = await backtestApi.run({
-      strategy_id: id,
-      start_date: payload.start,
-      end_date: payload.end,
-      initial_cash: payload.cash,
-      name: runName,
-    })
-    const jobId = String(res?.job_id || res?.id || '')
-    const runId = String(res?.run_id || '')
-    if (!jobId || !runId) throw new Error(t('Backtest did not start'))
-    for (let attempt = 0; attempt < 160; attempt += 1) {
-      await sleep(1500)
-      const job: any = await jobsApi.get(jobId)
-      setStrategyRunState(id, { progress: Number(job?.progress || 0) })
-      if (job?.status === 'completed') {
-        await attachStrategy({
-          runId,
-          runName,
-          sourceId: id,
-          strategyName: payload.strategyName,
-          market: payload.market,
-        })
-        setStrategyRunState(id, { busy: false, progress: 100 })
-        return
-      }
-      if (job?.status === 'failed' || job?.status === 'cancelled') {
-        throw new Error(job?.error || t('Backtest failed'))
-      }
-    }
-    throw new Error(t('Backtest timed out'))
-  } catch (e: any) {
-    setStrategyRunState(id, {
-      busy: false,
-      error: e?.response?.data?.detail || e?.message || t('Backtest failed'),
-    })
-  }
-}
-
-function removeStrategy(id: string) {
-  chartStrategies.value = chartStrategies.value.filter(item => item.id !== id)
-  saveLayout()
-  renderChart()
-}
-
-function toggleStrategy(id: string) {
-  chartStrategies.value = chartStrategies.value.map(item =>
-    item.id === id ? { ...item, visible: !item.visible } : item,
+  if (replayMode.value) return
+  if (!loadedSymbol.value) return
+  liveLoading.value = true
+  const symbol = loadedSymbol.value
+  const source = new EventSource(
+    streamUrl('/api/markets/quotes/stream', { market: market.value, symbols: symbol }),
   )
-  saveLayout()
-  renderChart()
-}
-
-function openStrategy(id: string) {
-  testerCollapsed.value = false
-  const strategy = chartStrategies.value.find(item => item.id === id)
-  if (strategy?.status === 'error') addToast(strategy.error || t('Could not load this backtest'), 'error')
-  nextTick(() => {
-    document.getElementById('section-strategy-tester')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  liveStream = source
+  source.addEventListener('quote', (event: MessageEvent) => {
+    if (liveStream !== source || loadedSymbol.value !== symbol) return
+    let payload: any = null
+    try {
+      payload = JSON.parse(event.data)
+    } catch {
+      return
+    }
+    const quote = payload?.quotes?.[symbol]
+    if (!quote) return
+    liveQuote.value = quote
+    liveError.value = ''
+    liveLoading.value = false
+    syncLiveMarker()
+    updateLiveCandle()
   })
-}
-
-function openBacktestRun(runId: string) {
-  void router.push({ path: '/strategies/results', query: { run: runId } })
-}
-
-async function syncStrategySymbol(symbol: string) {
-  if (!symbol || symbol === strategySymbol) return
-  strategySymbol = symbol
-  const rows = chartStrategies.value.filter(
-    item => item.status === 'ready' && item.market === market.value,
-  )
-  if (!rows.length) return
-  await Promise.all(
-    rows.map(async item => {
-      try {
-        const res: any = await backtestApi.overlay(item.runId, symbol, 1200)
-        const markers = (res?.markers || []).map((row: any) => ({
-          date: String(row.trade_date),
-          side: row.side === 'sell' ? 'sell' : 'buy',
-          price: Number(row.price || 0),
-          shares: Number(row.shares || 0),
-          reason: String(row.reason || ''),
-        }))
-        chartStrategies.value = chartStrategies.value.map(row =>
-          row.id === item.id ? { ...row, markers } : row,
-        )
-      } catch {
-        /* a symbol outside the run keeps the previous markers out of view */
-      }
-    }),
-  )
-  renderChart()
-}
-
-async function hydrateStrategies() {
-  const refs = savedStrategyRefs.value
-  if (!refs.length) return
-  await Promise.all(
-    refs.map(async ref => {
-      if (chartStrategies.value.some(item => item.runId === ref.runId)) return
-      try {
-        const loaded = await fetchStrategyOverlay(ref)
-        chartStrategies.value = [...chartStrategies.value, loaded]
-      } catch {
-        // A deleted run is pruned from the saved layout instead of retried.
-        savedStrategyRefs.value = savedStrategyRefs.value.filter(
-          item => item.runId !== ref.runId,
-        )
-      }
-    }),
-  )
-  if (chartStrategies.value.length || refs.length) {
-    saveLayout()
-    renderChart()
+  source.addEventListener('ready', () => {
+    if (liveStream === source) liveLoading.value = false
+  })
+  source.onerror = () => {
+    if (liveStream !== source) return
+    liveLoading.value = false
+    liveError.value = t('Realtime quote unavailable')
   }
 }
+
+watch(replayMode, () => startLiveQuote())
 
 async function toggleFullscreen() {  const el = chartCard.value
   if (!el) return
@@ -1438,7 +1307,7 @@ function scheduleReplay() {
 
 function openReplay() {
   if (!chartData.value?.dates?.length) return
-  showAlerts.value = false
+  if (showAlerts.value) showAlerts.value = false
   replayMode.value = true
   replayPlaying.value = false
   replayPicking.value = true
@@ -1667,7 +1536,7 @@ function renderChart() {
     chart?.dispose()
     chart = echarts.init(chartEl.value)
     observer?.disconnect()
-    observer = new ResizeObserver(() => chart?.resize())
+    observer = new ResizeObserver(() => scheduleChartFit())
     observer.observe(chartEl.value)
   }
   const allDates: string[] = chartData.value?.dates || []
@@ -1686,25 +1555,28 @@ function renderChart() {
   const overlays = visible.filter(instance => instance.panel === 'overlay')
   const subpanels = visible.filter(instance => instance.panel === 'subpanel')
 
-  const priceH = 320
-  const volumeH = 90
-  const subH = 140
+  const top = 30
+  const bottom = 26
+  const available = availableChartHeight()
+  const volumeH = Math.max(60, Math.round(available * 0.12))
+  const subH = Math.max(90, Math.round(available * 0.17))
   const gap = 12
-  const top = 34
-  const bottom = 42
-  const height = top + priceH + gap + volumeH + subpanels.length * (gap + subH) + bottom
+  const chrome = top + bottom + gap + volumeH + subpanels.length * (gap + subH)
+  const priceH = Math.max(180, available - chrome)
+  const height = chrome + priceH
   chartEl.value.style.height = `${height}px`
+  lastAvailable = available
   chart.resize()
 
-  const grids: any[] = [{ left: 58, right: 18, top, height: priceH }]
+  const grids: any[] = [{ left: 14, right: 62, top, height: priceH }]
   let cursor = top + priceH + gap
   const volumeIdx = 1
-  grids.push({ left: 58, right: 18, top: cursor, height: volumeH })
+  grids.push({ left: 14, right: 62, top: cursor, height: volumeH })
   cursor += volumeH + gap
   const subIndexes: number[] = []
   for (const _sub of subpanels) {
     subIndexes.push(grids.length)
-    grids.push({ left: 58, right: 18, top: cursor, height: subH })
+    grids.push({ left: 14, right: 62, top: cursor, height: subH })
     cursor += subH + gap
   }
 
@@ -1725,6 +1597,7 @@ function renderChart() {
       ? {
           type: 'value' as const,
           gridIndex: index,
+          position: 'right' as const,
           splitNumber: 2,
           axisLabel: {
             fontSize: 9,
@@ -1737,6 +1610,7 @@ function renderChart() {
       : {
           type: 'value' as const,
           gridIndex: index,
+          position: 'right' as const,
           scale: true,
           axisLabel: { fontSize: 9, color: '#6b7280' },
           splitLine: { lineStyle: { color: '#f0f2f5' } },
@@ -1803,41 +1677,6 @@ function renderChart() {
     yAxisIndex: volumeIdx,
     itemStyle: { color: 'rgba(59, 130, 246, 0.35)' },
   })
-
-  const drawableStrategies = chartStrategies.value.filter(
-    strategy =>
-      strategy.visible &&
-      strategy.status === 'ready' &&
-      strategy.market === market.value &&
-      interval.value === '1d',
-  )
-  const dateSet = new Set(dates)
-  for (const strategy of drawableStrategies) {
-    for (const side of ['buy', 'sell'] as const) {
-      const points = strategy.markers
-        .filter(marker => marker.side === side && dateSet.has(marker.date))
-        .map(marker => [marker.date, marker.price])
-      if (!points.length) continue
-      series.push({
-        name: `${strategy.strategyName} ${side === 'buy' ? t('Buy') : t('Sell')}`,
-        type: 'scatter',
-        data: points,
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        symbol: 'triangle',
-        symbolSize: 9,
-        symbolRotate: side === 'buy' ? 0 : 180,
-        symbolOffset: [0, side === 'buy' ? 11 : -11],
-        itemStyle: {
-          color: side === 'buy' ? '#0ea5e9' : '#ef4444',
-          borderColor: '#fff',
-          borderWidth: 1,
-        },
-        emphasis: { scale: 1.6 },
-        z: 12,
-      })
-    }
-  }
 
   subpanels.forEach((instance, subIndex) => {
     const row = results.value[instance.id]
@@ -1914,18 +1753,6 @@ function renderChart() {
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       dataZoom: [
         { type: 'inside', xAxisIndex: axisIndexes, start: zoomStart, end: zoomEnd },
-        {
-          type: 'slider',
-          xAxisIndex: axisIndexes,
-          bottom: 2,
-          height: 16,
-          start: zoomStart,
-          end: zoomEnd,
-          borderColor: '#e5e7eb',
-          fillerColor: 'rgba(59, 130, 246, 0.12)',
-          handleStyle: { color: '#3b82f6' },
-          textStyle: { fontSize: 9, color: '#6b7280' },
-        },
       ],
     },
     true,
@@ -1945,7 +1772,7 @@ function renderChart() {
 }
 
 function onResize() {
-  chart?.resize()
+  scheduleChartFit()
 }
 
 
@@ -1978,16 +1805,22 @@ onMounted(async () => {
     }
   }
   await load()
-  await hydrateStrategies()
   const panel = String(route.query.panel || '')
   if (panel === 'indicators') showIndicatorLibrary.value = true
-  if (panel === 'alerts') showAlerts.value = true
+  if (panel === 'alerts') openAlerts()
+  if (chartCard.value) {
+    cardObserver = new ResizeObserver(() => scheduleChartFit())
+    cardObserver.observe(chartCard.value)
+  }
   booting = false
   window.addEventListener('resize', onResize)
   window.addEventListener('keydown', onReplayKey)
 })
 
 onUnmounted(() => {
+  // A tab switch unmounts this chart; drop in-flight responses so a late load
+  // cannot write its symbol back into the next tab's URL.
+  valuesSeq += 1
   if (applyTimer) window.clearTimeout(applyTimer)
   if (replayTimer) window.clearInterval(replayTimer)
   stopLiveQuote()
@@ -1995,6 +1828,9 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onReplayKey)
   observer?.disconnect()
   observer = null
+  cardObserver?.disconnect()
+  cardObserver = null
+  if (chartFitRaf) cancelAnimationFrame(chartFitRaf)
   chart?.dispose()
   chart = null
 })
@@ -2002,22 +1838,10 @@ onUnmounted(() => {
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2>{{ t(pageTitle) }}</h2>
-        <span class="sub">{{ t('Technical indicators across timeframes · back-adjusted prices') }}</span>
-      </div>
-      <div class="header-actions">
-        <button class="btn btn-sm" :disabled="!chartData" @click="openReplay">{{ t('Replay') }}</button>
-        <button class="btn btn-sm" :class="{ 'btn-primary': showAlerts }" @click="toggleAlerts">{{ t('Alerts') }}</button>
-        <button class="btn btn-sm" @click="toggleFullscreen">{{ t('Fullscreen') }}</button>
-        <PythonIndicatorScripts @refresh="loadCatalog" />
-        <button class="btn btn-sm btn-primary" @click="openLibrary('all')">
-          {{ t('Indicators & strategies') }}
-        </button>
-      </div>
-    </div>
-
+    <WorkbenchLayout
+      flush
+    >
+      <template #canvas>
     <div v-if="replayMode" class="card replay-bar">
       <div class="replay-controls">
         <button class="btn btn-xs" @click="toggleReplay">{{ replayPlaying ? t('Pause') : t('Play') }}</button>
@@ -2051,7 +1875,7 @@ onUnmounted(() => {
       <button class="btn btn-xs" @click="loadCatalog">{{ t('Retry') }}</button>
     </div>
 
-    <div ref="chartCard" class="card indicator-main">
+    <Teleport to="#af-artifact-head">
       <div class="chart-toolbar">
         <MarketPicker
           v-model:market="market"
@@ -2063,16 +1887,18 @@ onUnmounted(() => {
         />
         <div class="symbol-picker">
           <input
+            ref="symbolInputEl"
             v-model="symbolInput"
             class="param-input mono symbol-input"
             :placeholder="t(placeholders[market] || 'symbol')"
-            @focus="searchSymbols"
-            @input="searchSymbols"
+            @focus="onSymbolFocus"
+            @click="onSymbolClick"
+            @input="onSymbolInput"
             @keyup.enter="load()"
             @keydown.esc="closeSymbolMenu"
             @blur="closeSymbolMenuSoon"
           />
-          <div v-if="symbolOpen && symbolOptions.length" class="symbol-menu">
+          <div v-if="symbolOpen" class="symbol-menu">
             <button
               v-for="s in symbolOptions"
               :key="`${s.market}:${s.symbol}`"
@@ -2083,10 +1909,13 @@ onUnmounted(() => {
               <span class="mono">{{ s.symbol }}</span>
               <span class="result-name">{{ s.name }}</span>
             </button>
+            <div v-if="!symbolOptions.length" class="symbol-row symbol-empty">
+              {{ symbolQuery ? t('No matching instruments') : t('No instruments in this market') }}
+            </div>
           </div>
         </div>
         <span v-if="selectedSymbol?.name" class="sub symbol-name">{{ selectedSymbol.name }}</span>
-        <span class="chart-symbol mono">{{ symbolInput }} · {{ interval }} · {{ t(marketLabel()) }}</span>
+        <span class="chart-symbol mono">{{ loadedSymbol || symbolInput }} · {{ interval }} · {{ t(marketLabel()) }}</span>
 
         <div class="toolbar-live">
           <template v-if="replayMode">
@@ -2094,7 +1923,7 @@ onUnmounted(() => {
             <span class="sub">{{ t('Live quotes pause during replay') }}</span>
           </template>
           <template v-else>
-            <span class="live-dot" :class="{ on: liveEnabled && quotePrice !== null }"></span>
+            <span class="live-dot" :class="{ on: quotePrice !== null }"></span>
             <template v-if="quotePrice !== null">
               <span class="live-price mono">{{ quotePrice?.toFixed(2) }}</span>
               <span
@@ -2112,30 +1941,34 @@ onUnmounted(() => {
             <span v-else class="sub">
               {{ syncingHistory ? t('Fetching bars for this interval…') : liveLoading ? t('Connecting…') : liveError || t('No realtime quote') }}
             </span>
-            <button class="btn btn-xs" :disabled="liveLoading || syncingHistory" @click="refreshQuote">
-              {{ t('Refresh') }}
-            </button>
-            <button
-              class="btn btn-xs"
-              :class="{ 'btn-primary': liveEnabled }"
-              :title="t('Poll the market quote feed')"
-              @click="liveEnabled = !liveEnabled"
-            >
-              {{ liveEnabled ? t('Live on') : t('Live off') }}
-            </button>
           </template>
         </div>
-      </div>
-
-      <div class="chart-legend">
-        <div class="legend-head">
-          <span class="sub">
-            {{ activeIndicators.length }} {{ t('indicators') }} · {{ chartStrategies.length }} {{ t('strategies') }}
-          </span>
-          <button class="link-btn" @click="resetLayout">{{ t('Reset layout') }}</button>
+        <div class="chart-actions">
+          <button class="btn btn-xs" :disabled="!chartData" @click="openReplay">{{ t('Replay') }}</button>
+          <button
+            class="btn btn-xs"
+            :class="{ 'btn-primary': showAlerts }"
+            @click="toggleAlerts"
+          >{{ t('Alerts') }}</button>
+          <button class="btn btn-xs" @click="toggleFullscreen">{{ t('Fullscreen') }}</button>
+          <PythonIndicatorScripts @refresh="loadCatalog" />
+          <button class="btn btn-xs btn-primary" @click="openLibrary('all')">
+            {{ t('Indicators') }}
+          </button>
+          <button
+            class="btn btn-xs"
+            :title="t('Reset layout')"
+            :aria-label="t('Reset layout')"
+            @click="resetLayout"
+          >↺</button>
         </div>
+      </div>
+    </Teleport>
 
-        <div v-if="!activeIndicators.length && !chartStrategies.length" class="legend-empty">
+    <div ref="chartCard" class="card indicator-main">
+      <div class="chart-stage">
+      <div class="chart-legend">
+        <div v-if="!activeIndicators.length" class="legend-empty">
           <span class="sub">{{ t('No indicators on this chart') }}</span>
           <button class="btn btn-xs" @click="openLibrary('all')">+ {{ t('Add indicator') }}</button>
         </div>
@@ -2177,29 +2010,6 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div
-          v-for="strategy in chartStrategies"
-          :key="strategy.id"
-          class="legend-row"
-          :class="{ muted: !strategy.visible }"
-        >
-          <span class="legend-dot" :style="{ background: strategy.color }"></span>
-          <button class="legend-name" @click="legendOpenStrategy(strategy.id)">{{ strategy.strategyName }}</button>
-          <span class="legend-val mono">{{ strategyReturn(strategy) }}</span>
-          <span class="legend-note">{{ strategy.runName }}</span>
-          <button
-            class="legend-icon"
-            :title="strategy.visible ? t('Hide') : t('Show')"
-            @click="toggleStrategy(strategy.id)"
-          >{{ strategy.visible ? '◉' : '◌' }}</button>
-          <div class="legend-more">
-            <button class="legend-icon" :title="t('Settings')" @click.stop="toggleLegendMenu(strategy.id)">⋯</button>
-            <div v-if="legendMenuId === strategy.id" class="legend-menu" @click.stop>
-              <button @click="legendOpenStrategy(strategy.id)">{{ t('Strategy tester') }}</button>
-              <button class="danger" @click="legendRemoveStrategy(strategy.id)">{{ t('Remove strategy') }}</button>
-            </div>
-          </div>
-        </div>
       </div>
 
       <div v-if="legendMenuId" class="menu-scrim" @click="legendMenuId = ''"></div>
@@ -2211,6 +2021,7 @@ onUnmounted(() => {
           <p>{{ catalogError ? t('The indicator library could not be loaded.') : t('No data loaded.') }}</p>
         </div>
         <div v-else ref="chartEl" class="indicator-chart"></div>
+      </div>
 
         <div v-if="active" class="formula">
           <span class="chip-name">{{ t('Formula') }}</span>
@@ -2218,15 +2029,18 @@ onUnmounted(() => {
         </div>
     </div>
 
-    <div v-if="chartStrategies.length" id="section-strategy-tester">
-      <ChartStrategyTester
-        :strategies="chartStrategies"
-        v-model:collapsed="testerCollapsed"
-        @toggle="toggleStrategy"
-        @remove="removeStrategy"
-        @open-run="openBacktestRun"
-      />
-    </div>
+      </template>
+
+    </WorkbenchLayout>
+
+    <TabAssistantPanel
+      v-if="loadedSymbol"
+      :scope="{ kind: 'chart', market, symbol: loadedSymbol }"
+      :title="t('Research assistant')"
+      :name="loadedSymbol || symbolInput"
+      :interval="interval"
+      :context="chartAssistantContext"
+    />
 
     <div v-if="showAlerts" class="alerts-backdrop" @click.self="showAlerts = false">
       <div class="alerts-drawer">
@@ -2304,15 +2118,10 @@ onUnmounted(() => {
       :catalog="catalog"
       :categories="categories"
       :active-keys="activeIndicators.map(item => item.key)"
-      :market="market"
-      :interval="interval"
       :custom-total="customTotal"
       :initial-tab="pickerTab"
-      :run-state="strategyRunState"
       @close="showLibrary = false"
       @add-indicator="addIndicator"
-      @attach-strategy="attachStrategy"
-      @run-backtest="startStrategyRun"
       @create-custom="showLibrary = false; openCreate()"
       @manage-indicators="showLibrary = false; showIndicatorLibrary = true"
       @open-trading-view="showLibrary = false; showTradingView = true"
@@ -2381,7 +2190,7 @@ onUnmounted(() => {
   z-index: 20;
   top: 100%;
   left: 0;
-  right: 0;
+  min-width: 240px;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -2401,7 +2210,21 @@ onUnmounted(() => {
   text-align: left;
   color: var(--text);
 }
+.symbol-row .mono { flex: 0 0 auto; }
+.symbol-row .result-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .symbol-row:hover { background: var(--hover); }
+.symbol-empty {
+  cursor: default;
+  color: var(--text2);
+  line-height: 1.4;
+}
+.symbol-empty:hover { background: transparent; }
 .alert-symbol {
   display: inline-flex;
   align-items: baseline;
@@ -2411,15 +2234,23 @@ onUnmounted(() => {
   border-radius: 5px;
   font-size: 11px;
 }
-.indicator-main { padding: 12px; }
-.indicator-chart { width: 100%; height: 520px; }
+.indicator-main { padding: 12px; flex: none; display: flex; flex-direction: column; position: relative; }
+.indicator-chart { width: 100%; height: 520px; min-height: 320px; }
+.chart-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.alerts-backdrop { position: fixed; inset: 0; z-index: 70; background: rgba(15, 23, 42, 0.28); display: flex; justify-content: flex-end; }
+.alerts-drawer { width: min(760px, 96vw); height: 100%; overflow-y: auto; background: var(--bg); padding: 12px; border-left: 1px solid var(--border); box-shadow: -12px 0 30px rgba(15, 23, 42, 0.18); }
+.alerts-drawer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.alerts-drawer-head h3 { margin: 0; font-size: 14px; }
+.alerts-drawer :deep(.card) { box-shadow: none; }
 .chart-toolbar {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  align-content: center;
   gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  padding: 6px 0 6px 12px;
 }
 .chart-toolbar .symbol-name { font-size: 11px; }
 .chart-symbol { font-size: 11px; color: var(--text2); }
@@ -2434,30 +2265,41 @@ onUnmounted(() => {
 .toolbar-live .btn { white-space: nowrap; }
 .toolbar-live .up { color: var(--red); }
 .toolbar-live .down { color: var(--green); }
+.chart-stage { position: relative; }
 .chart-legend {
+  position: absolute;
+  top: 4px;
+  left: 10px;
+  z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 6px 0 8px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 6px;
+  gap: 0;
+  max-width: calc(100% - 80px);
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text);
+  text-shadow: 0 0 3px rgba(255, 255, 255, 0.9);
 }
-.legend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.legend-head .link-btn { border: none; background: transparent; color: var(--primary); font-size: 10px; cursor: pointer; padding: 0; }
+.legend-head { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 13px; }
+.legend-head .link-btn { border: none; background: transparent; color: var(--text2); font-size: 9px; cursor: pointer; padding: 0; opacity: 0.55; }
+.legend-head .link-btn:hover { opacity: 1; color: var(--primary); }
 .legend-empty { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
 .legend-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 22px;
+  gap: 6px;
+  min-height: 18px;
   padding: 0 2px;
   font-size: 11px;
-  border-radius: 4px;
+  border-radius: 3px;
 }
-.legend-row:hover { background: var(--hover); }
+.legend-row:hover { background: rgba(255, 255, 255, 0.62); }
 .legend-row.muted { opacity: 0.45; }
-.legend-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+.legend-dot { width: 6px; height: 6px; border-radius: 1px; flex: none; }
 .legend-name {
   border: none;
   background: transparent;
@@ -2469,12 +2311,14 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .legend-name:hover, .legend-name.focused { color: var(--primary); }
-.legend-params { font-weight: 400; color: var(--text2); }
-.legend-val { font-size: 11px; color: var(--text2); white-space: nowrap; }
-.legend-note { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
-.legend-icon { border: none; background: transparent; color: var(--text2); cursor: pointer; font-size: 11px; padding: 0 2px; }
-.legend-icon:hover { color: var(--text); }
-.legend-more { position: relative; display: inline-flex; }
+.legend-params { font-weight: 400; color: var(--text2); font-size: 10px; margin-left: 2px; }
+.legend-val { font-size: 10px; color: var(--text2); white-space: nowrap; }
+.legend-note { font-size: 9px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.legend-icon { border: none; background: transparent; color: var(--text2); cursor: pointer; font-size: 10px; padding: 0 1px; opacity: 0; transition: opacity 0.1s; }
+.legend-row:hover .legend-icon { opacity: 0.8; }
+.legend-icon:hover { opacity: 1; color: var(--text); }
+.legend-more { position: relative; display: inline-flex; opacity: 0; transition: opacity 0.1s; }
+.legend-row:hover .legend-more { opacity: 1; }
 .legend-menu {
   position: absolute;
   z-index: 35;
@@ -2527,14 +2371,8 @@ onUnmounted(() => {
 .row-click { cursor: pointer; }
 .row-click:hover td { background: var(--hover); }
 .row-selected td { background: var(--hover); }
-.header-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.replay-bar { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px 12px; }
+.alerts-drawer :deep(.card) { box-shadow: none; }.replay-bar { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px 12px; }
 .replay-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .replay-date-input { width: 140px; }
 .replay-date { font-size: 11px; color: var(--text2); }
-.alerts-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(15, 23, 42, 0.28); display: flex; justify-content: flex-end; }
-.alerts-drawer { width: min(760px, 96vw); height: 100%; overflow-y: auto; background: var(--bg); padding: 12px; border-left: 1px solid var(--border); box-shadow: -12px 0 30px rgba(15, 23, 42, 0.18); }
-.alerts-drawer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.alerts-drawer-head h3 { margin: 0; font-size: 14px; }
-.alerts-drawer :deep(.card) { box-shadow: none; }
 </style>

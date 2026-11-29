@@ -64,3 +64,16 @@ def test_duplicate_key_keeps_the_last_row():
     rows, _ = quality.prepare_rows([_row(close=105.0), _row(close=106.0, high=110.0)])
     assert len(rows) == 1
     assert rows[0]["close"] == pytest.approx(106.0)
+
+
+def test_non_strict_drops_the_bad_row_and_keeps_the_series():
+    rows, skipped = quality.prepare_rows(
+        [
+            _row(),
+            _row(ts=datetime(2026, 1, 3, tzinfo=UTC), close=105.0, high=99.0),
+            _row(ts=datetime(2026, 1, 5, tzinfo=UTC)),
+        ],
+        strict=False,
+    )
+    assert skipped == 0
+    assert [row["ts"].day for row in rows] == [2, 5]

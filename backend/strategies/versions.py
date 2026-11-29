@@ -21,14 +21,16 @@ def save_version(
     params: dict | None = None,
     spec: dict | None = None,
     note: str = "",
+    origin: str = "ui",
+    actor: str = "",
 ) -> int:
     # The caller holds a FOR UPDATE lock on the strategy row, so MAX+1 is
     # serialized per strategy; the INSERT and the strategy write share one
     # transaction.
     rows = execute_returning(
         "INSERT INTO strategy_source_versions "
-        "(strategy_id, version, code, code_hash, manifest, params, spec, note) "
-        "SELECT %s, COALESCE(MAX(version), 0) + 1, %s, %s, %s, %s, %s, %s "
+        "(strategy_id, version, code, code_hash, manifest, params, spec, note, origin, actor) "
+        "SELECT %s, COALESCE(MAX(version), 0) + 1, %s, %s, %s, %s, %s, %s, %s, %s "
         "FROM strategy_source_versions WHERE strategy_id=%s RETURNING version",
         (
             strategy_id,
@@ -38,6 +40,8 @@ def save_version(
             Jsonb(params or {}),
             Jsonb(spec or {}),
             note,
+            origin,
+            actor,
             strategy_id,
         ),
     )
@@ -46,7 +50,7 @@ def save_version(
 
 def list_versions(strategy_id: str, limit: int = 50) -> list[dict]:
     return query(
-        "SELECT strategy_id, version, code_hash, params, note, created_at "
+        "SELECT strategy_id, version, code_hash, params, note, created_at, spec, origin "
         "FROM strategy_source_versions WHERE strategy_id=%s "
         "ORDER BY version DESC LIMIT %s",
         (strategy_id, limit),

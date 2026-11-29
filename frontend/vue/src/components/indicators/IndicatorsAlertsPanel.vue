@@ -67,7 +67,14 @@ const emit = defineEmits<{ 'open-chart': [alert: any] }>()
           <option value="above">{{ t('above') }}</option>
           <option value="below">{{ t('below') }}</option>
         </select>
-        <input v-model.number="alertForm.threshold" class="param-input" style="max-width:90px" type="number" />
+        <input
+          v-model.number="alertForm.threshold"
+          class="param-input"
+          style="max-width:90px"
+          type="number"
+          :placeholder="t('threshold')"
+          :title="t('threshold')"
+        />
         <template v-if="outputs.length > 1">
           <select v-model="alertForm.logic" class="select-sm" :title="t('combine conditions')">
             <option value="and">AND</option>
@@ -85,7 +92,15 @@ const emit = defineEmits<{ 'open-chart': [alert: any] }>()
             <input v-model.number="alertForm.threshold2" class="param-input" style="max-width:90px" type="number" />
           </template>
         </template>
-        <input v-model.number="alertForm.interval_seconds" class="param-input" style="max-width:90px" type="number" min="30" :title="t('check interval (seconds)')" />
+        <input
+          v-model.number="alertForm.interval_seconds"
+          class="param-input"
+          style="max-width:90px"
+          type="number"
+          min="30"
+          :placeholder="t('check interval (seconds)')"
+          :title="t('check interval (seconds)')"
+        />
         <button class="btn btn-sm" @click="createAlert">{{ t('Create') }}</button>
       </div>
       <div class="table-scroll">

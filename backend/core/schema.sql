@@ -332,6 +332,9 @@ CREATE TABLE IF NOT EXISTS backtest_equity (
     holdings       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, trade_date)
 );
+ALTER TABLE backtest_equity ADD COLUMN IF NOT EXISTS unrealized DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE backtest_equity ADD COLUMN IF NOT EXISTS margin_used DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE backtest_equity ADD COLUMN IF NOT EXISTS gross_exposure DOUBLE PRECISION NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS strategy_portfolios (
     portfolio_id TEXT PRIMARY KEY,
@@ -362,6 +365,8 @@ CREATE TABLE IF NOT EXISTS backtest_trades (
     status     TEXT NOT NULL DEFAULT 'filled',
     reason     TEXT NOT NULL DEFAULT ''
 );
+ALTER TABLE backtest_trades ADD COLUMN IF NOT EXISTS multiplier DOUBLE PRECISION NOT NULL DEFAULT 1;
+ALTER TABLE backtest_trades ADD COLUMN IF NOT EXISTS position_effect TEXT NOT NULL DEFAULT '';
 
 -- ── Trading module ──────────────────────────────────────────────────────────
 
@@ -421,6 +426,9 @@ CREATE TABLE IF NOT EXISTS trade_orders (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS multiplier DOUBLE PRECISION NOT NULL DEFAULT 1;
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS position_effect TEXT NOT NULL DEFAULT '';
+
 CREATE TABLE IF NOT EXISTS trade_audit (
     id         BIGSERIAL PRIMARY KEY,
     account_id TEXT NOT NULL DEFAULT '',
@@ -455,6 +463,7 @@ CREATE TABLE IF NOT EXISTS broker_accounts (
 
 
 ALTER TABLE trade_accounts ADD COLUMN IF NOT EXISTS broker_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_accounts ADD COLUMN IF NOT EXISTS quote_feed_id TEXT NOT NULL DEFAULT '';
 
 -- ═══════════════════════════════════════════════════════════════════════════
 -- Multi-asset market data (QuantDinger vocabulary)
@@ -476,6 +485,25 @@ CREATE TABLE IF NOT EXISTS market_instruments (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (market, symbol, exchange_id, market_type)
+);
+
+-- Per-instrument execution rules. Sparse: a missing column inherits the
+-- market default (MarketSpec); a row with symbol='*' overrides a whole market.
+-- No foreign key: A-share symbols live in the external stock_basic store.
+CREATE TABLE IF NOT EXISTS instrument_rules (
+    market                   TEXT NOT NULL,
+    symbol                   TEXT NOT NULL,
+    lot_size                 DOUBLE PRECISION,
+    tick_size                DOUBLE PRECISION,
+    price_limit_pct          DOUBLE PRECISION,
+    multiplier               DOUBLE PRECISION,
+    margin_rate              DOUBLE PRECISION,
+    maintenance_margin_rate  DOUBLE PRECISION,
+    t_plus_one               BOOLEAN,
+    shortable                BOOLEAN,
+    tradable                 BOOLEAN,
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (market, symbol)
 );
 
 -- The multi-asset bar store. Daily rows use 00:00 UTC of the trading date;
@@ -500,6 +528,40 @@ CREATE TABLE IF NOT EXISTS market_bars (
     source        TEXT NOT NULL DEFAULT '',
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (instrument_id, interval, ts)
+);
+
+-- ── Tick prints ────────────────────────────────────────────────────────────
+-- Quote-level prints for one instrument, kept apart from market_bars: a year
+-- of a single FX/metal symbol is tens of millions of rows, and nothing on the
+-- app path scans them except an explicit range request. Ticks carry no
+-- primary key because venues emit several prints inside one millisecond;
+-- idempotency lives in tick_imports (one row per instrument-month).
+CREATE TABLE IF NOT EXISTS market_ticks (
+    instrument_id TEXT NOT NULL REFERENCES market_instruments (instrument_id) ON DELETE CASCADE,
+    ts            TIMESTAMPTZ NOT NULL,
+    bid           DOUBLE PRECISION NOT NULL,
+    ask           DOUBLE PRECISION NOT NULL,
+    bid_volume    REAL,
+    ask_volume    REAL,
+    source        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_ticks_instrument_ts
+    ON market_ticks (instrument_id, ts);
+CREATE INDEX IF NOT EXISTS idx_market_ticks_ts_brin
+    ON market_ticks USING BRIN (ts);
+
+-- One row per imported month: the ledger that makes a re-run a no-op and
+-- records what each archive actually covered.
+CREATE TABLE IF NOT EXISTS tick_imports (
+    instrument_id TEXT NOT NULL REFERENCES market_instruments (instrument_id) ON DELETE CASCADE,
+    period        TEXT NOT NULL,
+    source        TEXT NOT NULL DEFAULT '',
+    rows          INTEGER NOT NULL DEFAULT 0,
+    first_ts      TIMESTAMPTZ,
+    last_ts       TIMESTAMPTZ,
+    imported_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (instrument_id, period)
 );
 
 
@@ -899,6 +961,325 @@ CREATE TABLE IF NOT EXISTS strategy_notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_strategy_notifications_unread ON strategy_notifications (is_read, created_at DESC);
 
+-- ── In-page research assistant ──────────────────────────────────────────────
+-- One thread per (strategy, project). A turn is one user message plus the
+-- assistant's tool loop, run as an `agent_turn` job so it survives the
+-- request, can be cancelled, and shows up in Settings → Jobs.
+CREATE TABLE IF NOT EXISTS agent_threads (
+    thread_id   TEXT PRIMARY KEY,
+    strategy_id TEXT NOT NULL DEFAULT '',
+    project     TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- A thread belongs to one *scope*: a strategy workbench or a chart tab. Both
+-- are "projects" from the assistant's point of view, so the key is generic.
+ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
+UPDATE agent_threads SET scope = 'strategy:' || strategy_id
+    WHERE scope = '' AND strategy_id <> '';
+DROP INDEX IF EXISTS uq_agent_threads_strategy;
+-- Several sessions per project: each thread is one chat that can run its own
+-- turn, so a project can work on more than one task at a time.
+DROP INDEX IF EXISTS uq_agent_threads_scope;
+CREATE INDEX IF NOT EXISTS idx_agent_threads_scope
+    ON agent_threads (scope, project, updated_at DESC);
+ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS summary_updated_at TIMESTAMPTZ;
+-- Manual compaction boundary: steps at or below this id are represented by
+-- `summary` instead of being replayed to the model. The transcript keeps them.
+ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS compacted_through_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS model_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS usage JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS latency_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS write_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- Reasoning effort (`low`/`medium`/`high`; empty = provider default) chosen for
+-- the turn, and the profile default used when the composer does not pick one.
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS reasoning TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS agent_turns (
+    turn_id      TEXT PRIMARY KEY,
+    thread_id    TEXT NOT NULL,
+    strategy_id  TEXT NOT NULL DEFAULT '',
+    project      TEXT NOT NULL DEFAULT '',
+    job_id       TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'queued',
+    model        TEXT NOT NULL DEFAULT '',
+    error        TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ
+);
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS agent_key TEXT NOT NULL DEFAULT '';
+UPDATE agent_turns SET scope = 'strategy:' || strategy_id
+    WHERE scope = '' AND strategy_id <> '';
+CREATE INDEX IF NOT EXISTS idx_agent_turns_thread ON agent_turns (thread_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_turns_open
+    ON agent_turns (status) WHERE status IN ('queued', 'running');
+-- A session runs one turn at a time. The check in the route is racy without
+-- this constraint; a concurrent POST now fails cleanly instead of interleaving
+-- two tool loops on one transcript.
+UPDATE agent_turns SET status='failed', error='superseded by a newer turn'
+ WHERE turn_id IN (
+   SELECT turn_id FROM (
+     SELECT turn_id, row_number() OVER (
+       PARTITION BY thread_id ORDER BY created_at DESC
+     ) AS rn
+     FROM agent_turns
+     WHERE status IN ('queued', 'running', 'awaiting_approval')
+   ) ranked WHERE ranked.rn > 1
+ );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_turns_open_thread
+    ON agent_turns (thread_id)
+    WHERE status IN ('queued', 'running', 'awaiting_approval');
+
+CREATE TABLE IF NOT EXISTS agent_steps (
+    id          BIGSERIAL PRIMARY KEY,
+    turn_id     TEXT NOT NULL,
+    thread_id   TEXT NOT NULL,
+    strategy_id TEXT NOT NULL DEFAULT '',
+    seq         INTEGER NOT NULL DEFAULT 0,
+    role        TEXT NOT NULL DEFAULT 'assistant',
+    kind        TEXT NOT NULL DEFAULT 'message',
+    tool_name   TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL DEFAULT '',
+    payload     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS latency_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS tokens INTEGER NOT NULL DEFAULT 0;
+UPDATE agent_steps SET scope = 'strategy:' || strategy_id
+    WHERE scope = '' AND strategy_id <> '';
+-- Model settings (one row; absent = fall back to the AGENT_LLM_* env vars),
+-- agent definitions (prompt + tool list per module), and per-project memory.
+CREATE TABLE IF NOT EXISTS agent_settings (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    provider       TEXT NOT NULL DEFAULT 'deepseek',
+    model          TEXT NOT NULL DEFAULT '',
+    base_url       TEXT NOT NULL DEFAULT '',
+    credential_env TEXT NOT NULL DEFAULT 'DEEPSEEK_API_KEY',
+    max_tokens     INTEGER NOT NULL DEFAULT 2048,
+    max_steps      INTEGER NOT NULL DEFAULT 16,
+    turn_timeout   INTEGER NOT NULL DEFAULT 600,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Model profiles: any number of providers/models, one marked default. A turn
+-- may pick one explicitly; otherwise the agent's preference, then the default.
+CREATE TABLE IF NOT EXISTS agent_models (
+    model_key      TEXT PRIMARY KEY,
+    label          TEXT NOT NULL DEFAULT '',
+    provider       TEXT NOT NULL DEFAULT 'deepseek',
+    model          TEXT NOT NULL DEFAULT '',
+    base_url       TEXT NOT NULL DEFAULT '',
+    credential_env TEXT NOT NULL DEFAULT 'DEEPSEEK_API_KEY',
+    max_tokens     INTEGER NOT NULL DEFAULT 2048,
+    enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- Context window and price are per profile; 0 means "infer from the model name"
+-- (price 0 means the cost report shows tokens without a dollar figure).
+ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS context_window INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS price_in DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS price_out DOUBLE PRECISION NOT NULL DEFAULT 0;
+-- A per-project monthly token ceiling (0 = unlimited). Enforced before a turn
+-- is queued, so a runaway loop cannot spend without bound.
+ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS monthly_token_budget INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS agent_definitions (
+    agent_key      TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    scope_kind     TEXT NOT NULL DEFAULT 'strategy',
+    description    TEXT NOT NULL DEFAULT '',
+    system_prompt  TEXT NOT NULL DEFAULT '',
+    tools          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    model          TEXT NOT NULL DEFAULT '',
+    max_steps      INTEGER NOT NULL DEFAULT 0,
+    temperature    DOUBLE PRECISION,
+    memory_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    memory_limit   INTEGER NOT NULL DEFAULT 20,
+    soul           TEXT NOT NULL DEFAULT '',
+    skills         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS soul TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS model_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS skills JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- auto = run write tools, writes = pause for approval, read_only = refuse them.
+ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS approval_mode TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS max_writes INTEGER NOT NULL DEFAULT 5;
+-- Several definitions may exist per module; one is active. Definitions.save()
+-- and activate() manage the enabled flag; for_scope() reads the newest enabled
+-- row, so a second enabled row is never ambiguous for a running turn.
+DROP INDEX IF EXISTS uq_agent_definitions_scope;
+CREATE INDEX IF NOT EXISTS idx_agent_definitions_scope
+    ON agent_definitions (scope_kind, enabled, updated_at DESC);
+
+-- Every save appends an immutable snapshot, the same contract strategy source
+-- versions follow. Restoring writes a new version instead of moving the pointer.
+CREATE TABLE IF NOT EXISTS agent_definition_versions (
+    id         BIGSERIAL PRIMARY KEY,
+    agent_key  TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    snapshot   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    note       TEXT NOT NULL DEFAULT '',
+    origin     TEXT NOT NULL DEFAULT 'ui',
+    actor      TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (agent_key, version)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_definition_versions_key
+    ON agent_definition_versions (agent_key, version DESC);
+
+-- Three memory layers, one table:
+--   session → scope = thread:<thread_id>      (this conversation)
+--   project → scope = strategy:<id> | chart:… (this project)
+--   module  → scope = module:<scope_kind>     (everything in this module)
+CREATE TABLE IF NOT EXISTS agent_memories (
+    id         BIGSERIAL PRIMARY KEY,
+    layer      TEXT NOT NULL DEFAULT 'project',
+    scope      TEXT NOT NULL,
+    project    TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'agent',
+    pinned     BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT 'project';
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+-- Full-text index alongside ILIKE: English notes rank by relevance, CJK notes
+-- still match through the substring fallback.
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS search tsvector
+    GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED;
+CREATE INDEX IF NOT EXISTS idx_agent_memories_search
+    ON agent_memories USING GIN (search);
+CREATE INDEX IF NOT EXISTS idx_agent_memories_scope
+    ON agent_memories (scope, project, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_memories_layer
+    ON agent_memories (layer, scope, project, updated_at DESC);
+
+-- Skills: reusable instruction packs the agent loads on demand, like a
+-- standard agent's skill library.
+CREATE TABLE IF NOT EXISTS agent_skills (
+    skill_key   TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    scope_kind  TEXT NOT NULL DEFAULT 'any',
+    content     TEXT NOT NULL DEFAULT '',
+    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_steps_thread ON agent_steps (thread_id, id);
+CREATE INDEX IF NOT EXISTS idx_agent_steps_turn ON agent_steps (turn_id, seq);
+CREATE INDEX IF NOT EXISTS idx_agent_turns_created ON agent_turns (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_turns_project_created
+    ON agent_turns (project, created_at DESC);
+
+-- Research notes the assistant may retrieve. Text/markdown only: the runtime
+-- never parses a binary document, so an upload stays a deliberate copy step.
+CREATE TABLE IF NOT EXISTS agent_documents (
+    id         BIGSERIAL PRIMARY KEY,
+    project    TEXT NOT NULL DEFAULT '',
+    scope      TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'user',
+    content    TEXT NOT NULL,
+    search     tsvector GENERATED ALWAYS AS (
+                   to_tsvector('simple', title || ' ' || content)
+               ) STORED,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_documents_scope
+    ON agent_documents (project, scope, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_documents_search
+    ON agent_documents USING GIN (search);
+
+-- Optional pgvector index. The extension is created when the server has it;
+-- the table and the rest of the knowledge flow keep working without it (full
+-- text search is the fallback). The column is unconstrained so an operator can
+-- point the embedder at any model without a migration.
+DO $$
+BEGIN
+    CREATE EXTENSION IF NOT EXISTS vector;
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'pgvector is unavailable; agent retrieval will use full-text search';
+END $$;
+
+CREATE TABLE IF NOT EXISTS agent_embeddings (
+    id          BIGSERIAL PRIMARY KEY,
+    project     TEXT NOT NULL DEFAULT '',
+    scope       TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL DEFAULT 'document',
+    source_id   BIGINT NOT NULL,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    title       TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (kind, source_id, chunk_index)
+);
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+        ALTER TABLE agent_embeddings ADD COLUMN IF NOT EXISTS embedding vector;
+    END IF;
+END $$;
+-- All embeddings are normalised to 1536 dimensions by the application, which
+-- lets pgvector build an HNSW index. A database that already holds vectors of
+-- another dimension keeps the exact-search fallback until it is reindexed.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM agent_embeddings
+            WHERE embedding IS NOT NULL AND vector_dims(embedding) <> 1536
+        ) THEN
+            ALTER TABLE agent_embeddings
+                ALTER COLUMN embedding TYPE vector(1536)
+                USING embedding::vector(1536);
+            CREATE INDEX IF NOT EXISTS idx_agent_embeddings_hnsw
+                ON agent_embeddings USING hnsw (embedding vector_cosine_ops);
+        END IF;
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_agent_embeddings_scope
+    ON agent_embeddings (project, kind, scope);
+CREATE INDEX IF NOT EXISTS idx_agent_embeddings_source
+    ON agent_embeddings (kind, source_id);
+
+-- Proactive runs: a prompt on a schedule, executed as a normal agent turn in a
+-- dedicated session. The scheduler claims due rows with a lease, so several
+-- API workers cannot run one trigger twice.
+CREATE TABLE IF NOT EXISTS agent_triggers (
+    trigger_id   TEXT PRIMARY KEY,
+    project      TEXT NOT NULL DEFAULT '',
+    scope        TEXT NOT NULL,
+    prompt       TEXT NOT NULL,
+    every_minutes INTEGER NOT NULL DEFAULT 1440,
+    model_key    TEXT NOT NULL DEFAULT '',
+    enabled      BOOLEAN NOT NULL DEFAULT TRUE,
+    thread_id    TEXT NOT NULL DEFAULT '',
+    last_run_at  TIMESTAMPTZ,
+    next_run_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_triggers_due
+    ON agent_triggers (next_run_at) WHERE enabled;
+CREATE INDEX IF NOT EXISTS idx_agent_triggers_project
+    ON agent_triggers (project, created_at DESC);
+
 -- ── Strategy equity snapshots (paper/live) ──────────────────────────────────
 CREATE TABLE IF NOT EXISTS strategy_equity_snapshots (
     account_id   TEXT NOT NULL,
@@ -908,6 +1289,7 @@ CREATE TABLE IF NOT EXISTS strategy_equity_snapshots (
     market_value DOUBLE PRECISION NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, trade_date)
 );
+ALTER TABLE strategy_equity_snapshots ADD COLUMN IF NOT EXISTS margin_used DOUBLE PRECISION NOT NULL DEFAULT 0;
 
 -- ── Watchlist ───────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS watchlist (
@@ -1109,6 +1491,8 @@ CREATE TABLE IF NOT EXISTS trade_fills (
     filled_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_trade_fills_order ON trade_fills (order_id);
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS multiplier DOUBLE PRECISION NOT NULL DEFAULT 1;
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS position_effect TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS strategy_positions (
     instance_id    TEXT NOT NULL,
@@ -1253,6 +1637,11 @@ CREATE TABLE IF NOT EXISTS job_batches (
     params     JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- A sweep larger than one chunk becomes a root batch over child batches; the
+-- children hold the jobs and the root aggregates their status counts.
+ALTER TABLE job_batches ADD COLUMN IF NOT EXISTS parent_batch_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_job_batches_parent ON job_batches (parent_batch_id)
+    WHERE parent_batch_id <> '';
 
 ALTER TABLE worker_heartbeats ADD COLUMN IF NOT EXISTS types TEXT NOT NULL DEFAULT '';
 ALTER TABLE worker_heartbeats ADD COLUMN IF NOT EXISTS concurrency SMALLINT NOT NULL DEFAULT 1;
@@ -1430,3 +1819,122 @@ CREATE INDEX IF NOT EXISTS idx_tv_scripts_builtin  ON tradingview_scripts (catal
 CREATE INDEX IF NOT EXISTS idx_python_scripts_status ON python_scripts (kind, status);
 CREATE INDEX IF NOT EXISTS idx_script_runs_script  ON script_runs (script_key, id DESC);
 CREATE INDEX IF NOT EXISTS idx_script_alerts_key   ON script_alerts (script_key, id DESC);
+
+-- ── Realtime notifications ─────────────────────────────────────────────────
+-- The API cannot see state written by another process (workers run under
+-- systemd, the API under uvicorn --workers 2), so the database itself is the
+-- bus: these triggers NOTIFY on every state transition the UI cares about.
+-- NOTIFY is delivered on commit, so a reader never sees half a transaction.
+CREATE OR REPLACE FUNCTION alphaforge_notify() RETURNS trigger AS $$
+DECLARE
+    payload JSONB;
+BEGIN
+    payload := jsonb_build_object('topic', TG_ARGV[0]);
+    IF TG_TABLE_NAME = 'compute_jobs' THEN
+        payload := payload || jsonb_build_object(
+            'id', NEW.id,
+            'job_type', NEW.job_type,
+            'factor_name', NEW.factor_name,
+            'strategy_id', coalesce(NEW.params->>'source_id', ''),
+            'scope', coalesce(NEW.params->>'scope', ''),
+            'source_version', coalesce((NEW.params->>'source_version')::int, 0),
+            'origin', coalesce(NEW.params->>'origin', 'ui'),
+            'actor', coalesce(NEW.params->>'actor', ''),
+            'status', NEW.status,
+            'progress', NEW.progress,
+            'error', left(coalesce(NEW.error, ''), 500)
+        );
+    ELSIF TG_TABLE_NAME = 'backtest_runs' THEN
+        payload := payload || jsonb_build_object(
+            'id', NEW.run_id,
+            'strategy_id', NEW.strategy_id,
+            'status', NEW.status,
+            'source_version', NEW.source_version,
+            'origin', NEW.origin,
+            'actor', NEW.actor
+        );
+    ELSIF TG_TABLE_NAME = 'strategy_notifications' THEN
+        payload := payload || jsonb_build_object(
+            'id', NEW.id,
+            'strategy_id', NEW.strategy_id,
+            'kind', NEW.kind
+        );
+    ELSIF TG_TABLE_NAME = 'event_log' THEN
+        payload := payload || jsonb_build_object(
+            'id', NEW.id,
+            'name', NEW.topic,
+            'origin', coalesce(NEW.payload->>'origin', 'ui'),
+            'actor', coalesce(NEW.payload->>'actor', ''),
+            'strategy_id', coalesce(NEW.payload->>'strategy_id', ''),
+            'run_id', coalesce(NEW.payload->>'run_id', '')
+        );
+    ELSIF TG_TABLE_NAME = 'agent_steps' THEN
+        payload := payload || jsonb_build_object(
+            'id', NEW.id,
+            'turn_id', NEW.turn_id,
+            'thread_id', NEW.thread_id,
+            'strategy_id', NEW.strategy_id,
+            'scope', NEW.scope,
+            'seq', NEW.seq,
+            'role', NEW.role,
+            'kind', NEW.kind,
+            'tool_name', NEW.tool_name
+        );
+    END IF;
+    PERFORM pg_notify('alphaforge_events', payload::text);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_compute_jobs_notify_insert ON compute_jobs;
+CREATE TRIGGER trg_compute_jobs_notify_insert
+    AFTER INSERT ON compute_jobs
+    FOR EACH ROW EXECUTE FUNCTION alphaforge_notify('job');
+
+DROP TRIGGER IF EXISTS trg_compute_jobs_notify_update ON compute_jobs;
+CREATE TRIGGER trg_compute_jobs_notify_update
+    AFTER UPDATE OF status, progress ON compute_jobs
+    FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.progress IS DISTINCT FROM NEW.progress)
+    EXECUTE FUNCTION alphaforge_notify('job');
+
+DROP TRIGGER IF EXISTS trg_backtest_runs_notify_insert ON backtest_runs;
+CREATE TRIGGER trg_backtest_runs_notify_insert
+    AFTER INSERT ON backtest_runs
+    FOR EACH ROW EXECUTE FUNCTION alphaforge_notify('run');
+
+DROP TRIGGER IF EXISTS trg_backtest_runs_notify_update ON backtest_runs;
+CREATE TRIGGER trg_backtest_runs_notify_update
+    AFTER UPDATE OF status ON backtest_runs
+    FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status)
+    EXECUTE FUNCTION alphaforge_notify('run');
+
+DROP TRIGGER IF EXISTS trg_notifications_notify ON strategy_notifications;
+CREATE TRIGGER trg_notifications_notify
+    AFTER INSERT ON strategy_notifications
+    FOR EACH ROW EXECUTE FUNCTION alphaforge_notify('notification');
+
+DROP TRIGGER IF EXISTS trg_event_log_notify ON event_log;
+CREATE TRIGGER trg_event_log_notify
+    AFTER INSERT ON event_log
+    FOR EACH ROW EXECUTE FUNCTION alphaforge_notify('event');
+
+DROP TRIGGER IF EXISTS trg_agent_steps_notify ON agent_steps;
+CREATE TRIGGER trg_agent_steps_notify
+    AFTER INSERT ON agent_steps
+    FOR EACH ROW EXECUTE FUNCTION alphaforge_notify('assistant');
+
+-- ── Origin attribution ─────────────────────────────────────────────────────
+-- Who produced a strategy / version / run: the UI or the in-page assistant.
+-- The route decides (a token can be used by either), so this is the only
+-- reliable signal for the workbench's "what is the agent doing" view.
+ALTER TABLE strategies               ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'ui';
+ALTER TABLE strategies               ADD COLUMN IF NOT EXISTS actor  TEXT NOT NULL DEFAULT '';
+ALTER TABLE strategy_source_versions ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'ui';
+ALTER TABLE strategy_source_versions ADD COLUMN IF NOT EXISTS actor  TEXT NOT NULL DEFAULT '';
+ALTER TABLE backtest_runs            ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'ui';
+ALTER TABLE backtest_runs            ADD COLUMN IF NOT EXISTS actor  TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_strategies_origin ON strategies (origin);
+CREATE INDEX IF NOT EXISTS idx_backtest_runs_version
+    ON backtest_runs (strategy_id, source_version, created_at DESC);

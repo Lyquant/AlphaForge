@@ -72,7 +72,12 @@ def compute_metrics(
         span = equity.index[-1] - equity.index[0]
         years = max(span.days / 365.25, 1 / 365.25) if len(equity) > 1 else 1 / 365.25
 
-    cagr = (end_value / start_value) ** (1.0 / years) - 1.0 if start_value > 0 else 0.0
+    if start_value > 0 and end_value > 0:
+        cagr = (end_value / start_value) ** (1.0 / years) - 1.0
+    elif start_value > 0:
+        cagr = -1.0
+    else:
+        cagr = 0.0
 
     returns = equity.pct_change().dropna()
     bars = max(int(periods_per_year), 1)
@@ -107,9 +112,7 @@ def compute_metrics(
             recovered = equity.iloc[trough_pos + 1 :]
             hit = recovered[recovered >= peak_value]
             recovery_days = (
-                int(recovered.index.get_loc(hit.index[0]) + 1)
-                if len(hit)
-                else int(len(recovered))
+                int(recovered.index.get_loc(hit.index[0]) + 1) if len(hit) else int(len(recovered))
             )
     max_drawdown = float(drawdown.min()) if not drawdown.empty else 0.0
     calmar = float(cagr / abs(max_drawdown)) if max_drawdown < 0 else 0.0
@@ -133,9 +136,7 @@ def compute_metrics(
                 closed[code] = closed.get(code, 0.0) - (amount + cost)
         closed_count = len(closed)
         win_rate = (
-            sum(1 for value in closed.values() if value > 0) / closed_count
-            if closed_count
-            else 0.0
+            sum(1 for value in closed.values() if value > 0) / closed_count if closed_count else 0.0
         )
 
     turnover = float(turnover)
@@ -176,17 +177,14 @@ def compute_metrics(
             if variance > 0:
                 beta = float(aligned.cov().loc["strategy", "benchmark"] / variance)
                 alpha = float(
-                    (aligned["strategy"].mean() - beta * aligned["benchmark"].mean())
-                    * bars
+                    (aligned["strategy"].mean() - beta * aligned["benchmark"].mean()) * bars
                 )
                 active = aligned["strategy"] - aligned["benchmark"]
                 tracking = float(active.std(ddof=1))
                 metrics["beta"] = beta
                 metrics["alpha"] = alpha
                 metrics["information_ratio"] = (
-                    float(active.mean() / tracking * np.sqrt(bars))
-                    if tracking > 0
-                    else 0.0
+                    float(active.mean() / tracking * np.sqrt(bars)) if tracking > 0 else 0.0
                 )
     return metrics
 

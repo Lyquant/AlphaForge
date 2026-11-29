@@ -64,7 +64,7 @@ def upsert_bars(rows: list[dict], source: str = "") -> int:
                 **values,
             }
         )
-    checked, skipped = quality.prepare_rows(prepared)
+    checked, skipped = quality.prepare_rows(prepared, strict=False)
     if skipped:
         logger.info("skipped %s empty bar rows before writing", skipped)
     payload = []

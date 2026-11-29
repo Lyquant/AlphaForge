@@ -26,6 +26,8 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+from backend.markets import rules as trading_rules
+from backend.markets.rules import RuleSet
 from backend.strategies.sandbox import CodeRuntimeError, start_worker
 
 CODE_MAX_BYTES = 200_000
@@ -357,13 +359,25 @@ _SAFE_BUILTIN_NAMES = (
 class Position:
     """The slice of position state exposed to user code."""
 
-    def __init__(self, symbol: str, shares: float, avg_cost: float, last_price: float) -> None:
+    def __init__(
+        self,
+        symbol: str,
+        shares: float,
+        avg_cost: float,
+        last_price: float,
+        multiplier: float = 1.0,
+    ) -> None:
         self.symbol = symbol
         self.shares = float(shares)
         self.amount = self.shares
         self.avg_cost = float(avg_cost)
         self.last_price = float(last_price)
-        self.market_value = self.shares * self.last_price if math.isfinite(self.last_price) else 0.0
+        self.multiplier = float(multiplier)
+        self.market_value = (
+            self.shares * self.last_price * self.multiplier
+            if math.isfinite(self.last_price)
+            else 0.0
+        )
 
     def __repr__(self) -> str:
         return (
@@ -389,9 +403,7 @@ class DataView:
     def current(self, symbol: str, field: str = "close") -> float:
         return self._session._current_value(symbol, field)
 
-    def history(
-        self, symbol: str, field: str = "close", n: int | None = None
-    ) -> pd.DataFrame:
+    def history(self, symbol: str, field: str = "close", n: int | None = None) -> pd.DataFrame:
         count = int(n) if n is not None else self._session._now_pos + 1
         return self._session._history(count, "1d", field, symbol)
 
@@ -423,6 +435,7 @@ class ChildSession:
         self._arrays: dict[str, np.ndarray] = {}
         self._now_pos = 0
         self._universe: list[str] = []
+        self._universe_name = ""
         self._benchmark = ""
         self._fields: list[str] = []
         self._warmup = 0
@@ -439,6 +452,11 @@ class ChildSession:
         self._positions: dict[str, dict] = {}
         self._prices: dict[str, float] = {}
         self._cash = 0.0
+        self._allow_short = False
+        self._max_gross_exposure = 1.0
+        self._max_short_exposure = 0.0
+        self._shortable: dict[str, bool] = {}
+        self._multipliers: dict[str, float] = {}
         self._logs: list[str] = []
         self._indicators: list[dict] = []
         self._factors: list[str] = []
@@ -455,9 +473,16 @@ class ChildSession:
         self._interval = str(message.get("interval") or "1d")
         self._params = dict(message.get("params") or {})
         self._mode = str(message.get("mode") or "compile")
-        self._formulas = {
-            str(k): str(v) for k, v in (message.get("formulas") or {}).items()
+        self._allow_short = bool(message.get("allow_short", False))
+        self._max_gross_exposure = float(message.get("max_gross_exposure") or 1.0)
+        self._max_short_exposure = float(message.get("max_short_exposure") or 0.0)
+        self._shortable = {
+            str(key): bool(value) for key, value in (message.get("shortable") or {}).items()
         }
+        self._multipliers = {
+            str(key): float(value) for key, value in (message.get("multipliers") or {}).items()
+        }
+        self._formulas = {str(k): str(v) for k, v in (message.get("formulas") or {}).items()}
 
         issues = validate_code(self._code)
         if issues:
@@ -488,7 +513,7 @@ class ChildSession:
                 "strategy defines neither handle_data nor a scheduled callback",
                 kind="validation",
             )
-        if not self._universe:
+        if not self._universe and not self._universe_name:
             raise CodeRuntimeError(
                 "context.set_universe() must be called in initialize", kind="validation"
             )
@@ -545,6 +570,7 @@ class ChildSession:
             "apiVersion": 1,
             "engine": "code",
             "universe": list(self._universe),
+            "universe_name": self._universe_name,
             "benchmark": self._benchmark,
             "frequency": "1d",
             "fields": list(self._fields) or ["close"],
@@ -615,13 +641,27 @@ class ChildSession:
         if self._dates is None:
             raise RuntimeError("get_history() is not available during initialize")
         fields = [field] if isinstance(field, str) else [str(f) for f in field]
-        if symbol not in self._col_pos:
-            return pd.DataFrame(columns=fields)
         n = int(n)
         if n <= 0:
             return pd.DataFrame(columns=fields)
         end = self._now_pos + 1
         start = max(0, end - n)
+        if not symbol:
+            # The documented default returns the whole universe; without this
+            # every strategy that omitted symbol= silently saw an empty frame.
+            if len(fields) != 1:
+                raise ValueError("get_history() needs symbol=... when several fields are requested")
+            name = fields[0]
+            if name not in self._arrays:
+                return pd.DataFrame(columns=[name])
+            data = {
+                code: self._arrays[name][start:end, pos].astype("float64")
+                for code, pos in self._col_pos.items()
+            }
+            return pd.DataFrame(data, index=self._dates[start:end])
+        if symbol not in self._col_pos:
+            self._print(f"get_history(): '{symbol}' is not in the strategy universe")
+            return pd.DataFrame(columns=fields)
         columns: dict[str, np.ndarray] = {}
         for name in fields:
             if name not in self._arrays:
@@ -727,9 +767,7 @@ class ChildSession:
                 index=self._dates[:end],
                 name=str(name),
             )
-        return pd.DataFrame(
-            self._arrays[key][:end], index=self._dates[:end], columns=self._columns
-        )
+        return pd.DataFrame(self._arrays[key][:end], index=self._dates[:end], columns=self._columns)
 
     def _factor(self, name, symbol=None):
         name = str(name or "").strip()
@@ -763,7 +801,13 @@ class ChildSession:
         shares = float(row.get("shares") or 0.0)
         avg_cost = float(row.get("avg_cost") or 0.0)
         last = float(self._prices.get(symbol, float("nan")))
-        return Position(symbol, shares, avg_cost, last)
+        return Position(
+            symbol,
+            shares,
+            avg_cost,
+            last,
+            float(self._multipliers.get(symbol, 1.0)),
+        )
 
     def _order_target_percent(self, symbol: str, percent: float, reason: str = "") -> None:
         symbol = str(symbol)
@@ -773,19 +817,38 @@ class ChildSession:
             value = float(percent)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"invalid target percent for {symbol}") from exc
-        if not math.isfinite(value) or value < 0 or value > 1:
-            raise ValueError(f"target percent for {symbol} must be within [0, 1]")
+        lower = -self._max_short_exposure if self._allow_short else 0.0
+        if not math.isfinite(value) or value < lower - 1e-12 or value > 1:
+            raise ValueError(f"target percent for {symbol} must be within [{lower:g}, 1]")
+        if value < 0 and (not self._allow_short or not self._shortable.get(symbol, False)):
+            raise ValueError(f"'{symbol}' is not shortable in this strategy")
         proposed = dict(self._targets)
         proposed[symbol] = value
-        if sum(proposed.values()) > 1.0 + 1e-6:
-            raise ValueError("target weights sum to more than 1.0")
+        gross = sum(abs(item) for item in proposed.values())
+        short = sum(min(0.0, item) for item in proposed.values())
+        if gross > self._max_gross_exposure + 1e-6:
+            raise ValueError(
+                f"target gross exposure {gross:g} exceeds "
+                f"max_gross_exposure {self._max_gross_exposure:g}"
+            )
+        if short < -self._max_short_exposure - 1e-6:
+            raise ValueError(
+                f"short exposure {short:g} exceeds max_short_exposure {self._max_short_exposure:g}"
+            )
         self._targets = proposed
         if reason:
             self._reasons[symbol] = str(reason)[:200]
 
     def _set_universe(self, symbols) -> None:
         if isinstance(symbols, (str, bytes)):
-            raise ValueError("set_universe() expects a list of symbols")
+            # A named universe (csi300, all, …) is resolved by the parent at
+            # load time, so membership keeps moving with the market data.
+            name = str(symbols).strip()
+            if not name:
+                raise ValueError("set_universe() needs a symbol list or a universe name")
+            self._universe_name = name
+            self._universe = []
+            return
         cleaned: list[str] = []
         seen: set[str] = set()
         for symbol in symbols or []:
@@ -1030,9 +1093,12 @@ class CodeRuntime:
         params: dict | None = None,
         derived: dict | None = None,
         formulas: dict | None = None,
+        rules: RuleSet | None = None,
     ) -> None:
         self._worker = start_worker()
         try:
+            ruleset = rules or trading_rules.resolve_many(spec.market, panel.columns)
+            constraints = getattr(spec, "constraints", None)
             payload = {
                 "op": "init",
                 "code": spec.code,
@@ -1041,6 +1107,17 @@ class CodeRuntime:
                 "params": dict(params if params is not None else spec.params),
                 "mode": "run",
                 "formulas": dict(formulas or {}),
+                "allow_short": bool(getattr(constraints, "allow_short", False)),
+                "max_gross_exposure": float(getattr(constraints, "max_gross_exposure", 1.0)),
+                "max_short_exposure": float(getattr(constraints, "max_short_exposure", 0.0)),
+                "shortable": {
+                    str(symbol): ruleset.for_symbol(str(symbol)).shortable
+                    for symbol in panel.columns
+                },
+                "multipliers": {
+                    str(symbol): ruleset.for_symbol(str(symbol)).multiplier
+                    for symbol in panel.columns
+                },
                 **_panel_payload(panel, derived),
             }
             reply = self._worker.request(payload, timeout=30.0)
@@ -1133,14 +1210,21 @@ def _validate_manifest(manifest: dict, market: str, interval: str, code: str) ->
         raise CodeRuntimeError("code strategies currently support 1d only", kind="validation")
 
     universe = [str(s) for s in manifest.get("universe") or []]
-    if not universe:
+    universe_name = str(manifest.get("universe_name") or "").strip()
+    if universe_name:
+        from backend.markets import universes as market_universes
+
+        if not market_universes.is_valid(market_key, universe_name):
+            raise CodeRuntimeError(
+                f"unknown universe '{universe_name}' for {market_def.label}",
+                kind="validation",
+            )
+    elif not universe:
         raise CodeRuntimeError(
             "context.set_universe() must be called in initialize", kind="validation"
         )
     if len(universe) > MAX_SYMBOLS:
-        raise CodeRuntimeError(
-            f"at most {MAX_SYMBOLS} symbols are supported", kind="validation"
-        )
+        raise CodeRuntimeError(f"at most {MAX_SYMBOLS} symbols are supported", kind="validation")
     pattern = re.compile(market_def.symbol_regex)
     invalid = [s for s in universe if not pattern.fullmatch(s)]
     if invalid:
@@ -1189,6 +1273,7 @@ def _validate_manifest(manifest: dict, market: str, interval: str, code: str) ->
         "apiVersion": 1,
         "engine": "code",
         "universe": universe,
+        "universeName": universe_name,
         "benchmark": str(manifest.get("benchmark") or ""),
         "frequency": "1d",
         "fields": fields,

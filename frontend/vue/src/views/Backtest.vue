@@ -2,7 +2,9 @@
 import * as echarts from 'echarts'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { jobsApi } from '../services/jobs'
+import { onRealtime } from '../composables/useRealtime'
 import { backtestApi } from '../services/backtest'
+import SweepResults from '../components/strategies/SweepResults.vue'
 import type { BacktestRun } from '../services/backtest'
 import { strategiesApi } from '../services/strategies'
 import type { StrategyRow } from '../services/strategies'
@@ -53,7 +55,7 @@ const detail = ref<any>(null)
 const chartEl = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
-let pollTimer: number | undefined
+let unsubscribeJobs: (() => void) | null = null
 
 const activeJob = ref<any>(null)
 const failedJob = ref<any>(null)
@@ -225,6 +227,7 @@ async function pollJob() {
     const res = (await backtestApi.jobs(50, sid)) as any
     if (sid !== strategyId.value) return
     const jobs = (res.jobs || []) as any[]
+    jobs.forEach((job: any) => knownJobStatus.set(job.id, job.status))
     const hadActive = queueJobs.value.length > 0
     queueJobs.value = jobs.filter(jobIsActive)
     if (hadActive && !queueJobs.value.length) {
@@ -480,6 +483,12 @@ function closeComparison() {
   compareChart?.dispose()
   compareChart = null
   compareIds.value = []
+}
+
+function openRunInWorkbench(runId: string) {
+  const sid = strategyId.value || String(batchDetail.value?.params?.strategy_id || '')
+  if (!sid) return
+  void router.push({ path: '/strategies', query: { id: sid, tab: 'overview', run: runId } })
 }
 
 async function openRun(runId: string) {
@@ -805,6 +814,11 @@ onMounted(async () => {
   if (requestedStrategy) strategyId.value = requestedStrategy
   await load()
   applyView()
+  if (String(route.query.sweep || '') === '1') {
+    await nextTick()
+    showBatch.value = true
+    focusRunForm()
+  }
   const requestedRun = String(route.query.run || '')
   if (requestedRun) {
     try {
@@ -819,12 +833,31 @@ onMounted(async () => {
     }
   }
   await pollJob()
-  pollTimer = window.setInterval(pollJob, 3000)
+  unsubscribeJobs = onRealtime('job', onJobEvent)
   window.addEventListener('resize', onResize)
 })
 
+// Progress ticks update the card from the payload; only a transition (queued →
+// running → finished, or a job we have not seen) costs a request.
+const knownJobStatus = new Map<string, string>()
+
+function onJobEvent(event: any) {
+  if (event.job_type !== 'backtest') return
+  if (strategyId.value && event.factor_name && event.factor_name !== strategyId.value) return
+  const previous = knownJobStatus.get(event.id)
+  knownJobStatus.set(event.id, event.status)
+  if (previous === event.status) {
+    if (activeJob.value?.id === event.id) {
+      activeJob.value = { ...activeJob.value, progress: event.progress }
+    }
+    return
+  }
+  void pollJob()
+}
+
 onUnmounted(() => {
-  if (pollTimer) window.clearInterval(pollTimer)
+  unsubscribeJobs?.()
+  unsubscribeJobs = null
   window.removeEventListener('resize', onResize)
   observer?.disconnect()
   observer = null
@@ -835,11 +868,8 @@ onUnmounted(() => {
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2>{{ t(pageTitle) }}</h2>
-        <span class="sub">{{ t("Daily simulation · lot size, price limits and costs follow the strategy's market") }}</span>
-      </div>
+    <div class="page-toolbar">
+      <div class="toolbar-title">{{ t(pageTitle) }}</div>
       <div class="header-actions">
         <button v-if="openRunId" class="btn btn-sm" @click="closeRun">← {{ t('Back to all backtests') }}</button>
         <button v-if="view === 'runs' && !openRunId" class="btn btn-primary btn-sm" @click="focusRunForm">
@@ -997,7 +1027,18 @@ onUnmounted(() => {
       <div v-if="batchDetail?.created_at" class="sub">{{ t('Created') }} {{ batchDetail.created_at }}</div>
     </div>
 
-    <div v-if="view === 'runs' && !openRunId" class="card" style="margin-bottom:12px">
+    <SweepResults
+      v-if="batchFilter"
+      class="sweep-mount"
+      :batch="batchDetail"
+      :strategy-id="strategyId"
+      :loading="runsLoading"
+      @open="openRun"
+      @compare="toggleCompare"
+      @workbench="openRunInWorkbench"
+    />
+
+    <div v-if="view === 'runs' && !openRunId && !batchFilter" class="card" style="margin-bottom:12px">
       <div class="detail-head">
         <div>
           <h3>{{ batchFilter ? t('Batch runs') : t('Runs') }}</h3>

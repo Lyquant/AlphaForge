@@ -16,6 +16,7 @@ Venue ids: 105 NASDAQ, 106 NYSE, 107 AMEX, 119 FX, 101 COMEX, 102 NYMEX,
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import time
@@ -70,7 +71,15 @@ def _get(url: str, params: dict, timeout: int = TIMEOUT, retries: int = RETRIES)
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
                 return payload if isinstance(payload, dict) else {}
-        except (TimeoutError, urllib.error.URLError, ValueError) as exc:
+        except (
+            TimeoutError,
+            urllib.error.URLError,
+            ConnectionError,
+            http.client.HTTPException,
+            ValueError,
+        ) as exc:
+            # The endpoint drops connections under load; RemoteDisconnected is
+            # an HTTPException, so a URLError-only catch lets it kill a sync.
             last = exc
             if attempt + 1 < retries:
                 time.sleep(0.6 * (attempt + 1))

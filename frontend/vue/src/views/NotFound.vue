@@ -11,7 +11,7 @@ const router = useRouter()
     <h2>{{ t('Page not found') }}</h2>
     <p class="sub">{{ t('No page matches {path}.', { path: route.fullPath }) }}</p>
     <div class="row-actions">
-      <button class="btn btn-primary btn-sm" @click="router.push('/home')">{{ t('Go to Home') }}</button>
+      <button class="btn btn-primary btn-sm" @click="router.push('/markets')">{{ t('Go to Markets') }}</button>
       <button class="btn btn-sm" @click="router.back()">{{ t('Go back') }}</button>
     </div>
   </div>

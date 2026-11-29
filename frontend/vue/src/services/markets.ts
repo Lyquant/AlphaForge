@@ -15,6 +15,8 @@ export interface UniverseRef {
   universe: string
   display_name: string
   kind: string
+  /** Present on catalog rows that name their members (e.g. one-symbol pools). */
+  definition?: { symbols?: string[]; [key: string]: unknown }
 }
 
 export interface MarketSpec {

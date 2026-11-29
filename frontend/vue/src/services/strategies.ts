@@ -12,6 +12,9 @@ export interface StrategyConstraints {
   min_amount: number
   max_sector_weight: number
   skip_limit_moved: boolean
+  allow_short?: boolean
+  max_gross_exposure?: number
+  max_short_exposure?: number
 }
 
 export interface StrategyCostModel {
@@ -85,8 +88,22 @@ export interface StrategyRow {
   manifest: StrategyManifest | Record<string, never>
   params: Record<string, unknown>
   status: string
+  origin?: string
+  actor?: string
   created_at: string | null
   updated_at: string | null
+}
+
+export interface AgentActivityRow {
+  kind: 'job' | 'run' | 'strategy'
+  ts: string
+  strategy_id: string
+  strategy_name: string | null
+  run_id: string
+  version: number
+  status: string
+  progress: number
+  total_return: number | null
 }
 
 export interface ValidateResult {
@@ -120,8 +137,11 @@ export const strategiesApi = {
   schema: () => api.get('/strategy/schema'),
   list: (params: Record<string, any> = {}) =>
     api.get('/strategy/', { params: { limit: 500, ...params } }),
+  agentActivity: (params: { strategy_id?: string; limit?: number } = {}) =>
+    api.get('/strategy/agent-activity', { params }),
   get: (id: string) => api.get(`/strategy/${encodeURIComponent(id)}`),
   create: (body: StrategyBody) => api.post('/strategy/', body),
+  blank: () => api.post('/strategy/blank'),
   update: (id: string, body: StrategyBody) => api.put(`/strategy/${encodeURIComponent(id)}`, body),
   remove: (id: string) => api.delete(`/strategy/${encodeURIComponent(id)}`),
   validateExpression: (expression: string) =>

@@ -47,7 +47,7 @@ Set `APP_ENV=prod` (or `staging`) and copy `prod.env.example` to
 ```bash
 git pull
 .venv/bin/pip install -r requirements.lock
-.venv/bin/pip install -e ".[agent]" --no-deps
+.venv/bin/pip install -e . --no-deps
 .venv/bin/python scripts/migrate.py        # explicit migration step
 cd frontend/vue && npm ci && npm run build && cd ../..
 sudo systemctl restart alphaforge-api alphaforge-worker alphaforge-worker-aux
@@ -121,3 +121,36 @@ against a staging database with representative coverage.
 - No live broker adapter; trading is paper-only.
 - The code sandbox is process-level, not a hardened OS sandbox.
 - PIT fundamentals are catalogued but blocked on a provider.
+
+## Realtime push (SSE)
+
+The UI no longer polls: the API keeps a `LISTEN alphaforge_events` connection
+(one per uvicorn worker) and streams domain events to the browser at
+`GET /api/events/stream`. `GET /api/markets/quotes/stream` does the same for the
+chart's live quote. Everything else stays REST.
+
+Operational consequences:
+
+- **Graceful shutdown must be bounded.** An open SSE stream is a long-lived
+  request; without a timeout uvicorn waits for it forever and a deploy hangs.
+  Both the api unit and `make dev-backend` pass `--timeout-graceful-shutdown`
+  (10s in production, 5s in dev). Clients reconnect automatically.
+- **Reverse proxies must not buffer.** For nginx:
+
+  ```nginx
+  location /api/ {
+      proxy_pass http://127.0.0.1:8200;
+      proxy_http_version 1.1;
+      proxy_buffering off;          # required for text/event-stream
+      proxy_read_timeout 3600s;     # do not cut an idle stream at 60s
+      proxy_set_header Authorization $http_authorization;
+  }
+  ```
+
+  The API already sends `X-Accel-Buffering: no` and `Cache-Control: no-cache`.
+- **Auth.** EventSource cannot set headers, so `/api/events/stream` and
+  `/api/markets/quotes/stream` also accept `?token=`. No other path does.
+- **Metrics.** Streams are excluded from the request-latency histogram, so the
+  p95 stays meaningful.
+- **Quote freshness** is bounded by the upstream snapshot APIs (3s cache in
+  `markets/quotes.py`); pushing does not make the feed faster than its source.

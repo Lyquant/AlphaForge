@@ -134,6 +134,8 @@ export const zh: Record<string, string> = {
   'and are never stored here. Broker connections are configured under': '，从不在此保存。券商连接在',
   'Settings → Broker connections': '设置 → 券商连接',
   "General": "通用",
+  "Interface language": "界面语言",
+  "Applies to this browser and is stored locally.": "仅对当前浏览器生效，保存在本地。",
   "Factor defaults": "因子默认值",
   "System & Health": "系统与健康",
 }

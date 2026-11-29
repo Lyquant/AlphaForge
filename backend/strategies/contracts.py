@@ -30,11 +30,14 @@ STRATEGY_CONTRACT: dict = {
         "pool": "pool(pool_id, symbol=None) -> Series or date x symbol DataFrame",
     },
     "functions": {
-        "get_history": "get_history(n, frequency='1d', field='close', symbol='') -> DataFrame",
+        "get_history": (
+            "get_history(n, frequency='1d', field='close', symbol='') -> DataFrame; "
+            "omit symbol to get every subscribed symbol as columns"
+        ),
         "get_indicator": "get_indicator(key, symbol=None, params=None) -> DataFrame of indicator outputs",
         "get_factor": "get_factor(name, symbol=None) -> Series (symbol) or date x symbol DataFrame",
         "get_position": "get_position(symbol) -> Position(amount, shares, avg_cost, last_price, market_value)",
-        "order_target_percent": "order_target_percent(symbol, percent, reason='') — 0..1, sum <= 1",
+        "order_target_percent": "order_target_percent(symbol, percent, reason='') — [-max_short_exposure, 1]; Σ|w| <= max_gross_exposure; negative weights need allow_short and a shortable instrument",
     },
     "inputs": {
         "indicators": "Built-in keys come from GET /api/indicator/catalog; custom:<key> uses the current formula.",
@@ -45,13 +48,13 @@ STRATEGY_CONTRACT: dict = {
     "globals": {"g": "per-run namespace for strategy state", "print": "captured to the run log"},
     "limits": {
         "intervals": ["1d"],
-        "direction": ["long_only"],
+        "direction": ["long_only", "long_short"],
         "max_symbols": 500,
         "max_code_bytes": 200000,
         "max_warmup": 2500,
         "target_weight": "0..1, sum <= 1",
     },
-    "example_indicator": '''def initialize(context):
+    "example_indicator": """def initialize(context):
     g.universe = ["600000.SH", "000001.SZ"]
     context.set_universe(g.universe)
     context.subscribe(frequency="1d", fields=["close", "high", "low", "volume"])
@@ -65,8 +68,8 @@ def handle_data(context, data):
             continue
         hist = float(macd["macd"].iloc[-1])
         order_target_percent(symbol, 0.5 if hist > 0 else 0.0, reason="macd_hist")
-''',
-    "example": '''def initialize(context):
+""",
+    "example": """def initialize(context):
     g.universe = ["600000.SH", "000001.SZ"]
     context.set_universe(g.universe)
     context.subscribe(frequency="1d", fields=["close"])
@@ -78,7 +81,7 @@ def handle_data(context, data):
         return
     score = float(bars["close"].iloc[-1]) / float(bars["close"].iloc[0]) - 1
     order_target_percent("600000.SH", 0.5 if score > 0 else 0.0, reason="momentum")
-''',
+""",
 }
 
 

@@ -47,6 +47,10 @@ SCOPE_FACTOR_WRITE = "factor:write"
 SCOPE_STRATEGY_WRITE = "strategy:write"
 SCOPE_BACKTEST_RUN = "backtest:run"
 SCOPE_INDICATOR_WRITE = "indicator:write"
+
+# EventSource cannot send an Authorization header, so these two paths (and only
+# these) also accept ?token= / ?access_token=.
+STREAM_PATHS = ("/api/events/stream", "/api/markets/quotes/stream")
 ALL_SCOPES = (
     SCOPE_READ,
     SCOPE_REGISTER,
@@ -329,7 +333,19 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         if not request.url.path.startswith("/api/"):
             return await call_next(request)
 
-        ident = resolve_token(request.headers.get("authorization"))
+        authorization = request.headers.get("authorization")
+        if not authorization and request.url.path in STREAM_PATHS:
+            # EventSource cannot set headers; only the streaming endpoints
+            # accept the token in the query so it cannot leak into the access
+            # log of an ordinary request.
+            query_token = (
+                request.query_params.get("token")
+                or request.query_params.get("access_token")
+                or ""
+            ).strip()
+            if query_token:
+                authorization = f"Bearer {query_token}"
+        ident = resolve_token(authorization)
         request.state.auth_identity = ident
 
         if ident.source == "anonymous" and is_required():

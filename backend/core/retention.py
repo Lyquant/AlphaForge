@@ -23,6 +23,9 @@ POLICIES: dict[str, int] = {
     "compute_job_logs": 30,
     "job_batches": 90,
     "worker_heartbeats": 7,
+    "agent_steps": 180,
+    "agent_turns": 180,
+    "agent_definition_versions": 365,
 }
 
 
@@ -55,6 +58,14 @@ def purge() -> dict[str, int]:
                     removed[table] = count
             except Exception as exc:  # noqa: BLE001 - one table must not block the rest
                 logger.warning("retention failed for %s: %s", table, exc)
+        try:
+            from backend.agent import memory as agent_memory
+
+            expired = agent_memory.purge_expired()
+            if expired:
+                removed["agent_memories"] = expired
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("retention failed for agent_memories: %s", exc)
     return removed
 
 

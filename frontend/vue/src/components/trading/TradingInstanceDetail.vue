@@ -3,11 +3,14 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { t } from '../../i18n'
 import { tradingApi } from '../../services/trading'
+import PerformanceChart from '../charts/PerformanceChart.vue'
 
 const props = defineProps<{
   instance: any
   accounts: any[]
   sourceName: string
+  approvePlan: (planId: string) => Promise<void>
+  executePlan: (plan: any) => Promise<void>
 }>()
 const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
@@ -17,29 +20,44 @@ const plans = ref<any[]>([])
 const orders = ref<any[]>([])
 const audit = ref<any[]>([])
 const positions = ref<any[]>([])
+const equityPoints = ref<any[]>([])
 const loading = ref(false)
 const error = ref('')
+const actionBusy = ref(false)
 
 const account = computed(() =>
-  props.accounts.find(item => item.account_id === props.instance?.account_id) || null,
+  props.accounts.find(item => item.account_id === props.instance?.account_id)
+  || props.accounts.find(item => item.instance_id === props.instance?.instance_id)
+  || null,
 )
+const accountId = computed(() => String(account.value?.account_id || props.instance?.account_id || ''))
 
 async function load() {
   const id = String(props.instance?.instance_id || '')
   if (!id) return
   loading.value = true
   error.value = ''
-  const [planRes, orderRes, auditRes, positionRes] = await Promise.allSettled([
+  const equityAccountId = accountId.value
+  const equityRequest = equityAccountId
+    ? (tradingApi.equity(equityAccountId) as unknown as Promise<any>)
+    : Promise.resolve({ points: [] })
+  const [planRes, orderRes, auditRes, positionRes, equityRes] = await Promise.allSettled([
     tradingApi.plans('', id) as unknown as Promise<any>,
     tradingApi.orders('', 500, id) as unknown as Promise<any>,
     tradingApi.audit('', 200, id) as unknown as Promise<any>,
     tradingApi.strategyPositions(id) as unknown as Promise<any>,
+    equityRequest,
   ])
   if (planRes.status === 'fulfilled') plans.value = planRes.value.plans || []
   if (orderRes.status === 'fulfilled') orders.value = orderRes.value.orders || []
   if (auditRes.status === 'fulfilled') audit.value = auditRes.value.audit || []
   if (positionRes.status === 'fulfilled') positions.value = positionRes.value.positions || []
-  if ([planRes, orderRes, auditRes, positionRes].every(item => item.status === 'rejected')) {
+  if (equityRes.status === 'fulfilled') {
+    equityPoints.value = (equityRes.value.points || []).filter(
+      (point: any) => String(point.instance_id || '') === id,
+    )
+  }
+  if ([planRes, orderRes, auditRes, positionRes, equityRes].every(item => item.status === 'rejected')) {
     error.value = t('Could not load this instance')
   }
   loading.value = false
@@ -51,6 +69,42 @@ function when(value?: string | null) {
   return Number.isNaN(date.getTime()) ? String(value).slice(0, 19).replace('T', ' ') : date.toLocaleString()
 }
 
+const equitySeries = computed(() => {
+  let peak = -Infinity
+  return equityPoints.value.map((point: any) => {
+    const equity = Number(point.equity) || 0
+    peak = Math.max(peak, equity)
+    return {
+      trade_date: point.trade_date,
+      equity,
+      drawdown: peak > 0 ? equity / peak - 1 : 0,
+    }
+  })
+})
+
+const equityMetrics = computed(() => {
+  const points = equitySeries.value
+  if (!points.length) return null
+  const first = points[0].equity
+  const last = points[points.length - 1].equity
+  return {
+    equity: last,
+    pnl: last - first,
+    totalReturn: first ? last / first - 1 : null,
+    maxDrawdown: Math.min(...points.map(point => point.drawdown)),
+  }
+})
+
+function money(value: number | null | undefined) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+  return Math.round(Number(value)).toLocaleString()
+}
+
+function pct(value: number | null | undefined) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+  return `${(Number(value) * 100).toFixed(2)}%`
+}
+
 function openSource() {
   if (!props.instance?.source_id) return
   void router.push({
@@ -59,8 +113,30 @@ function openSource() {
   })
 }
 
+async function approve(plan: any) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    await props.approvePlan(plan.plan_id)
+    await load()
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function execute(plan: any) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  try {
+    await props.executePlan(plan)
+    await load()
+  } finally {
+    actionBusy.value = false
+  }
+}
+
 function accountLabel(id: string) {
-  return props.accounts.find((item: any) => item.account_id === id)?.name || id || '—'
+  return props.accounts.find((item: any) => item.account_id === id)?.name || account.value?.name || id || '—'
 }
 
 onMounted(load)
@@ -94,6 +170,26 @@ watch(() => props.instance?.instance_id, load)
         <div class="stat-card"><div class="stat-value mono">{{ when(instance.last_run_at) }}</div><div class="stat-label">{{ t('Last run') }}</div></div>
       </div>
 
+      <div class="card instance-equity">
+        <div class="detail-head">
+          <div>
+            <h3>{{ t('Equity curve') }}</h3>
+            <span class="sub">{{ t('Account {name}', { name: accountLabel(instance.account_id) }) }}</span>
+          </div>
+          <div v-if="equityMetrics" class="row-actions instance-equity-values">
+            <span><span class="stat-label">{{ t('P&L') }}</span><b :class="equityMetrics.pnl >= 0 ? 'pos' : 'neg'">{{ money(equityMetrics.pnl) }}</b></span>
+            <span><span class="stat-label">{{ t('Total return') }}</span><b :class="(equityMetrics.totalReturn ?? 0) >= 0 ? 'pos' : 'neg'">{{ pct(equityMetrics.totalReturn) }}</b></span>
+            <span><span class="stat-label">{{ t('Max drawdown') }}</span><b>{{ pct(equityMetrics.maxDrawdown) }}</b></span>
+          </div>
+        </div>
+        <PerformanceChart
+          v-if="equityPoints.length"
+          :points="equityPoints"
+          :height="250"
+        />
+        <div v-else class="empty">{{ t('No equity snapshots for this instance yet.') }}</div>
+      </div>
+
       <div class="tab-bar">
         <button v-for="item in [
           { key: 'overview', label: 'Overview' },
@@ -121,7 +217,7 @@ watch(() => props.instance?.instance_id, load)
 
         <div v-else-if="tab === 'plans'" class="table-scroll">
           <table class="af">
-            <thead><tr><th>{{ t('Plan') }}</th><th>{{ t('Status') }}</th><th>{{ t('Mode') }}</th><th>{{ t('Date') }}</th><th class="num">{{ t('Orders') }}</th><th class="num">{{ t('Done') }}</th></tr></thead>
+            <thead><tr><th>{{ t('Plan') }}</th><th>{{ t('Status') }}</th><th>{{ t('Mode') }}</th><th>{{ t('Date') }}</th><th class="num">{{ t('Orders') }}</th><th class="num">{{ t('Done') }}</th><th></th></tr></thead>
             <tbody>
               <tr v-for="plan in plans" :key="plan.plan_id">
                 <td class="mono">{{ plan.plan_id }}</td>
@@ -130,8 +226,22 @@ watch(() => props.instance?.instance_id, load)
                 <td class="mono">{{ plan.trade_date }}</td>
                 <td class="num">{{ plan.order_count ?? 0 }}</td>
                 <td class="num">{{ plan.done_count ?? 0 }}</td>
+                <td class="row-actions">
+                  <button
+                    v-if="plan.status === 'planned'"
+                    class="btn btn-xs"
+                    :disabled="actionBusy"
+                    @click="approve(plan)"
+                  >{{ t('Approve') }}</button>
+                  <button
+                    v-else-if="plan.status === 'approved'"
+                    class="btn btn-xs btn-primary"
+                    :disabled="actionBusy"
+                    @click="execute(plan)"
+                  >{{ t('Execute') }}</button>
+                </td>
               </tr>
-              <tr v-if="!plans.length"><td colspan="6" class="empty">{{ t('No plans yet.') }}</td></tr>
+              <tr v-if="!plans.length"><td colspan="7" class="empty">{{ t('No plans yet.') }}</td></tr>
             </tbody>
           </table>
         </div>
@@ -188,6 +298,11 @@ watch(() => props.instance?.instance_id, load)
 </template>
 
 <style scoped>
+.instance-equity { margin-bottom: 12px; padding: 12px; }
+.instance-equity .detail-head { margin-bottom: 6px; }
+.instance-equity-values { gap: 16px; }
+.instance-equity-values > span { display: flex; flex-direction: column; gap: 1px; }
+.instance-equity-values b { font-size: 13px; }
 .back-link { border: none; background: transparent; color: var(--text2); font-size: 11px; padding: 0; margin-bottom: 2px; cursor: pointer; }
 .back-link:hover { color: var(--primary); }
 .instance-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 10px 0 12px; }

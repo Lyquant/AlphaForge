@@ -187,9 +187,7 @@ def test_pending_buy_respects_max_positions():
     source, instance, account = _setup()
     try:
         for index in range(5):
-            service.set_position(
-                account["account_id"], "cn_a", f"00000{index}.SZ", 100, 10.0, 10.0
-            )
+            service.set_position(account["account_id"], "cn_a", f"00000{index}.SZ", 100, 10.0, 10.0)
         order_id = _pending(account, side="buy", shares=100, symbol="600000.SH")
         result = matcher.match_account(account["account_id"])
         assert not result["filled"]

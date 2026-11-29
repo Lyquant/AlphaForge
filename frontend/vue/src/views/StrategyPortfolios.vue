@@ -175,13 +175,6 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2>{{ t('Strategy portfolios') }}</h2>
-        <span class="sub">{{ t('Weighted combinations of completed backtests') }}</span>
-      </div>
-    </div>
-
     <div v-if="selectedId && selected" class="card">
       <div class="detail-head">
         <div>

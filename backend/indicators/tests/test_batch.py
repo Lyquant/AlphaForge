@@ -193,3 +193,18 @@ def test_batch_keeps_intraday_timestamps(client: TestClient):
         json={"symbol": "AAPL", "market": "us", "interval": "4H", "indicators": [{"key": "ma"}]},
     )
     assert rejected.status_code == 400
+
+
+def test_unknown_indicator_parameter_is_rejected(client: TestClient):
+    _seed()
+    single = client.get(
+        "/api/indicator/values",
+        params={"indicator": "ma", "symbol": "AAPL", "market": "us", "params": '{"n": 5}'},
+    )
+    assert single.status_code == 400
+    assert "unknown parameter" in single.json()["detail"]
+    batch = client.post(
+        "/api/indicator/values/batch",
+        json={"symbol": "AAPL", "market": "us", "indicators": [{"key": "ma", "params": {"n": 5}}]},
+    )
+    assert batch.status_code == 400

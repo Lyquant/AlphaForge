@@ -149,11 +149,7 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2>{{ t('Broker connections') }}</h2>
-        <span class="sub">{{ t('Broker and exchange connections used by execution · credentials stay in the environment') }}</span>
-      </div>
+    <div class="page-toolbar">
       <div class="header-actions">
         <button class="btn btn-primary btn-sm" @click="startCreate">{{ t('New connection') }}</button>
       </div>
@@ -200,7 +196,11 @@ onMounted(load)
         </div>
         <div class="field">
           <label>{{ t('Credential env var') }}</label>
-          <input v-model="form.credential_env" class="param-input mono" placeholder="BROKER_CITIC_KEY" />
+          <input
+            v-model="form.credential_env"
+            class="param-input mono"
+            placeholder="BROKER_CITIC_KEY, BROKER_CITIC_SECRET"
+          />
         </div>
         <div class="field">
           <label>{{ t('Endpoint (optional)') }}</label>

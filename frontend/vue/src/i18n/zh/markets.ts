@@ -1,4 +1,6 @@
 export const zh: Record<string, string> = {
+  'New chart': '新建图表',
+  'Close chart': '关闭图表',
   'Instrument availability; panel integrity lives in Settings → Data → Data quality': '标的可用性；数据完整性见 设置 → 数据 → 数据质量',
   'Tradable symbols and stored bars per market; panel integrity lives in Settings → Data → Data quality': '各市场可交易标的与已存储K线；数据完整性见 设置 → 数据 → 数据质量',
   'Tradable symbols and stored bars per market': '各市场可交易标的与已存储K线',
@@ -45,6 +47,8 @@ export const zh: Record<string, string> = {
   'code, name or pinyin': '代码、名称或拼音',
   '+ Add': '+ 添加',
   'No symbols yet.': '还没有标的。',
+  'No matching instruments': '没有匹配的标的',
+  'No instruments in this market': '该市场还没有标的',
   Last: '最新',
   Change: '涨跌',
   Bars: 'K线根数',

@@ -9,7 +9,7 @@ import threading
 import uuid
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 
@@ -23,6 +23,7 @@ from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import apply_processors
 from backend.factors.pools import PoolError, combine_pool_frames, pool_snapshot
 from backend.markets import bars as market_bars
+from backend.markets import rules as trading_rules
 from backend.strategies import activity, code_runtime, signals, versions
 from backend.strategies.sandbox import CodeRuntimeError
 from backend.strategies.spec import StrategyError, StrategySpec
@@ -34,16 +35,20 @@ TRADING_FIELDS = {
     "open",
     "volume",
     "amount",
+    "factor",
     "is_limit_up",
     "is_limit_down",
     "is_suspended",
+    "limit_up_price",
+    "limit_down_price",
 }
 _CODE_FIELDS = TRADING_FIELDS
 
 _LIST_COLUMNS = (
     "strategy_id, strategy_name, description, market, universe, interval, benchmark, expression, "
     "factor_name, direction, rebalance, selection, weighting, constraints, cost_model, "
-    "engine, code_hash, params, factor_pool_id, factor_pool_version, status, created_at, updated_at"
+    "engine, code_hash, params, factor_pool_id, factor_pool_version, status, origin, actor, "
+    "created_at, updated_at"
 )
 
 _COMPILE_CACHE_SIZE = 64
@@ -89,7 +94,7 @@ def row_to_spec(row: dict) -> StrategySpec:
 
 
 def _strategy_filters(
-    status: str = "", q: str = "", market: str = "", engine: str = ""
+    status: str = "", q: str = "", market: str = "", engine: str = "", origin: str = ""
 ) -> tuple[str, list]:
     clauses: list[str] = []
     params: list = []
@@ -102,11 +107,12 @@ def _strategy_filters(
     if engine:
         clauses.append("engine=%s")
         params.append(engine)
+    if origin:
+        clauses.append("origin=%s")
+        params.append(origin)
     if q.strip():
         like = f"%{q.strip()}%"
-        clauses.append(
-            "(strategy_name ILIKE %s OR description ILIKE %s OR expression ILIKE %s)"
-        )
+        clauses.append("(strategy_name ILIKE %s OR description ILIKE %s OR expression ILIKE %s)")
         params.extend([like, like, like])
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
@@ -118,9 +124,10 @@ def list_strategies(
     *,
     q: str = "",
     market: str = "",
+    origin: str = "",
     engine: str = "",
 ) -> list[dict]:
-    where, params = _strategy_filters(status, q, market, engine)
+    where, params = _strategy_filters(status, q, market, engine, origin)
     params.extend([max(1, min(500, int(limit))), max(0, int(offset))])
     return query(
         f"SELECT {_LIST_COLUMNS} FROM strategies{where} "
@@ -130,9 +137,9 @@ def list_strategies(
 
 
 def count_strategies(
-    status: str = "", *, q: str = "", market: str = "", engine: str = ""
+    status: str = "", *, q: str = "", market: str = "", engine: str = "", origin: str = ""
 ) -> int:
-    where, params = _strategy_filters(status, q, market, engine)
+    where, params = _strategy_filters(status, q, market, engine, origin)
     row = execute_one(f"SELECT count(*) AS n FROM strategies{where}", tuple(params))
     return int(row["n"]) if row else 0
 
@@ -146,9 +153,7 @@ def get_strategy_by_name(name: str) -> dict | None:
 
 
 def _compile_key(code: str, market: str, interval: str, params: dict) -> str:
-    payload = "\x1f".join(
-        [code, market, interval, json.dumps(params, sort_keys=True, default=str)]
-    )
+    payload = "\x1f".join([code, market, interval, json.dumps(params, sort_keys=True, default=str)])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -196,23 +201,27 @@ def _compile_cached(
                 }
             ]
             result = (None, errors, [])
-        try:
-            execute(
-                "INSERT INTO strategy_compile_cache "
-                "(cache_key, code_hash, manifest, errors, warnings) "
-                "VALUES (%s, %s, %s, %s, %s) "
-                "ON CONFLICT (cache_key) DO UPDATE SET manifest=EXCLUDED.manifest, "
-                "errors=EXCLUDED.errors, warnings=EXCLUDED.warnings",
-                (
-                    key,
-                    code_runtime.hash_code(code),
-                    result[0] or {},
-                    result[1],
-                    result[2],
-                ),
-            )
-        except Exception:  # noqa: BLE001 - the cache must not block validation
-            logger.debug("compile cache write failed", exc_info=True)
+        # A crashed child says nothing about the code; caching it would make
+        # the failure permanent for this exact source.
+        transient = any(str(item.get("kind")) in ("crashed", "internal") for item in result[1])
+        if not transient:
+            try:
+                execute(
+                    "INSERT INTO strategy_compile_cache "
+                    "(cache_key, code_hash, manifest, errors, warnings) "
+                    "VALUES (%s, %s, %s, %s, %s) "
+                    "ON CONFLICT (cache_key) DO UPDATE SET manifest=EXCLUDED.manifest, "
+                    "errors=EXCLUDED.errors, warnings=EXCLUDED.warnings",
+                    (
+                        key,
+                        code_runtime.hash_code(code),
+                        result[0] or {},
+                        result[1],
+                        result[2],
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - the cache must not block validation
+                logger.debug("compile cache write failed", exc_info=True)
     with _compile_lock:
         _compile_cache[key] = result
         _compile_cache.move_to_end(key)
@@ -258,9 +267,7 @@ def _prepare_spec(spec: StrategySpec) -> None:
         if not spec.factor_pool_id.strip():
             raise StrategyError("a pool strategy needs factor_pool_id")
         try:
-            snapshot = pool_snapshot(
-                spec.factor_pool_id, spec.factor_pool_version
-            )
+            snapshot = pool_snapshot(spec.factor_pool_id, spec.factor_pool_version)
             if (
                 snapshot["market"] != spec.market
                 or snapshot["universe"] != spec.universe
@@ -275,7 +282,14 @@ def _prepare_spec(spec: StrategySpec) -> None:
             raise StrategyError(str(exc)) from exc
     spec.validate()
 
-def _record_version(strategy_id: str, spec: StrategySpec, note: str) -> None:
+
+def _record_version(
+    strategy_id: str,
+    spec: StrategySpec,
+    note: str,
+    origin: str = "ui",
+    actor: str = "",
+) -> None:
     execute_one(
         "SELECT strategy_id FROM strategies WHERE strategy_id=%s FOR UPDATE",
         (strategy_id,),
@@ -294,6 +308,8 @@ def _record_version(strategy_id: str, spec: StrategySpec, note: str) -> None:
         params=spec.params,
         spec=asdict(spec),
         note=note,
+        origin=origin,
+        actor=actor,
     )
     activity.log(strategy_id, f"strategy {note}", scope="registry")
     events.emit(
@@ -303,11 +319,13 @@ def _record_version(strategy_id: str, spec: StrategySpec, note: str) -> None:
             "engine": spec.engine,
             "code_hash": spec.code_hash,
             "note": note,
+            "origin": origin,
+            "actor": actor,
         },
     )
 
 
-def create_strategy(spec: StrategySpec) -> dict:
+def create_strategy(spec: StrategySpec, *, origin: str = "ui", actor: str = "") -> dict:
     _prepare_spec(spec)
     with transaction():
         if get_strategy_by_name(spec.name):
@@ -317,8 +335,8 @@ def create_strategy(spec: StrategySpec) -> dict:
             "INSERT INTO strategies (strategy_id, strategy_name, description, market, universe, "
             "interval, benchmark, expression, factor_name, direction, rebalance, selection, weighting, "
             "constraints, cost_model, engine, code, code_hash, manifest, params, "
-            "factor_pool_id, factor_pool_version, status) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'active')",
+            "factor_pool_id, factor_pool_version, status, origin, actor) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'active', %s, %s)",
             (
                 strategy_id,
                 spec.name,
@@ -342,14 +360,60 @@ def create_strategy(spec: StrategySpec) -> dict:
                 _jsonb(spec.params),
                 spec.factor_pool_id,
                 spec.factor_pool_version,
+                origin,
+                actor,
             ),
         )
-        _record_version(strategy_id, spec, "created")
+        _record_version(strategy_id, spec, "created", origin, actor)
     return get_strategy(strategy_id) or {}
 
 
+BLANK_CODE = '''def initialize(context):
+    """Skeleton written by AlphaForge. The research assistant replaces it."""
+    context.set_universe(["600000.SH"])
+    context.set_benchmark("600000.SH")
+    context.set_warmup(20)
+
+
+def handle_data(context, data):
+    pass
+'''
+
+
+def create_blank(*, origin: str = "ui", actor: str = "") -> dict:
+    """A valid, do-nothing strategy the assistant can rewrite immediately.
+
+    Creating the row up front means a new tab already has an id, so it gets a
+    scoped assistant and a version history from its first second.
+    """
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    base = f"Untitled {stamp}"
+    name = base
+    suffix = 2
+    while get_strategy_by_name(name):
+        name = f"{base} ({suffix})"
+        suffix += 1
+    spec = StrategySpec.from_dict(
+        {
+            "name": name,
+            "engine": "code",
+            "code": BLANK_CODE,
+            "market": "cn_a",
+            "universe": "stocks",
+            "interval": "1d",
+            "benchmark": "600000.SH",
+        }
+    )
+    return create_strategy(spec, origin=origin, actor=actor)
+
+
 def update_strategy(
-    strategy_id: str, spec: StrategySpec, *, version_note: str = "updated"
+    strategy_id: str,
+    spec: StrategySpec,
+    *,
+    version_note: str = "updated",
+    origin: str = "ui",
+    actor: str = "",
 ) -> dict | None:
     existing = get_strategy(strategy_id)
     if not existing:
@@ -392,14 +456,12 @@ def update_strategy(
         )
         if updated == 0:
             return None
-        _record_version(strategy_id, spec, version_note)
+        _record_version(strategy_id, spec, version_note, origin, actor)
     return get_strategy(strategy_id)
 
 
 def delete_strategy(strategy_id: str) -> bool:
-    return (
-        execute("DELETE FROM strategies WHERE strategy_id=%s", (strategy_id,)) > 0
-    )
+    return execute("DELETE FROM strategies WHERE strategy_id=%s", (strategy_id,)) > 0
 
 
 def load_spec(strategy_id: str) -> StrategySpec:
@@ -522,8 +584,7 @@ def _build_code_derived(inputs: CodeInputs, panel: Panel) -> dict:
     declaration = json.dumps(
         {
             "factors": [
-                [item["name"], item["expression"], item["processors"]]
-                for item in inputs.factors
+                [item["name"], item["expression"], item["processors"]] for item in inputs.factors
             ],
             "pools": [[item["id"], item["version"], item["snapshot"]] for item in inputs.pools],
         },
@@ -554,13 +615,9 @@ def _build_code_derived(inputs: CodeInputs, panel: Panel) -> dict:
         frame = panel.slice(frame)
         if item["processors"]:
             frame = apply_processors(frame, item["processors"])
-        derived[f"factor:{item['name']}"] = frame.reindex(
-            index=panel.index, columns=panel.columns
-        )
+        derived[f"factor:{item['name']}"] = frame.reindex(index=panel.index, columns=panel.columns)
     for item in inputs.pools:
-        derived[f"pool:{item['id']}"] = combine_pool_frames(
-            item["snapshot"], panel
-        )
+        derived[f"pool:{item['id']}"] = combine_pool_frames(item["snapshot"], panel)
     with _derived_lock:
         _derived_cache[signature] = dict(derived)
         while len(_derived_cache) > 8:
@@ -583,7 +640,7 @@ def load_code_panel(
         wanted |= inputs.fields & available
     return load_panel(
         spec.market,
-        spec.universe,
+        str(manifest.get("universeName") or spec.universe),
         spec.interval,
         start=start,
         end=end,
@@ -641,16 +698,20 @@ def validate_strategy_code(
     }
 
 
-def _compute_code_signal(
-    spec: StrategySpec, *, start=None, end=None, state=None
-) -> SignalResult:
+def _compute_code_signal(spec: StrategySpec, *, start=None, end=None, state=None) -> SignalResult:
     from backend.backtest.engine import simulate
 
     inputs = _code_inputs(spec)
     panel = load_code_panel(spec, start=start, end=end, inputs=inputs)
     derived = _build_code_derived(inputs, panel)
+    ruleset = trading_rules.resolve_many(spec.market, panel.columns)
     runtime = code_runtime.CodeRuntime(
-        spec, panel, params=spec.params, derived=derived, formulas=inputs.formulas
+        spec,
+        panel,
+        params=spec.params,
+        derived=derived,
+        formulas=inputs.formulas,
+        rules=ruleset,
     )
     try:
         decisions = code_runtime.scheduled_dates(
@@ -680,6 +741,7 @@ def _compute_code_signal(
             initial_cash=1_000_000.0,
             target_provider=runtime.decide,
             decision_dates=decisions,
+            rules=ruleset,
         )
         weights = result.targets
         return SignalResult(panel=panel, values=weights, weights=weights)
@@ -705,9 +767,7 @@ def is_rebalance_day(spec: StrategySpec, panel: Panel, day) -> bool:
             end=panel.analysis_end,
         )
         return stamp in dates
-    anchors = signals.rebalance_dates(
-        panel.index, spec.rebalance, start=panel.analysis_start
-    )
+    anchors = signals.rebalance_dates(panel.index, spec.rebalance, start=panel.analysis_start)
     return stamp in anchors
 
 
@@ -727,9 +787,7 @@ def compute_signal(
         from backend.factors import pools as factor_pools
 
         try:
-            snapshot = pool_snapshot(
-                spec.factor_pool_id, spec.factor_pool_version
-            )
+            snapshot = pool_snapshot(spec.factor_pool_id, spec.factor_pool_version)
             if (
                 snapshot["market"] != spec.market
                 or snapshot["universe"] != spec.universe
@@ -785,6 +843,8 @@ def compute_signal(
         sectors=sector_data.industry_map(spec.market),
     )
     return SignalResult(panel=panel, values=values, weights=weights)
+
+
 def preview_payload(result: SignalResult, top: int = 50) -> dict:
     weights = result.weights
     holdings = weights.index
@@ -816,9 +876,7 @@ def run_preview_job(job: dict, ctx: jobs.JobContext) -> None:
             start=date.fromisoformat(str(params["start_date"]))
             if params.get("start_date")
             else None,
-            end=date.fromisoformat(str(params["end_date"]))
-            if params.get("end_date")
-            else None,
+            end=date.fromisoformat(str(params["end_date"])) if params.get("end_date") else None,
         )
         payload = preview_payload(result, int(params.get("top") or 50))
     except Exception as exc:  # noqa: BLE001 - the failure belongs on the job
@@ -831,6 +889,7 @@ def run_preview_job(job: dict, ctx: jobs.JobContext) -> None:
 
 
 __all__ = [
+    "agent_activity",
     "SignalResult",
     "TRADING_FIELDS",
     "compute_signal",
@@ -849,3 +908,66 @@ __all__ = [
     "update_strategy",
     "validate_strategy_code",
 ]
+
+
+def agent_activity(strategy_id: str = "", limit: int = 50) -> list[dict]:
+    """Recent agent-driven actions across strategies, newest first.
+
+    In-flight jobs come first-class (a run row only exists once the backtest
+    finishes), then finished runs with their metrics, then strategy saves.
+    """
+    rows = query(
+        """
+        WITH activity AS (
+            SELECT 'job'::text AS kind,
+                   j.created_at AS ts,
+                   coalesce(j.params->>'source_id', '') AS strategy_id,
+                   ''::text AS run_id,
+                   coalesce((j.params->>'source_version')::int, 0) AS version,
+                   j.status AS status,
+                   j.progress AS progress,
+                   NULL::float8 AS total_return
+              FROM compute_jobs j
+             WHERE j.job_type = 'backtest'
+               AND j.params->>'origin' = 'agent'
+               -- A failed job never gets a run row, so it has to appear here
+               -- or the workbench would just go quiet with no explanation.
+               AND j.status IN ('queued', 'running', 'failed', 'cancelled')
+               AND j.created_at > NOW() - INTERVAL '1 day'
+            UNION ALL
+            SELECT 'run',
+                   r.created_at,
+                   r.strategy_id,
+                   r.run_id,
+                   coalesce(r.source_version, 0),
+                   r.status,
+                   100,
+                   (r.metrics->>'total_return')::float8
+              FROM backtest_runs r
+             WHERE r.origin = 'agent'
+               AND r.created_at > NOW() - INTERVAL '1 day'
+            UNION ALL
+            SELECT 'strategy',
+                   e.created_at,
+                   coalesce(e.payload->>'strategy_id', ''),
+                   '',
+                   0,
+                   'saved',
+                   0,
+                   NULL::float8
+              FROM event_log e
+             WHERE e.topic = 'strategy.saved'
+               AND e.payload->>'origin' = 'agent'
+               AND e.created_at > NOW() - INTERVAL '1 day'
+        )
+        SELECT a.kind, a.ts, a.strategy_id, s.strategy_name, a.run_id, a.version,
+               a.status, a.progress, a.total_return
+          FROM activity a
+          LEFT JOIN strategies s ON s.strategy_id = a.strategy_id
+         WHERE (%s = '' OR a.strategy_id = %s)
+         ORDER BY a.ts DESC
+         LIMIT %s
+        """,
+        (strategy_id, strategy_id, max(1, min(200, int(limit)))),
+    )
+    return [dict(row) for row in rows]

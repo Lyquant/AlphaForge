@@ -460,3 +460,35 @@ def handle_data(context, data):
         runtime.close()
     assert decision.weights.to_dict() == {"600000.SH": 0.0}
     assert decision.reasons == {"600000.SH": "no_indicator"}
+
+
+def test_get_history_without_symbol_returns_the_universe():
+    code = '''
+def initialize(context):
+    context.set_universe(["600000.SH", "600001.SH"])
+    context.subscribe(frequency="1d", fields=["close"])
+    context.set_warmup(2)
+
+
+def handle_data(context, data):
+    bars = get_history(3, "1d", "close")
+    order_target_percent("600000.SH", 1.0, reason="cols=%d rows=%d" % (len(bars.columns), len(bars)))
+'''
+    panel = _panel(12)
+    spec = _Spec(code)
+    spec.manifest = {"universe": ["600000.SH", "600001.SH"]}
+    runtime = code_runtime.CodeRuntime(spec, panel)
+    try:
+        state = code_runtime.PortfolioState(
+            signal_date=panel.index[-1],
+            pos=11,
+            cash=1_000_000.0,
+            holdings={},
+            avg_cost={},
+            prices={"600000.SH": 10.0},
+            portfolio_value=1_000_000.0,
+        )
+        decision = runtime.decide(state, ["handle_data"])
+    finally:
+        runtime.close()
+    assert decision.reasons["600000.SH"] == "cols=2 rows=3"

@@ -24,6 +24,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from backend.markets.providers import registry as provider_registry
+
 # Canonical intervals, shortest first. Storage supports all of them; a market
 # advertises the subset it can currently deliver in ``available_intervals``.
 INTERVALS = ("1m", "5m", "15m", "30m", "1H", "4H", "1d", "1w")
@@ -68,6 +70,7 @@ class MarketSpec:
     lot_size: float = 1
     fractional: bool = False
     price_limits: bool = False
+    tick_size: float | None = None
     t_plus_one: bool = False
     bars_per_year: int = 252
     universes: tuple[str, ...] = ("all",)
@@ -92,9 +95,7 @@ class MarketSpec:
             "timezone": self.timezone,
             "status": self.status,
             "data_source": self.data_source,
-            "exchanges": [
-                {"exchange_id": e.exchange_id, "name": e.name} for e in self.exchanges
-            ],
+            "exchanges": [{"exchange_id": e.exchange_id, "name": e.name} for e in self.exchanges],
             "market_types": list(self.market_types),
             "intervals": list(self.intervals),
             "available_intervals": list(self.available_intervals),
@@ -104,6 +105,7 @@ class MarketSpec:
             "instrument_id_format": f"{self.key}:{self.symbol_example}",
             "lot_size": self.lot_size,
             "fractional": self.fractional,
+            "tick_size": self.tick_size,
             "price_limits": self.price_limits,
             "t_plus_one": self.t_plus_one,
             "bars_per_year": self.bars_per_year,
@@ -130,8 +132,20 @@ _CN_FIELDS = (
     "is_limit_up",
     "is_limit_down",
     "is_suspended",
+    "limit_up_price",
+    "limit_down_price",
 )
-_EQUITY_FIELDS = ("open", "high", "low", "close", "pre_close", "volume", "amount", "vwap", "pct_chg")
+_EQUITY_FIELDS = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "pre_close",
+    "volume",
+    "amount",
+    "vwap",
+    "pct_chg",
+)
 _PRICE_FIELDS = ("open", "high", "low", "close")
 
 REGISTRY: dict[str, MarketSpec] = {
@@ -165,7 +179,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 5.0,
             "slippage_bps": 10.0,
         },
-        providers=("baostock", "tushare"),
+        providers=provider_registry.history_for("cn_a"),
         note="Served from the daily_bar store; the app reads it only.",
     ),
     "us": MarketSpec(
@@ -195,7 +209,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 0.0,
             "slippage_bps": 5.0,
         },
-        providers=("eastmoney",),
+        providers=provider_registry.history_for("us"),
     ),
     "hk": MarketSpec(
         key="hk",
@@ -219,7 +233,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 10.0,
             "slippage_bps": 10.0,
         },
-        providers=("eastmoney",),
+        providers=provider_registry.history_for("hk"),
         note="Daily bars via Eastmoney public klines; no realtime HK feed is required.",
     ),
     "crypto": MarketSpec(
@@ -246,7 +260,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 0.0,
             "slippage_bps": 5.0,
         },
-        providers=("binance", "gate"),
+        providers=provider_registry.history_for("crypto"),
         note="Public Binance market data via data-api.binance.vision; Gate.io is the fallback. No API key needed.",
     ),
     "forex": MarketSpec(
@@ -273,7 +287,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 0.0,
             "slippage_bps": 2.0,
         },
-        providers=("eastmoney",),
+        providers=provider_registry.history_for("forex"),
     ),
     "futures": MarketSpec(
         key="futures",
@@ -303,7 +317,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "stamp_duty_bps": 0.0,
             "slippage_bps": 5.0,
         },
-        providers=("eastmoney",),
+        providers=provider_registry.history_for("futures"),
         universes=("all", "metals"),
         note="Covers metals and energy continuous contracts (COMEX/NYMEX).",
     ),
@@ -318,9 +332,7 @@ def get_market(key: str | None) -> MarketSpec:
     if key in REGISTRY:
         return REGISTRY[key]
     if key in ("all", "stocks", "csi300"):
-        raise MarketError(
-            f"'{key}' is a universe, not a market; pass market=cn_a&universe={key}"
-        )
+        raise MarketError(f"'{key}' is a universe, not a market; pass market=cn_a&universe={key}")
     raise MarketError(f"unknown market '{key}'; expected one of {sorted(REGISTRY)}")
 
 
@@ -359,7 +371,9 @@ def normalize_symbol(market: str, symbol: str) -> str:
     if spec.key in ("us", "crypto", "forex", "futures"):
         text = text.upper()
     if not re.match(spec.symbol_regex, text):
-        raise MarketError(f"'{text}' does not look like a {spec.label} symbol ({spec.symbol_example})")
+        raise MarketError(
+            f"'{text}' does not look like a {spec.label} symbol ({spec.symbol_example})"
+        )
     return text
 
 

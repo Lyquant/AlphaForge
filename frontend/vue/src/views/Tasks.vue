@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AsyncState from '../components/AsyncState.vue'
 import TablePager from '../components/TablePager.vue'
 import { jobsApi, type BatchRow, type JobRow } from '../services/jobs'
+import { onRealtime } from '../composables/useRealtime'
 import { useJobsStore } from '../stores/jobs'
 import { useToast } from '../stores/toast'
 import { t } from '../i18n'
@@ -72,6 +73,7 @@ function closeJob() {
 
 watch(() => route.query.job, id => { void loadJobDetail(String(id || '')) })
 let timer: number | undefined
+let unsubscribeJobs: (() => void) | null = null
 let searchTimer: number | undefined
 
 const tabs = [
@@ -132,18 +134,20 @@ async function refreshAll() {
   if (jobDetail.value?.id) await loadJobDetail(jobDetail.value.id)
 }
 
-let batchTick = 0
-function schedule() {
+// The queue pushes a job event on every transition; the page refreshes on those
+// instead of polling. Progress-only repeats are coalesced into one request.
+let pendingTerminal = false
+function scheduleRefresh(terminal: boolean) {
+  pendingTerminal = pendingTerminal || terminal
   if (timer) window.clearTimeout(timer)
-  const active = jobs.activeCount > 0
-  const delay = active ? 3000 : 12000
   timer = window.setTimeout(async () => {
+    timer = undefined
+    const reloadBatches = pendingTerminal
+    pendingTerminal = false
     await load()
     if (jobDetail.value?.id) await loadJobDetail(jobDetail.value.id)
-    batchTick += 1
-    if (batchTick % 4 === 0 || !active) await loadBatches()
-    schedule()
-  }, delay)
+    if (reloadBatches) await loadBatches()
+  }, 400)
 }
 
 function selectTab(key: string) {
@@ -310,6 +314,10 @@ function changeBatchPage(page: number) {
 }
 
 watch(selectedBatchId, (id) => { if (id) void loadBatchDetail(id) })
+watch(view, value => {
+  if (value === 'batches') void loadBatches()
+  else void load()
+})
 
 onMounted(async () => {
   jobs.start()
@@ -321,31 +329,34 @@ onMounted(async () => {
   await Promise.all([load(), loadBatches()])
   if (selectedBatchId.value) await loadBatchDetail(selectedBatchId.value)
   if (focus) await loadJobDetail(focus)
-  schedule()
+  unsubscribeJobs = onRealtime('job', event => {
+    const terminal =
+      event.status === 'completed' || event.status === 'failed' || event.status === 'cancelled'
+    scheduleRefresh(terminal)
+  })
 })
 
 onUnmounted(() => {
+  unsubscribeJobs?.()
+  unsubscribeJobs = null
   if (timer) window.clearTimeout(timer)
 })
 </script>
 
 <template>
   <section class="page">
-    <div class="page-header">
-      <div>
-        <h2 v-if="jobDetail">{{ jobDetail.name || jobDetail.target || jobDetail.id }}</h2>
-        <h2 v-else>{{ t(view === 'batches' ? 'Job batches' : 'All tasks') }}</h2>
-        <span class="sub">
-          {{ jobDetail ? `${jobDetail.id} · ${typeLabel(jobDetail.job_type)}` : t('Everything the platform is running, across modules.') }}
-        </span>
+    <div class="page-toolbar">
+      <div v-if="jobDetail" class="toolbar-title">
+        {{ jobDetail.name || jobDetail.target || jobDetail.id }}
+        <span class="sub">{{ jobDetail.id }} · {{ typeLabel(jobDetail.job_type) }}</span>
       </div>
       <div class="header-actions">
         <template v-if="jobDetail">
-          <button class="btn btn-sm" @click="closeJob">← {{ t('Back to tasks') }}</button>
-          <button v-if="jobDetail.status === 'queued' || jobDetail.status === 'running'" class="btn btn-sm btn-danger" @click="cancelJob(jobDetail)">{{ t('Cancel') }}</button>
-          <button v-else-if="jobDetail.status === 'failed' || jobDetail.status === 'cancelled'" class="btn btn-sm" @click="retryJob(jobDetail)">{{ t('Retry') }}</button>
+          <button class="btn btn-xs" @click="closeJob">← {{ t('Back to tasks') }}</button>
+          <button v-if="jobDetail.status === 'queued' || jobDetail.status === 'running'" class="btn btn-xs btn-danger" @click="cancelJob(jobDetail)">{{ t('Cancel') }}</button>
+          <button v-else-if="jobDetail.status === 'failed' || jobDetail.status === 'cancelled'" class="btn btn-xs" @click="retryJob(jobDetail)">{{ t('Retry') }}</button>
         </template>
-        <button class="btn btn-sm" @click="refreshAll">
+        <button class="btn btn-xs" @click="refreshAll">
           {{ t('Refresh') }}
         </button>
       </div>

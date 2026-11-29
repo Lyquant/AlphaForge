@@ -252,6 +252,10 @@ const maxWeightLabel = computed(() => {
             <input v-model.number="form.cost_model!.commission_bps" class="param-input" type="number" step="0.5" />
           </div>
           <div class="field">
+            <label>{{ t('Min commission') }}</label>
+            <input v-model.number="form.cost_model!.min_commission" class="param-input" type="number" step="1" />
+          </div>
+          <div class="field">
             <label>{{ t('Stamp duty') }}</label>
             <input v-model.number="form.cost_model!.stamp_duty_bps" class="param-input" type="number" step="0.5" />
           </div>
@@ -402,9 +406,24 @@ const maxWeightLabel = computed(() => {
             <input v-model="form.constraints!.skip_limit_moved" type="checkbox" />
           </div>
         </div>
+        <div class="field-row">
+          <div class="field">
+            <label>{{ t('Allow short') }}</label>
+            <input v-model="form.constraints!.allow_short" type="checkbox" />
+          </div>
+          <div class="field">
+            <label>{{ t('Max gross exposure') }}</label>
+            <input v-model.number="form.constraints!.max_gross_exposure" class="param-input" type="number" step="0.1" min="0.1" />
+          </div>
+          <div class="field">
+            <label>{{ t('Max short exposure') }}</label>
+            <input v-model.number="form.constraints!.max_short_exposure" class="param-input" type="number" step="0.05" min="0" />
+          </div>
+        </div>
         <div class="form-title">{{ t('Cost model (bps)') }}</div>
         <div class="field-row">
           <div class="field"><label>{{ t('Commission') }}</label><input v-model.number="form.cost_model!.commission_bps" class="param-input" type="number" step="0.5" /></div>
+          <div class="field"><label>{{ t('Min commission') }}</label><input v-model.number="form.cost_model!.min_commission" class="param-input" type="number" step="1" /></div>
           <div class="field"><label>{{ t('Stamp duty') }}</label><input v-model.number="form.cost_model!.stamp_duty_bps" class="param-input" type="number" step="0.5" /></div>
           <div class="field"><label>{{ t('Slippage') }}</label><input v-model.number="form.cost_model!.slippage_bps" class="param-input" type="number" step="0.5" /></div>
         </div>

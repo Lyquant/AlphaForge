@@ -1,199 +1,105 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { t } from '../i18n'
 import MarketChart from './markets/MarketChart.vue'
-import { marketsApi } from '../services/markets'
-import { useResearchStore } from '../stores/research'
-import { useToast } from '../stores/toast'
+import { useChartsStore, type ChartTab } from '../stores/charts'
 
-const { addToast } = useToast()
-const research = useResearchStore()
 const route = useRoute()
 const router = useRouter()
+const charts = useChartsStore()
+charts.init()
 
-const markets = ref<any[]>([])
-const market = ref(String(route.query.market || research.market || 'cn_a'))
-const watchlist = ref<any[]>([])
-const loadError = ref('')
-const watchSymbol = ref('')
-const watchName = ref('')
+function urlChart(): { market: string; symbol: string; interval: string } {
+  return {
+    market: String(route.query.market || ''),
+    symbol: String(route.query.symbol || ''),
+    interval: String(route.query.interval || ''),
+  }
+}
 
-const view = computed(() => {
-  const raw = String(route.query.view || '')
-  if (raw === 'watchlist') return raw
-  return 'chart'
+/** The tab the current URL describes, creating or reusing one when needed. */
+function resolveTab(): ChartTab {
+  const requested = String(route.query.chart || '')
+  const known = charts.tabs.find(tab => tab.id === requested)
+  if (known) {
+    const fromUrl = urlChart()
+    const patch: Partial<ChartTab> = {}
+    if (fromUrl.market && fromUrl.market !== known.market) patch.market = fromUrl.market
+    if (fromUrl.interval && fromUrl.interval !== known.interval) patch.interval = fromUrl.interval
+    if (fromUrl.symbol && fromUrl.symbol !== known.symbol) patch.symbol = fromUrl.symbol
+    if (Object.keys(patch).length) charts.update(known.id, patch)
+    charts.activate(known.id)
+    return charts.tabs.find(tab => tab.id === known.id) || known
+  }
+
+  const fromUrl = urlChart()
+  if (fromUrl.market || fromUrl.symbol || fromUrl.interval) {
+    // A deep link without a tab id: revive the tab for that instrument, or add one.
+    const market = fromUrl.market || charts.activeTab?.market || 'cn_a'
+    const tab = charts.findChart(market, fromUrl.symbol)
+      || charts.create({ market, symbol: fromUrl.symbol, interval: fromUrl.interval || '1d' })
+    charts.activate(tab.id)
+    return tab
+  }
+
+  const tab = charts.activeTab || charts.createDefault()
+  charts.activate(tab.id)
+  return tab
+}
+
+const initialTab = resolveTab()
+
+const activeTab = computed(() => {
+  const requested = String(route.query.chart || '')
+  return charts.tabs.find(tab => tab.id === requested) || initialTab
 })
-const isChart = computed(() => view.value === 'chart')
 
-const PAGE_TITLES: Record<string, string> = {
-  chart: 'Chart',
-  watchlist: 'Watchlist',
-}
-const PAGE_SUBTITLES: Record<string, string> = {
-  chart: 'Market chart · indicators, replay and alerts',
-  watchlist: 'Symbols you want to revisit',
-}
-const pageTitle = computed(() => PAGE_TITLES[view.value] || 'Markets')
-const pageSubtitle = computed(() => PAGE_SUBTITLES[view.value] || '')
-async function loadCatalog() {
-  loadError.value = ''
-  try {
-    const res: any = await marketsApi.catalog()
-    markets.value = res.markets || []
-    if (!markets.value.some(item => item.market === market.value) && markets.value.length) {
-      market.value = markets.value[0].market
+// The chart pushes its symbol/interval back into the URL; mirror those into the
+// tab record so the tab label and the restored tab stay truthful.
+watch(
+  () => [route.query.chart, route.query.market, route.query.symbol, route.query.interval],
+  () => {
+    const id = String(route.query.chart || '')
+    if (!id) return
+    const tab = charts.tabs.find(item => item.id === id)
+    if (!tab) return
+    charts.activate(id)
+    const market = String(route.query.market || tab.market)
+    const interval = String(route.query.interval || tab.interval)
+    const symbol = String(route.query.symbol || '')
+    if (market !== tab.market || interval !== tab.interval || symbol !== tab.symbol) {
+      charts.update(id, { market, interval, symbol })
     }
-  } catch (e: any) {
-    markets.value = []
-    loadError.value = e?.response?.data?.detail || t('Could not load the market catalog')
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  const tab = activeTab.value
+  const query: Record<string, any> = {
+    ...route.query,
+    chart: tab.id,
+    market: tab.market,
+    interval: tab.interval,
   }
-}
-
-async function loadWatchlist() {
-  if (isChart.value) return
-  try {
-    const res: any = await marketsApi.watchlist(market.value)
-    watchlist.value = res.items || []
-  } catch {
-    watchlist.value = []
-  }
-}
-
-function syncMarketUrl() {
-  if (String(route.query.market || '') === market.value) return
-  void router.replace({ query: { ...route.query, market: market.value } })
-}
-
-function onMarketSelect(event: Event) {
-  market.value = (event.target as HTMLSelectElement).value
-}
-
-async function addWatch() {
-  const symbol = watchSymbol.value.trim()
-  if (!symbol) return
-  try {
-    await marketsApi.addWatchlist({ market: market.value, symbol, name: watchName.value.trim() })
-    watchSymbol.value = ''
-    watchName.value = ''
-    await loadWatchlist()
-    addToast(t('Added to the watchlist'), 'success')
-  } catch (e: any) {
-    addToast(e?.response?.data?.detail || t('Could not add to the watchlist'), 'error')
-  }
-}
-
-async function removeWatch(id: number) {
-  if (!window.confirm(t('Remove this instrument from the watchlist?'))) return
-  try {
-    await marketsApi.removeWatchlist(id)
-    await loadWatchlist()
-  } catch (e: any) {
-    addToast(e?.response?.data?.detail || t('Could not remove from the watchlist'), 'error')
-  }
-}
-
-watch(view, value => {
-  if (value === 'watchlist') void loadWatchlist()
-})
-
-watch(market, key => {
-  research.apply({ market: key })
-  if (!isChart.value) syncMarketUrl()
-  void loadWatchlist()
-})
-
-onMounted(async () => {
-  await loadCatalog()
-  research.apply({ market: market.value })
-  if (!isChart.value) await loadWatchlist()
+  if (tab.symbol) query.symbol = tab.symbol
+  else delete query.symbol
+  const same =
+    String(route.query.chart || '') === tab.id &&
+    String(route.query.market || '') === tab.market &&
+    String(route.query.interval || '') === tab.interval &&
+    String(route.query.symbol || '') === (tab.symbol || '')
+  if (!same) void router.replace({ path: '/markets', query })
 })
 </script>
 
 <template>
-  <div>
-    <MarketChart v-if="isChart" />
-
-    <template v-else>
-      <div class="page-header">
-        <div>
-          <h2>{{ t(pageTitle) }}</h2>
-          <span class="sub">{{ t(pageSubtitle) }}</span>
-        </div>
-        <select
-          class="select-sm"
-          :value="market"
-          @change="onMarketSelect"
-        >
-          <option v-for="item in markets" :key="item.market" :value="item.market">
-            {{ t(item.label) }}
-          </option>
-        </select>
-      </div>
-
-      <div v-if="loadError" class="app-error-banner">
-        <span>{{ loadError }}</span>
-        <button class="btn btn-xs" @click="loadCatalog(); loadWatchlist()">
-          {{ t('Retry') }}
-        </button>
-      </div>
-
-      <div v-if="view === 'watchlist'" class="card">
-        <div class="detail-head">
-          <div>
-            <h3>{{ t('Watchlist') }}</h3>
-            <span class="sub">{{ t('{n} symbols in this market', { n: watchlist.length }) }}</span>
-          </div>
-        </div>
-        <div class="watch-add">
-          <input
-            v-model="watchSymbol"
-            class="param-input mono"
-            :placeholder="t('Symbol')"
-            @keyup.enter="addWatch"
-          />
-          <input v-model="watchName" class="param-input" :placeholder="t('Name (optional)')" />
-          <button class="btn btn-sm btn-primary" :disabled="!watchSymbol.trim()" @click="addWatch">
-            {{ t('+ Add') }}
-          </button>
-        </div>
-        <div class="table-scroll">
-          <table class="af">
-            <thead>
-              <tr>
-                <th>{{ t('Market') }}</th><th>{{ t('Symbol') }}</th><th>{{ t('Name') }}</th>
-                <th>{{ t('Added') }}</th><th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in watchlist" :key="item.id">
-                <td class="mono">{{ item.market }}</td>
-                <td class="mono">{{ item.symbol }}</td>
-                <td>{{ item.name || '—' }}</td>
-                <td class="mono">{{ String(item.created_at || '').slice(0, 10) }}</td>
-                <td class="row-actions">
-                  <button
-                    class="btn btn-xs"
-                    @click="$router.push(`/markets?market=${item.market}&symbol=${encodeURIComponent(item.symbol)}`)"
-                  >
-                    {{ t('Open') }}
-                  </button>
-                  <button class="btn btn-xs" @click="removeWatch(item.id)">{{ t('Remove') }}</button>
-                </td>
-              </tr>
-              <tr v-if="!watchlist.length">
-                <td colspan="5" class="empty">{{ t('No symbols yet.') }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-    </template>
-  </div>
+  <MarketChart
+    v-if="activeTab"
+    :key="activeTab.id"
+    :chart-id="activeTab.id"
+    :market="activeTab.market"
+    :symbol="activeTab.symbol"
+    :interval="activeTab.interval"
+  />
 </template>
-
-<style scoped>
-.watch-add { display: flex; gap: 8px; margin-bottom: 10px; }
-.watch-add .param-input { max-width: 200px; }
-</style>

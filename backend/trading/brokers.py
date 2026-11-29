@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 MODES = ("paper", "live")
 MARKETS = tuple(market_spec.REGISTRY.keys())
-DEFAULT_BROKERS = ("paper", "citic", "htsc", "guosen", "eastmoney", "ctp")
+DEFAULT_BROKERS = ("paper", "citic", "htsc", "guosen", "eastmoney", "ctp", "exness")
 
 BROKER_LABELS = {
     "paper": "Paper (internal)",
@@ -34,6 +34,7 @@ BROKER_LABELS = {
     "guosen": "Guosen Securities",
     "eastmoney": "Eastmoney",
     "ctp": "CTP (futures)",
+    "exness": "Exness (FX/CFD)",
 }
 
 
@@ -41,17 +42,31 @@ class BrokerError(ValueError):
     """Raised when a broker connection request is invalid."""
 
 
+def env_names(credential_env: str) -> list[str]:
+    """A credential_env may list several variable names, comma-separated.
+
+    Exness needs three (API key, private key, account id); single-var brokers
+    keep the original shape.
+    """
+    return [item.strip() for item in str(credential_env or "").split(",") if item.strip()]
+
+
 def _row(row: dict) -> dict:
     """Add the derived credential state — never the credential itself."""
-    env = str(row.get("credential_env") or "")
-    present = bool(env) and bool(os.environ.get(env))
+    names = env_names(str(row.get("credential_env") or ""))
+    missing = [name for name in names if not os.environ.get(name)]
+    present = bool(names) and not missing
+    if names and missing:
+        hint = ", ".join(f"${name} is not set" for name in missing)
+    elif names:
+        hint = ", ".join(f"${name} is set" for name in names)
+    else:
+        hint = "no credential needed"
     return {
         **row,
         "broker_label": BROKER_LABELS.get(row["broker"], row["broker"]),
         "credentials_present": present,
-        "credentials_hint": (
-            f"${env} is set" if present else (f"${env} is not set" if env else "no credential needed")
-        ),
+        "credentials_hint": hint,
     }
 
 
@@ -86,7 +101,16 @@ def create_broker(
     execute(
         "INSERT INTO broker_accounts (broker_id, name, broker, market, mode, credential_env, "
         "endpoint, status, note) VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s)",
-        (broker_id, name.strip(), broker, market, mode, credential_env.strip(), endpoint.strip(), note),
+        (
+            broker_id,
+            name.strip(),
+            broker,
+            market,
+            mode,
+            credential_env.strip(),
+            endpoint.strip(),
+            note,
+        ),
     )
     return get_broker(broker_id) or {}
 
@@ -155,9 +179,35 @@ def check(broker_id: str) -> dict:
             "detail": "; ".join(problems) or "paper mode is handled internally",
             "adapter": "paper",
         }
-    if record["credential_env"] and not os.environ.get(record["credential_env"]):
-        problems.append(f"${record['credential_env']} is not set")
-    problems.append("no live adapter is installed for this broker")
+    names = env_names(str(record.get("credential_env") or ""))
+    missing = [name for name in names if not os.environ.get(name)]
+    for name in missing:
+        problems.append(f"${name} is not set")
+
+    if record["broker"] == "exness":
+        from backend.markets.providers import exness
+
+        if not missing:
+            # The credentials can be verified against the real API; trading
+            # through it stays explicitly unimplemented.
+            try:
+                _, _, account_id = exness.credentials()
+                exness.access_point()
+                return {
+                    "broker_id": broker_id,
+                    "ok": True,
+                    "mode": record["mode"],
+                    "detail": (
+                        f"signed request accepted by Exness (account {account_id}); "
+                        "market-data connection only, no live trading adapter"
+                    ),
+                    "adapter": None,
+                }
+            except Exception as exc:  # noqa: BLE001 - reported, never raised
+                problems.append(f"Exness API check failed: {exc}")
+        problems.append("no live trading adapter is installed for this broker")
+    else:
+        problems.append("no live adapter is installed for this broker")
     return {
         "broker_id": broker_id,
         "ok": False,
@@ -176,8 +226,10 @@ def _validate(name: str, broker: str, market: str, mode: str, credential_env: st
         raise BrokerError(f"market must be one of {list(MARKETS)}")
     if mode not in MODES:
         raise BrokerError(f"mode must be one of {list(MODES)}")
-    if credential_env and not credential_env.replace("_", "").isalnum():
-        raise BrokerError("credential_env must be an environment variable name")
+    if credential_env and not all(
+        name.replace("_", "").isalnum() for name in env_names(credential_env)
+    ):
+        raise BrokerError("credential_env must be environment variable names, comma-separated")
     if mode == "live" and broker != "paper" and not credential_env:
         raise BrokerError("a live connection needs the environment variable that holds its key")
 

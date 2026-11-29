@@ -39,7 +39,7 @@ db-init:
 
 dev-backend:
 	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m uvicorn backend.dashboard.app:app \
-		--host 0.0.0.0 --port 8200 --reload
+		--host 0.0.0.0 --port 8200 --reload --timeout-graceful-shutdown 5
 
 seed:
 	DATABASE_URL="$(DATABASE_URL)" PYTHONPATH=. $(PY) -m backend.factors.seed

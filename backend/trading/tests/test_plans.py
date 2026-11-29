@@ -36,9 +36,7 @@ def test_plan_create_approve_execute_notify_only():
     account = _account()
     strategy = _strategy(account)
     try:
-        plan = plans.create(
-            account["account_id"], note="test", execution_mode="notify_only"
-        )
+        plan = plans.create(account["account_id"], note="test", execution_mode="notify_only")
         assert plan["status"] == "planned"
         assert plan["strategy_id"] == strategy["strategy_id"]
         assert isinstance(plan["orders"], list)

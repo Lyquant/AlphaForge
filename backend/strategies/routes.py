@@ -142,6 +142,15 @@ def authoring_contract():
     return contracts.STRATEGY_CONTRACT
 
 
+@router.get("/agent-activity", dependencies=[Depends(require_scope(SCOPE_READ))])
+def agent_activity(strategy_id: str = "", limit: int = Query(50, ge=1, le=200)):
+    """What an agent has been doing: in-flight backtests, finished runs, saves."""
+    return {
+        "activity": service.agent_activity(strategy_id, limit),
+        "limit": limit,
+    }
+
+
 @router.get("/notifications", dependencies=[Depends(require_scope(SCOPE_READ))])
 def list_notifications(unread_only: bool = False, limit: int = Query(100, ge=1, le=500)):
     return {"notifications": activity.list_notifications(unread_only, limit)}
@@ -168,22 +177,37 @@ def list_strategies(
     q: str = "",
     market: str = "",
     engine: str = "",
+    origin: str = "",
 ):
     return {
         "strategies": service.list_strategies(
-            status, limit, offset, q=q, market=market, engine=engine
+            status, limit, offset, q=q, market=market, engine=engine, origin=origin
         ),
-        "total": service.count_strategies(status, q=q, market=market, engine=engine),
+        "total": service.count_strategies(
+            status, q=q, market=market, engine=engine, origin=origin
+        ),
         "limit": limit,
         "offset": offset,
     }
 
 
 @router.post("/", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
-def create_strategy(body: StrategyBody):
+def create_strategy(body: StrategyBody, request: Request):
     spec = _spec_from_body(body)
+    actor = request_identity(request).project_name or ""
     try:
-        row = service.create_strategy(spec)
+        row = service.create_strategy(spec, origin="ui", actor=actor)
+    except StrategyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"strategy": row}
+
+
+@router.post("/blank", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+def create_blank_strategy(request: Request):
+    """A new tab needs a strategy id before anything else: create the shell."""
+    actor = request_identity(request).project_name or ""
+    try:
+        row = service.create_blank(origin="ui", actor=actor)
     except StrategyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"strategy": row}
@@ -370,10 +394,11 @@ def get_strategy(strategy_id: str):
 
 
 @router.put("/{strategy_id}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
-def update_strategy(strategy_id: str, body: StrategyBody):
+def update_strategy(strategy_id: str, body: StrategyBody, request: Request):
     spec = _spec_from_body(body)
+    actor = request_identity(request).project_name or ""
     try:
-        row = service.update_strategy(strategy_id, spec)
+        row = service.update_strategy(strategy_id, spec, origin="ui", actor=actor)
     except StrategyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if row is None:

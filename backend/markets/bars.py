@@ -206,9 +206,7 @@ def wide_panel(
     """Pivot long bars into ``date × symbol`` panels — the engine's contract."""
     frame = load_frame(market, symbols, interval, start, end, fields)
     if frame.empty:
-        raise MarketDataError(
-            f"no market rows for {market} {start}..{end}"
-        )
+        raise MarketDataError(f"no market rows for {market} {start}..{end}")
     dates = pd.to_datetime(frame["trade_date"]).to_numpy()
     index = pd.DatetimeIndex(np.unique(dates))
     code_index = pd.Index(symbols)
@@ -432,9 +430,26 @@ def _index_candidates(symbol: str) -> list[str]:
     return list(dict.fromkeys(candidates))
 
 
-def index_close(
-    market: str, symbol: str, start: date, end: date
-) -> pd.Series | None:
+def delist_dates(market: str, symbols: list[str]) -> dict[str, pd.Timestamp]:
+    """Venue delisting dates for the symbols that have one.
+
+    Only the A-share store carries ``stock_basic.delist_date``; other markets
+    return nothing and the backtest falls back to stale-mark warnings.
+    """
+    if not symbols:
+        return {}
+    key = spec.get_market(market).key
+    if not _is_daily_bar(key, "1d"):
+        return {}
+    rows = market_query(
+        "SELECT ts_code, delist_date FROM public.stock_basic "
+        "WHERE ts_code = ANY(%s) AND delist_date IS NOT NULL",
+        (list(symbols),),
+    )
+    return {str(row["ts_code"]): pd.Timestamp(row["delist_date"]) for row in rows}
+
+
+def index_close(market: str, symbol: str, start: date, end: date) -> pd.Series | None:
     """Close series for a benchmark index, or ``None`` when unavailable."""
     key = spec.get_market(market).key
     if not symbol:
@@ -447,9 +462,7 @@ def index_close(
                 (code, start, end),
             )
             if rows:
-                series = pd.Series(
-                    {pd.Timestamp(row["ts"]): float(row["close"]) for row in rows}
-                )
+                series = pd.Series({pd.Timestamp(row["ts"]): float(row["close"]) for row in rows})
                 return series.sort_index()
         return None
     frame = load_frame(key, [symbol], "1d", start, end, ["close"])

@@ -11,7 +11,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  close: []
   edit: [pool: FactorPool]
   delete: [pool: FactorPool]
   restore: [version: number]
@@ -94,7 +93,6 @@ const chart = computed(() => {
   <div>
     <div class="detail-head">
       <div>
-        <button class="back-link" @click="emit('close')">{{ t('← Back to factor pools') }}</button>
         <h3>{{ pool.name }}</h3>
         <span class="sub">
           {{ pool.market }} · {{ pool.universe }} · {{ pool.interval }}
@@ -209,8 +207,6 @@ const chart = computed(() => {
 </template>
 
 <style scoped>
-.back-link { border: none; background: transparent; color: var(--text2); font-size: 11px; padding: 0; margin-bottom: 2px; cursor: pointer; }
-.back-link:hover { color: var(--primary); }
 .pool-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .pool-stats .stat-card { padding: 10px 12px; }
 </style>

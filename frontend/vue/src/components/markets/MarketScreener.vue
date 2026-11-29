@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { t } from '../../i18n'
 import { factorsApi } from '../../services/factors'
@@ -25,6 +25,8 @@ const universeSize = ref(0)
 const loading = ref(false)
 const error = ref('')
 const ran = ref(false)
+const signalBars = computed(() => rows.value.slice(0, 40).map(row => Number(row.value) || 0))
+const signalPeak = computed(() => Math.max(...signalBars.value.map(value => Math.abs(value)), 1e-9))
 
 async function loadFactors() {
   try {
@@ -148,6 +150,24 @@ onMounted(loadFactors)
       · {{ t('adjusted prices') }}
     </div>
 
+    <div v-if="rows.length" class="signal-strip">
+      <div class="signal-strip-head">
+        <span class="sub">{{ t('Signal distribution') }} · {{ t('top {n}', { n: Math.min(rows.length, 40) }) }}</span>
+      </div>
+      <svg :viewBox="`0 0 ${signalBars.length * 7} 60`" preserveAspectRatio="none" aria-hidden="true">
+        <line x1="0" y1="30" :x2="signalBars.length * 7" y2="30" class="zero" />
+        <rect
+          v-for="(value, index) in signalBars"
+          :key="index"
+          :x="index * 7 + 1"
+          :width="5"
+          :y="value >= 0 ? 30 - Math.max(1, (Math.abs(value) / signalPeak) * 26) : 30"
+          :height="Math.max(1, (Math.abs(value) / signalPeak) * 26)"
+          :class="value >= 0 ? 'pos' : 'neg'"
+        />
+      </svg>
+    </div>
+
     <div class="table-scroll">
       <table class="af">
         <thead>
@@ -182,6 +202,12 @@ onMounted(loadFactors)
 .field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--text2); }
 .field.wide { min-width: 220px; flex: 1; }
 .screener-meta { margin-bottom: 8px; }
+.signal-strip { margin: 8px 0 10px; }
+.signal-strip-head { margin-bottom: 2px; }
+.signal-strip svg { width: 100%; height: 60px; display: block; }
+.signal-strip .zero { stroke: var(--border); stroke-width: 1; }
+.signal-strip .pos { fill: var(--green); opacity: 0.7; }
+.signal-strip .neg { fill: var(--red); opacity: 0.6; }
 .row-click { cursor: pointer; }
 .row-click:hover { background: var(--hover); }
 </style>

@@ -82,23 +82,24 @@ def _sample(payload: dict, points: int) -> dict:
     indexes = list(range(0, len(dates), step))
     if indexes[-1] != len(dates) - 1:
         indexes.append(len(dates) - 1)
+
+    def pick(values: list) -> list:
+        # Some markets have no volume/factor column, so a bar array can be empty
+        # while dates is not; pad instead of indexing past its end.
+        return [values[i] if i < len(values) else None for i in indexes]
+
     sampled = dict(payload)
     sampled["dates"] = [dates[i] for i in indexes]
-    sampled["bars"] = {
-        key: [values[i] for i in indexes] for key, values in payload["bars"].items()
-    }
+    sampled["bars"] = {key: pick(values) for key, values in payload["bars"].items()}
     series_payload = payload.get("series")
     if isinstance(series_payload, dict):
-        sampled["series"] = {
-            key: [values[i] for i in indexes] for key, values in series_payload.items()
-        }
+        sampled["series"] = {key: pick(values) for key, values in series_payload.items()}
     elif isinstance(series_payload, list):
         sampled["series"] = [
             {
                 **row,
                 "series": {
-                    name: [values[i] for i in indexes]
-                    for name, values in (row.get("series") or {}).items()
+                    name: pick(values) for name, values in (row.get("series") or {}).items()
                 },
             }
             for row in series_payload
@@ -328,6 +329,16 @@ def indicator_values(
             raise HTTPException(status_code=400, detail="params must be a JSON object") from None
         if not isinstance(parsed, dict):
             raise HTTPException(status_code=400, detail="params must be a JSON object")
+    if builtin is not None and parsed:
+        known = {param.name for param in builtin.params}
+        unknown = sorted(set(parsed) - known)
+        if unknown:
+            # Silently falling back to the defaults hides a misspelled parameter
+            # and returns a series the caller did not ask for.
+            raise HTTPException(
+                status_code=400,
+                detail=f"unknown parameter(s) {unknown}; expected {sorted(known)}",
+            )
 
     start_date = _parse_date(start)
     end_date = _parse_date(end)
@@ -531,6 +542,17 @@ def indicator_values_batch(body: BatchValuesBody):
                 status_code=400,
                 detail=f"indicators[{index}]: unknown indicator '{key}'",
             )
+        if builtin is not None and item.params:
+            known = {param.name for param in builtin.params}
+            unknown = sorted(set(item.params) - known)
+            if unknown:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"indicators[{index}]: unknown parameter(s) {unknown}; "
+                        f"expected {sorted(known)}"
+                    ),
+                )
         formula = (
             str(custom_row["formula"])
             if custom_row

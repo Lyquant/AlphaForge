@@ -13,9 +13,9 @@ const PROVIDERS_BY_MARKET: Record<string, string[]> = {
   cn_a: ['eastmoney', 'sina', 'tencent'],
   us: ['eastmoney'],
   hk: ['eastmoney'],
-  forex: ['eastmoney'],
+  forex: ['eastmoney', 'exness'],
   futures: ['eastmoney'],
-  crypto: ['binance'],
+  crypto: ['binance', 'gate'],
 }
 
 interface FeedForm {

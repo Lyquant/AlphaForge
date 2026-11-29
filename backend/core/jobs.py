@@ -72,6 +72,8 @@ def concurrency_limits() -> dict[str, int]:
         "trading_match": int(os.getenv("JOB_CONCURRENCY_TRADING", "1")),
         "plan_execute": int(os.getenv("JOB_CONCURRENCY_TRADING", "1")),
         "strategy_preview": int(os.getenv("JOB_CONCURRENCY_PREVIEW", "2")),
+        "agent_turn": int(os.getenv("JOB_CONCURRENCY_AGENT", "2")),
+        "agent_reindex": int(os.getenv("JOB_CONCURRENCY_REINDEX", "1")),
     }
     limits["default"] = default
     return limits
@@ -674,22 +676,50 @@ def create_batch(
     project: str = "",
     total: int = 0,
     params: dict | None = None,
+    parent_batch_id: str = "",
 ) -> dict:
     execute(
-        "INSERT INTO job_batches (batch_id, job_type, label, project, total, params) "
-        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (batch_id) DO NOTHING",
-        (batch_id, job_type, label, project, int(total), Jsonb(params or {})),
+        "INSERT INTO job_batches (batch_id, job_type, label, project, total, params, "
+        "parent_batch_id) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (batch_id) DO NOTHING",
+        (
+            batch_id,
+            job_type,
+            label,
+            project,
+            int(total),
+            Jsonb(params or {}),
+            str(parent_batch_id or ""),
+        ),
     )
     return get_batch(batch_id) or {}
+
+
+def batch_job_ids(batch_id: str) -> list[str]:
+    """A root batch owns no jobs; its child chunks do."""
+    rows = query(
+        "SELECT batch_id FROM job_batches WHERE batch_id=%s OR parent_batch_id=%s",
+        (batch_id, batch_id),
+    )
+    return [str(row["batch_id"]) for row in rows] or [batch_id]
 
 
 def get_batch(batch_id: str) -> dict | None:
     row = execute_one("SELECT * FROM job_batches WHERE batch_id=%s", (batch_id,))
     if not row:
         return None
+    ids = Array(batch_job_ids(batch_id))
     counts = query(
-        "SELECT status, count(*) AS n FROM compute_jobs WHERE parent_id=%s GROUP BY status",
-        (batch_id,),
+        "SELECT status, count(*) AS n FROM compute_jobs WHERE parent_id = ANY(%s::text[]) "
+        "GROUP BY status",
+        (Array(ids),),
+    )
+    # A sweep belongs to the source version its runs were created from; the UI
+    # groups research by version, so the batch list needs that label.
+    version_row = execute_one(
+        "SELECT source_version FROM backtest_runs WHERE batch_id = ANY(%s::text[]) "
+        "AND source_version IS NOT NULL ORDER BY source_version DESC LIMIT 1",
+        (Array(ids),),
     )
     by_status = {entry["status"]: int(entry["n"]) for entry in counts}
     row["status_counts"] = by_status
@@ -699,26 +729,29 @@ def get_batch(batch_id: str) -> dict | None:
     row["running"] = by_status.get("running", 0)
     row["queued"] = by_status.get("queued", 0)
     row["done"] = row["completed"] + row["failed"] + row["cancelled"]
+    row["source_version"] = version_row["source_version"] if version_row else None
     return row
 
 
 def list_batches(limit: int = 50, offset: int = 0) -> list[dict]:
     rows = query(
-        "SELECT * FROM job_batches ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        "SELECT * FROM job_batches WHERE parent_batch_id='' "
+        "ORDER BY created_at DESC LIMIT %s OFFSET %s",
         (max(1, min(200, int(limit))), max(0, int(offset))),
     )
     return [get_batch(row["batch_id"]) or row for row in rows]
 
 
 def batch_count() -> int:
-    row = execute_one("SELECT count(*) AS n FROM job_batches")
+    row = execute_one("SELECT count(*) AS n FROM job_batches WHERE parent_batch_id=''")
     return int(row["n"]) if row else 0
 
 
 def cancel_batch(batch_id: str) -> int:
     rows = query(
-        "SELECT id FROM compute_jobs WHERE parent_id=%s AND status IN ('queued','running')",
-        (batch_id,),
+        "SELECT id FROM compute_jobs WHERE parent_id = ANY(%s::text[]) "
+        "AND status IN ('queued','running')",
+        (Array(batch_job_ids(batch_id)),),
     )
     changed = 0
     for row in rows:

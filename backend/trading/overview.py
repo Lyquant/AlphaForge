@@ -11,7 +11,7 @@ from collections import defaultdict
 from backend.core.db import query
 from backend.markets import bars as market_bars
 from backend.markets import quotes, spec
-from backend.trading import service
+from backend.trading import execution, service
 
 
 def snapshot() -> dict:
@@ -21,21 +21,26 @@ def snapshot() -> dict:
         "FROM trade_positions WHERE shares <> 0"
     )
     positions: dict[str, list[dict]] = defaultdict(list)
-    by_market: dict[str, set[str]] = defaultdict(set)
+    feeds = {
+        str(account["account_id"]): str(account.get("quote_feed_id") or "") for account in accounts
+    }
+    by_feed: dict[tuple[str, str], set[str]] = defaultdict(set)
     for row in rows:
         account_id = str(row["account_id"])
         market = str(row.get("market") or "cn_a")
         positions[account_id].append(row)
-        by_market[market].add(str(row["symbol"]))
+        by_feed[(market, feeds.get(account_id, ""))].add(str(row["symbol"]))
 
-    live: dict[str, dict] = {}
+    live: dict[tuple[str, str], dict] = {}
     marks: dict[str, dict] = {}
-    for market, symbols in by_market.items():
+    for (market, feed_id), symbols in by_feed.items():
         codes = sorted(symbols)
         try:
-            live[market] = quotes.snapshot(market, codes)
+            live[(market, feed_id)] = quotes.snapshot_for(
+                quotes.resolve_feed(market, feed_id), codes
+            )
         except Exception:  # noqa: BLE001 - valuation falls back to the close
-            live[market] = {}
+            live[(market, feed_id)] = {}
         try:
             day = market_bars.latest_bar_date(market)
             marks[market] = market_bars.raw_bars(market, day, codes)
@@ -49,10 +54,11 @@ def snapshot() -> dict:
     for account in accounts:
         account_id = str(account["account_id"])
         market = str(account.get("market") or "cn_a")
-        market_value = 0.0
-        for row in positions.get(account_id, []):
-            symbol = str(row["symbol"])
-            quote = (live.get(market) or {}).get(symbol) or {}
+        held = {str(row["symbol"]): row for row in positions.get(account_id, [])}
+        ruleset = execution.ruleset_for(account, list(held))
+        prices: dict[str, float] = {}
+        for symbol, row in held.items():
+            quote = (live.get((market, feeds.get(account_id, ""))) or {}).get(symbol) or {}
             price = quote.get("price")
             if price is None or float(price) <= 0:
                 bar = (marks.get(market) or {}).get(symbol)
@@ -60,9 +66,12 @@ def snapshot() -> dict:
                     price = bar.close
             if price is None or float(price) <= 0:
                 price = row.get("last_price")
-            market_value += float(row["shares"]) * float(price or 0.0)
+            if price is not None and float(price) > 0:
+                prices[symbol] = float(price)
+        summary = execution.summarize(held, float(account["cash"]), prices, ruleset)
+        market_value = summary.market_value
         cash = float(account["cash"])
-        equity = cash + market_value
+        equity = summary.equity
         currency = spec.get_market(market).currency
         bucket = by_currency.setdefault(
             currency, {"currency": currency, "equity": 0.0, "cash": 0.0, "accounts": 0}
@@ -80,6 +89,7 @@ def snapshot() -> dict:
                 "status": account["status"],
                 "cash": cash,
                 "market_value": market_value,
+                "margin_used": summary.margin_used,
                 "equity": equity,
                 "positions": len(positions.get(account_id, [])),
                 "instance_id": account.get("instance_id") or "",
@@ -87,9 +97,7 @@ def snapshot() -> dict:
             }
         )
 
-    pending = query(
-        "SELECT count(*) AS n FROM trade_orders WHERE status IN ('pending','partial')"
-    )
+    pending = query("SELECT count(*) AS n FROM trade_orders WHERE status IN ('pending','partial')")
     running = query(
         "SELECT instance_id, source_id, name, next_run_at, last_run_at, source_version "
         "FROM strategy_instances WHERE status='running' ORDER BY next_run_at NULLS FIRST"
@@ -98,9 +106,7 @@ def snapshot() -> dict:
         "SELECT plan_id, account_id, status, execution_mode, trade_date, created_at "
         "FROM rebalance_plans ORDER BY created_at DESC LIMIT 5"
     )
-    unread = query(
-        "SELECT count(*) AS n FROM strategy_notifications WHERE is_read=FALSE"
-    )
+    unread = query("SELECT count(*) AS n FROM strategy_notifications WHERE is_read=FALSE")
     return {
         "totals": {
             "accounts": len(accounts_out),
@@ -169,9 +175,7 @@ def fleet(mode: str = "") -> dict:
         "))",
         (mode, mode),
     )
-    unread = query(
-        "SELECT count(*) AS n FROM strategy_notifications WHERE is_read=FALSE"
-    )
+    unread = query("SELECT count(*) AS n FROM strategy_notifications WHERE is_read=FALSE")
 
     recent_activity = query(
         "SELECT a.id, a.account_id, a.instance_id, a.action, a.symbol, a.detail, a.created_at "

@@ -41,6 +41,21 @@ def _float_or(value, default: float) -> float:
     return float(value)
 
 
+def _market_costs(market: str) -> dict:
+    """Cost defaults follow the market; A-share costs are not universal."""
+    from backend.markets.spec import MarketError, get_market
+
+    try:
+        return dict(get_market(market).default_cost_model)
+    except MarketError:
+        return {
+            "commission_bps": 2.5,
+            "min_commission": 5.0,
+            "stamp_duty_bps": 5.0,
+            "slippage_bps": 10.0,
+        }
+
+
 @dataclass
 class Selection:
     """How names are picked from the cross-section."""
@@ -72,6 +87,9 @@ class Constraints:
     min_amount: float = 0.0
     max_sector_weight: float = 1.0
     skip_limit_moved: bool = True
+    allow_short: bool = False
+    max_gross_exposure: float = 1.0
+    max_short_exposure: float = 0.0
 
     def validate(self) -> None:
         if not 0 < float(self.max_weight) <= 1:
@@ -82,6 +100,12 @@ class Constraints:
             raise StrategyError("constraints.min_amount must not be negative")
         if not 0 < float(self.max_sector_weight) <= 1:
             raise StrategyError("constraints.max_sector_weight must be within (0, 1]")
+        if float(self.max_gross_exposure) <= 0:
+            raise StrategyError("constraints.max_gross_exposure must be positive")
+        if not 0 <= float(self.max_short_exposure) <= float(self.max_gross_exposure):
+            raise StrategyError(
+                "constraints.max_short_exposure must be within [0, max_gross_exposure]"
+            )
 
 
 @dataclass
@@ -151,9 +175,7 @@ class StrategySpec:
             issues = validate_code(self.code)
             if issues:
                 first = issues[0]
-                raise StrategyError(
-                    f"line {first['line']}: {first['message']}"
-                )
+                raise StrategyError(f"line {first['line']}: {first['message']}")
             if not self.manifest:
                 raise StrategyError("strategy code has not been compiled")
         elif self.engine == "pool":
@@ -172,6 +194,11 @@ class StrategySpec:
             raise StrategyError(f"rebalance must be one of {list(REBALANCES)}")
         if self.weighting not in WEIGHTINGS:
             raise StrategyError(f"weighting must be one of {list(WEIGHTINGS)}")
+        if self.constraints.allow_short and self.engine in ("expression", "pool"):
+            raise StrategyError(
+                "allow_short is only supported by code strategies; "
+                "expression and pool selection stay long-only"
+            )
         from backend.markets import spec as market_spec
         from backend.markets import universes
 
@@ -182,9 +209,7 @@ class StrategySpec:
         except market_spec.MarketError as exc:
             raise StrategyError(str(exc)) from exc
         if not universes.is_valid(self.market, self.universe):
-            raise StrategyError(
-                f"unknown universe '{self.universe}' for {self.market}"
-            )
+            raise StrategyError(f"unknown universe '{self.universe}' for {self.market}")
         self.selection.validate()
         self.constraints.validate()
         self.cost_model.validate()
@@ -204,8 +229,7 @@ class StrategySpec:
             invalid = [key for key in overrides if not key.startswith("params.")]
             if invalid:
                 raise StrategyError(
-                    "code strategies only accept 'params.<name>' overrides; "
-                    f"got {invalid}"
+                    f"code strategies only accept 'params.<name>' overrides; got {invalid}"
                 )
         selection = replace(self.selection)
         constraints = replace(self.constraints)
@@ -213,7 +237,7 @@ class StrategySpec:
         simple: dict = {}
         for key, value in overrides.items():
             if key.startswith("params."):
-                params[key[len("params."):]] = value
+                params[key[len("params.") :]] = value
             elif key == "top_n":
                 selection.top_n = int(value)
             elif key == "quantile":
@@ -277,11 +301,13 @@ class StrategySpec:
         selection = payload.get("selection") or {}
         constraints = payload.get("constraints") or {}
         cost_model = payload.get("cost_model") or {}
+        market = str(payload.get("market") or "cn_a")
+        costs = _market_costs(market)
         return cls(
             name=str(payload.get("name") or "").strip(),
             expression=str(payload.get("expression") or "").strip(),
             description=str(payload.get("description") or ""),
-            market=str(payload.get("market") or "cn_a"),
+            market=market,
             universe=str(payload.get("universe") or "stocks"),
             interval=str(payload.get("interval") or "1d"),
             benchmark=str(payload.get("benchmark") or "").strip(),
@@ -300,12 +326,15 @@ class StrategySpec:
                 min_amount=_float_or(constraints.get("min_amount"), 0.0),
                 max_sector_weight=_float_or(constraints.get("max_sector_weight"), 1.0),
                 skip_limit_moved=bool(constraints.get("skip_limit_moved", True)),
+                allow_short=bool(constraints.get("allow_short", False)),
+                max_gross_exposure=_float_or(constraints.get("max_gross_exposure"), 1.0),
+                max_short_exposure=_float_or(constraints.get("max_short_exposure"), 0.0),
             ),
             cost_model=CostModel(
-                commission_bps=_float_or(cost_model.get("commission_bps"), 2.5),
-                min_commission=_float_or(cost_model.get("min_commission"), 5.0),
-                stamp_duty_bps=_float_or(cost_model.get("stamp_duty_bps"), 5.0),
-                slippage_bps=_float_or(cost_model.get("slippage_bps"), 10.0),
+                commission_bps=_float_or(cost_model.get("commission_bps"), costs["commission_bps"]),
+                min_commission=_float_or(cost_model.get("min_commission"), costs["min_commission"]),
+                stamp_duty_bps=_float_or(cost_model.get("stamp_duty_bps"), costs["stamp_duty_bps"]),
+                slippage_bps=_float_or(cost_model.get("slippage_bps"), costs["slippage_bps"]),
             ),
             engine=str(payload.get("engine") or "expression"),
             code=str(payload.get("code") or ""),

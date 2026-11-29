@@ -81,9 +81,7 @@ def create(
 
 
 def get(plan_id: str) -> dict | None:
-    row = execute_one(
-        "SELECT * FROM portfolio_plans WHERE portfolio_plan_id=%s", (plan_id,)
-    )
+    row = execute_one("SELECT * FROM portfolio_plans WHERE portfolio_plan_id=%s", (plan_id,))
     if not row:
         return None
     row["legs"] = query(
@@ -158,8 +156,7 @@ def execute_plan(plan_id: str) -> dict:
 
     status = "executed" if failed == 0 else ("partial" if executed else "failed")
     execute(
-        "UPDATE portfolio_plans SET status=%s, updated_at=NOW() "
-        "WHERE portfolio_plan_id=%s",
+        "UPDATE portfolio_plans SET status=%s, updated_at=NOW() WHERE portfolio_plan_id=%s",
         (status, plan_id),
     )
     return get(plan_id) or {}

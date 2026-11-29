@@ -73,9 +73,7 @@ def test_overview_summarises_accounts():
     try:
         snapshot = overview.snapshot()
         assert snapshot["totals"]["accounts"] >= 1
-        assert any(
-            row["account_id"] == account["account_id"] for row in snapshot["accounts"]
-        )
+        assert any(row["account_id"] == account["account_id"] for row in snapshot["accounts"])
         assert snapshot["totals"]["by_currency"]
         assert snapshot["totals"]["by_currency"][0]["currency"]
         assert snapshot["totals"]["by_currency"][0]["accounts"] >= 1

@@ -12,6 +12,9 @@ export interface BacktestRun {
   status: string
   metrics: Record<string, number>
   batch_id?: string
+  source_version?: number
+  origin?: string
+  actor?: string
   spec: Record<string, unknown>
   error: string | null
   created_at: string | null
@@ -28,6 +31,7 @@ export const backtestApi = {
     to_date = '',
     batch_id = '',
     status = '',
+    source_version: number | null = null,
   ) =>
     api.get('/backtest/runs', {
       params: {
@@ -38,6 +42,7 @@ export const backtestApi = {
         from_date,
         to_date,
         batch_id,
+        source_version,
         status,
       },
     }),

@@ -6,23 +6,34 @@ import type { SearchGroup } from '../services/search'
 import { checkConnection, checking, offline } from '../services/connectivity'
 import { strategiesApi } from '../services/strategies'
 import { useJobsStore } from '../stores/jobs'
+import { useLayoutStore } from '../stores/layout'
+import { useDrawerStore } from '../stores/drawer'
 import { useToast } from '../stores/toast'
-import { modules, type Module } from '../navigation'
+import { modules, moduleForRoute, pageKeyForRoute, isSessionRoute, type Module } from '../navigation'
+import { iconPaths } from '../navigationIcons'
+import { workbenchActive } from '../composables/useWorkbenchFrame'
+import { onRealtime, startRealtime, stopRealtime } from '../composables/useRealtime'
+import ModuleBar from './ModuleBar.vue'
+import PanelIcon from './PanelIcon.vue'
+import PageMenuDrawer from './PageMenuDrawer.vue'
+import SessionList from './SessionList.vue'
 import { t, useI18n } from '../i18n'
+import SidebarToggleIcon from './SidebarToggleIcon.vue'
+import SessionSwitcher from './SessionSwitcher.vue'
 import ToastNotification from './ToastNotification.vue'
 
 const route = useRoute()
 const router = useRouter()
-const collapsed = ref(false)
-const mobileOpen = ref(false)
 const jobsStore = useJobsStore()
-const { locale, setLocale } = useI18n()
+const layout = useLayoutStore()
+const drawer = useDrawerStore()
+const { locale } = useI18n()
 const { addToast } = useToast()
 const notificationsOpen = ref(false)
 const notifications = ref<any[]>([])
 const notificationsLoading = ref(false)
 const unreadCount = ref(0)
-let notificationPoll: ReturnType<typeof setInterval> | null = null
+let unsubscribeNotification: (() => void) | null = null
 
 async function loadNotifications(showLoading = false) {
   if (showLoading) notificationsLoading.value = true
@@ -35,6 +46,12 @@ async function loadNotifications(showLoading = false) {
   } finally {
     if (showLoading) notificationsLoading.value = false
   }
+}
+
+function toggleContent() {
+  layout.toggleContent()
+  // The session panel becomes the main surface: make sure it is on screen.
+  if (layout.contentHidden) drawer.setOpen(true)
 }
 
 async function toggleNotifications() {
@@ -60,107 +77,20 @@ async function markAllRead() {
   await loadNotifications()
 }
 
-/** Icon geometry: each entry is a list of SVG path definitions. */
-const ICONS: Record<string, string[]> = {
-  home: ['M2 6.5L7 2l5 4.5V13H2z', 'M5.5 13V8.5h3V13'],
-  markets: [
-    'M7 1.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 0 0 0-11',
-    'M1.5 7h11',
-    'M7 1.5c2.2 2 2.2 9 0 11',
-    'M7 1.5c-2.2 2-2.2 9 0 11',
-  ],
-  factors: ['M7 1v5l3 4H4l3-4V1z', 'M3 11h8'],
-  data: [
-    'M2 3.5a5 2 0 0 0 10 0a5 2 0 0 0-10 0',
-    'M2 3.5v7a5 2 0 0 0 10 0v-7',
-    'M2 7a5 2 0 0 0 10 0',
-  ],
-  indicators: ['M1 10l2.5-4 2 6 2.5-9 2 7 3-3'],
-  strategies: ['M1 3h12l-4.5 5.5v4L6 14V8.5z'],
-  backtest: ['M7 2a5 5 0 1 1-4.7 3.3', 'M2 2v3.6h3.6', 'M7 4.5V7l2 1.4'],
-  trading: ['M3 11V6', 'M7 11V3', 'M11 11V8', 'M1 12.5h12'],
-  tasks: ['M2 2h12', 'M2 5.5h12', 'M2 9h8', 'M2 12.5h5', 'M11.5 8.5v4', 'M9.5 10.5h4'],
-  config: [
-    'M7 5a2 2 0 1 0 0 4a2 2 0 0 0 0-4',
-    'M7 1v2',
-    'M7 11v2',
-    'M1 7h2',
-    'M11 7h2',
-    'M2.8 2.8l1.4 1.4',
-    'M9.8 9.8l1.4 1.4',
-    'M2.8 11.2l1.4-1.4',
-    'M9.8 4.2l1.4-1.4',
-  ],
-  pulse: ['M1 7h3l1.5-4 2.5 8 1.5-4H13'],
-  accounts: ['M7 1.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5', 'M2 12.5c0-2.2 2.2-3.5 5-3.5s5 1.3 5 3.5'],
-}
-
-const iconPaths = (icon: string) => ICONS[icon] || ICONS.config
 
 const pages = computed(() => modules.flatMap(m => m.pages))
 const baseKey = computed(() => (route.name as string) || 'Factors')
-const STRATEGY_TABS = ['overview', 'code', 'instances', 'backtest', 'logs']
-const activeKey = computed(() => {
-  let view = String(route.query.view || '')
-  if (!view && baseKey.value === 'Trading') view = 'operations'
-  if (baseKey.value === 'Strategies' && String(route.query.id || '')) {
-    const raw = String(route.query.tab || 'overview')
-    const tab = raw === 'versions' ? 'code' : raw
-    return `Strategies:${STRATEGY_TABS.includes(tab) ? tab : 'overview'}`
-  }
-  return view ? `${baseKey.value}:${view}` : baseKey.value
-})
-const activeModule = computed(
-  () =>
-    modules.find(m => m.pages.some(p => p.key.split(':')[0] === baseKey.value)) ||
-    modules[0],
-)
-const activePages = computed(() => {
-  const base = activeModule.value.pages
-  if (activeModule.value.key !== 'Strategies') return base
-  const id = String(route.query.id || '')
-  if (!id) return base
-  const basePath = `/strategies?id=${encodeURIComponent(id)}`
-  return [
-    { key: 'Strategies', label: 'Strategies', path: '/strategies', icon: 'strategies' },
-    { key: 'Strategies:overview', label: 'Overview', path: basePath, icon: 'strategies' },
-    { key: 'Strategies:code', label: 'Source & versions', path: `${basePath}&tab=code`, icon: 'strategies' },
-    { key: 'Strategies:instances', label: 'Deployments', path: `${basePath}&tab=instances`, icon: 'trading' },
-    { key: 'Strategies:backtest', label: 'Strategy backtests', path: `${basePath}&tab=backtest`, icon: 'backtest' },
-    { key: 'Strategies:logs', label: 'Activity', path: `${basePath}&tab=logs`, icon: 'pulse' },
-  ]
-})
-
-// Pages that declare a group are listed under a section heading, so a module
-// with many related pages does not read as one flat list.
-const sidebarEntries = computed(() => {
-  const entries: { kind: 'group' | 'item'; key: string; label: string; item?: any }[] = []
-  let currentGroup = ''
-  for (const item of activePages.value) {
-    const group = item.group || ''
-    if (group && group !== currentGroup) {
-      entries.push({ kind: 'group', key: `group:${group}`, label: group })
-      currentGroup = group
-    }
-    entries.push({ kind: 'item', key: item.key, label: item.label, item })
-  }
-  return entries
-})
+const activeKey = computed(() => pageKeyForRoute(route))
+const activeModule = computed(() => moduleForRoute(route))
+const sessionPage = computed(() => isSessionRoute(route))
+const railModules = computed(() => modules.filter(m => m.key !== 'Settings'))
+const settingsModule = computed(() => modules.find(m => m.key === 'Settings'))
 
 // Keep the browser tab title in step with the current page while preserving
 // the locale-aware base title.
 const routeLabel = computed(() => {
-  const page = [...activePages.value, ...pages.value].find(p => p.key === activeKey.value)
+  const page = pages.value.find(p => p.key === activeKey.value)
   return page?.label || activeModule.value.label
-})
-const sidebarTitle = computed(() => activeModule.value.label)
-// Anchor the notification panel to the right of whatever column is showing so
-// it never covers the sidebar menu.
-const notificationLeft = computed(() => {
-  if (!showSidebar.value) return 'calc(var(--rail-w) + 8px)'
-  return collapsed.value
-    ? 'calc(var(--rail-w) + 8px)'
-    : 'calc(var(--rail-w) + var(--sidebar-w) + 8px)'
 })
 watch(
   [routeLabel, locale],
@@ -172,11 +102,6 @@ watch(
   },
   { immediate: true },
 )
-// The middle column is the module's function menu. Entity browsing lives in
-// the page body (searchable, server-paginated tables), so this column stays a
-// fixed, small menu as each module grows.
-// A single-page module (Home) needs no middle column; the content area takes the width.
-const showSidebar = computed(() => activePages.value.length > 1)
 
 // ── Global Search (Cmd+K) ──
 const showGlobalSearch = ref(false)
@@ -264,7 +189,6 @@ function closeGlobalSearch() {
 }
 function selectResult(path: string) {
   router.push(path)
-  mobileOpen.value = false
   closeGlobalSearch()
 }
 
@@ -297,12 +221,10 @@ function onSearchKey(e: KeyboardEvent) {
 
 function openModule(module: Module) {
   router.push(module.pages[0]?.path || module.path)
-  mobileOpen.value = false
 }
 
-function openPage(path: string) {
-  router.push(path)
-  mobileOpen.value = false
+function openSettings() {
+  router.push(settingsModule.value?.pages[0]?.path || '/settings?view=general')
 }
 
 function notificationTarget(item: any) {
@@ -313,7 +235,7 @@ function notificationTarget(item: any) {
   const runId = text.match(/\bbt-[a-z0-9]+\b/i)?.[0]
   if (runId) return { path: '/strategies/results', query: { run: runId } }
   const jobId = text.match(/\bcj-[a-z0-9-]+\b/i)?.[0]
-  if (jobId) return { path: '/tasks', query: { job: jobId } }
+  if (jobId) return { path: '/settings/jobs', query: { job: jobId } }
   const kind = String(item.kind || '').toLowerCase()
   if (kind.includes('backtest') || kind.includes('run')) return { path: '/strategies/results' }
   if (item.strategy_id) {
@@ -366,35 +288,49 @@ function handleKeyDown(e: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', handleKeyDown)
   jobsStore.start()
+  startRealtime()
   loadNotifications()
-  notificationPoll = setInterval(loadNotifications, 60_000)
+  // A new notification is pushed the moment it is written; the badge no longer
+  // waits for a minute-long poll.
+  unsubscribeNotification = onRealtime('notification', () => void loadNotifications())
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
   jobsStore.stop()
-  if (notificationPoll) clearInterval(notificationPoll)
+  unsubscribeNotification?.()
+  unsubscribeNotification = null
+  stopRealtime()
 })
 </script>
 
 <template>
-  <div class="app-layout">
+  <div
+    class="app-layout"
+    :class="{ 'content-hidden': layout.contentHidden }"
+  >
 
     <aside class="rail">
-      <button class="rail-logo" title="AlphaForge" @click="openModule(modules[0])">AF</button>
-      <button
-        v-if="showSidebar"
-        class="rail-menu"
-        title="Menu"
-        aria-label="Menu"
-        @click="mobileOpen = !mobileOpen"
-      >
-        <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
-          <path d="M2 4h10M2 7h10M2 10h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-        </svg>
-      </button>
-      <nav class="rail-modules">
+      <div class="rail-head">
+        <button class="rail-logo" title="AlphaForge" @click="openModule(modules[0])">AF</button>
+        <div class="rail-brand">
+          <span class="rail-brand-name">AlphaForge</span>
+        </div>
         <button
-          v-for="m in modules"
+          class="rail-icon-btn"
+          :title="t('Search') + ' (⌘K)'"
+          :aria-label="t('Search')"
+          @click="openGlobalSearch"
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <nav class="rail-nav" :aria-label="t('Modules')">
+        <button
+          v-for="m in railModules"
           :key="m.key"
           class="rail-module"
           :class="{ active: m.key === activeModule.key }"
@@ -402,7 +338,7 @@ onUnmounted(() => {
           :aria-label="t(m.label)"
           @click="openModule(m)"
         >
-          <svg width="16" height="16" viewBox="0 0 14 14" fill="none">
+          <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
             <path
               v-for="(d, i) in iconPaths(m.icon)"
               :key="i"
@@ -414,45 +350,43 @@ onUnmounted(() => {
             />
           </svg>
           <span class="rail-label">{{ t(m.label) }}</span>
-          <span v-if="m.key === 'Tasks' && jobsStore.attentionCount" class="rail-badge">
+        </button>
+      </nav>
+
+      <SessionList />
+
+      <div class="rail-bottom">
+        <button
+          class="rail-module rail-settings"
+          :class="{ active: activeModule.key === 'Settings' }"
+          :title="t('Settings')"
+          :aria-label="t('Settings')"
+          @click="openSettings"
+        >
+          <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
+            <path
+              v-for="(d, i) in iconPaths('config')"
+              :key="i"
+              :d="d"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="rail-label">{{ t('Settings') }}</span>
+          <span v-if="jobsStore.attentionCount" class="rail-badge">
             {{ jobsStore.attentionCount > 9 ? '9+' : jobsStore.attentionCount }}
           </span>
         </button>
-      </nav>
-      <button class="rail-action" :title="t('Notifications')" :aria-label="t('Notifications')" @click="toggleNotifications">
-        <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
-          <path d="M3.5 6a3.5 3.5 0 0 1 7 0v3l1 1.5h-9L3.5 9z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-          <path d="M5.5 11.5a1.5 1.5 0 0 0 3 0" stroke="currentColor" stroke-width="1.2"/>
-        </svg>
-        <span v-if="unreadCount" class="rail-badge">{{ unreadCount > 9 ? '9+' : unreadCount }}</span>
-      </button>
-      <button class="rail-action" :title="t('Search') + ' (⌘K)'" :aria-label="t('Search')" @click="openGlobalSearch">
-        <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
-          <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.2"/>
-          <path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-        </svg>
-      </button>
-      <button class="rail-action rail-lang" :title="t('Switch language')" :aria-label="t('Switch language')" @click="setLocale(locale === 'zh' ? 'en' : 'zh')">
-        {{ locale === 'zh' ? 'EN' : '中' }}
-      </button>
-      <button
-        v-if="showSidebar"
-        class="rail-collapse"
-        :title="collapsed ? t('Expand') : t('Collapse')"
-        :aria-label="collapsed ? t('Expand') : t('Collapse')"
-        @click="collapsed = !collapsed"
-      >
-        <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
-          <rect x="1.5" y="2.5" width="11" height="9" rx="1.5" stroke="currentColor" stroke-width="1.2"/>
-          <path d="M5.5 2.5v9" stroke="currentColor" stroke-width="1.2"/>
-        </svg>
-      </button>
+      </div>
     </aside>
+
+    <PageMenuDrawer />
 
     <div
       v-if="notificationsOpen"
       class="notification-panel card"
-      :style="{ left: notificationLeft }"
     >
       <div class="notification-head">
         <h3>{{ t('Notifications') }}</h3>
@@ -477,41 +411,58 @@ onUnmounted(() => {
       </template>
     </div>
 
-    <aside v-if="showSidebar" class="sidebar" :class="{ collapsed, 'mobile-open': mobileOpen }">
-      <div class="sidebar-header">
-        <span class="logo">{{ t(sidebarTitle) }}</span>
+    <div class="top-actions">
+
+        <button
+          class="top-action"
+          :class="{ active: notificationsOpen }"
+          :title="t('Notifications')"
+          :aria-label="t('Notifications')"
+          @click="toggleNotifications"
+        >
+          <svg width="15" height="15" viewBox="0 0 14 14" fill="none">
+            <path d="M3.5 6a3.5 3.5 0 0 1 7 0v3l1 1.5h-9L3.5 9z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+            <path d="M5.5 11.5a1.5 1.5 0 0 0 3 0" stroke="currentColor" stroke-width="1.2"/>
+          </svg>
+          <span v-if="unreadCount" class="rail-badge">{{ unreadCount > 9 ? '9+' : unreadCount }}</span>
+        </button>
+        <button
+          class="top-action"
+          :class="{ active: layout.contentHidden }"
+          :title="layout.contentHidden ? t('Show content') : t('Hide content')"
+          :aria-label="layout.contentHidden ? t('Show content') : t('Hide content')"
+          :aria-pressed="layout.contentHidden"
+          @click="toggleContent"
+        >
+          <PanelIcon side="right" :size="16" />
+        </button>
       </div>
 
-      <nav class="sidebar-nav">
-        <template v-for="entry in sidebarEntries" :key="entry.key">
-          <div v-if="entry.kind === 'group'" class="nav-group">{{ t(entry.label) }}</div>
-          <div
-            v-else
-            class="nav-item"
-            :class="{ active: entry.item.key === activeKey }"
-            @click="openPage(entry.item.path)"
+      <div class="main-area">
+        <!-- A session page supplies the content column's only header. The
+             target stays in the DOM on every page: it must exist before the
+             artifact mounts, and it is outside the page's own subtree. -->
+        <div v-show="sessionPage" class="content-head">
+          <button
+            v-if="drawer.listTitle"
+            class="content-head-btn"
+            :class="{ active: drawer.open }"
+            :title="drawer.open ? t('Hide panel') : t('Show panel')"
+            :aria-label="drawer.open ? t('Hide panel') : t('Show panel')"
+            :aria-pressed="drawer.open"
+            @click="drawer.toggle()"
           >
-            <span class="nav-icon">
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-                <path
-                  v-for="(d, i) in iconPaths(entry.item.icon)"
-                  :key="i"
-                  :d="d"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </span>
-            <span class="nav-label">{{ t(entry.item.label) }}</span>
-          </div>
-        </template>
-      </nav>
-    </aside>
-
-    <div class="main-area">
-      <main class="content">
+            <SidebarToggleIcon :size="16" />
+          </button>
+          <div id="af-artifact-head" class="content-head-body"></div>
+          <span class="content-head-fallback">{{ t(activeModule.label) }}</span>
+          <SessionSwitcher class="content-head-switch" />
+        </div>
+        <ModuleBar />
+        <main
+          class="content"
+          :class="{ 'content-workbench': workbenchActive, 'content-session': sessionPage }"
+        >
         <div v-if="offline" class="app-offline-banner">
           <span>{{ t('Backend unreachable — actions may fail until the connection returns.') }}</span>
           <button class="btn btn-xs" :disabled="checking" @click="retryConnection">
@@ -612,9 +563,74 @@ onUnmounted(() => {
   font-size: 11px;
   color: var(--red);
 }
-.rail-action { position: relative; }
-.rail-lang { font-size: 11px; font-weight: 600; letter-spacing: 0; }
-/* CJK glyphs read wrong when rotated; keep Chinese horizontal. */
+.main-area { position: relative; }
+/* The content column's single header on a session page. */
+.content-head {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  min-height: var(--modulebar-h);
+  min-width: 0;
+  /* Right side is reserved for the notification/language cluster. */
+  padding-right: 76px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+.content-head-btn {
+  width: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+}
+.content-head-btn:hover { background: var(--hover); color: var(--text); }
+.content-head-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+/* An empty teleport target must not push the fallback title to the right. */
+.content-head-body:empty { flex: 0 0 auto; }
+.content-head-fallback {
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.content-head-body:not(:empty) ~ .content-head-fallback { display: none; }
+.content-head-switch { display: none; }
+.top-actions {
+  position: fixed;
+  top: 8px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  z-index: 40;
+}
+.top-action {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.top-action:hover { background: var(--hover); color: var(--text); }
+.top-action.active { color: var(--text); }
 .rail-badge {
   position: absolute;
   top: 2px;
@@ -629,10 +645,16 @@ onUnmounted(() => {
   line-height: 14px;
   text-align: center;
 }
+/* In a sidebar row the count sits at the end of the label, not over it. */
+.rail-settings .rail-badge {
+  position: static;
+  margin-left: auto;
+  flex: none;
+}
 .notification-panel {
   position: fixed;
-  left: calc(var(--rail-w) + 8px);
-  bottom: 16px;
+  top: calc(var(--modulebar-h) + 4px);
+  right: 10px;
   width: 340px;
   max-width: calc(100vw - 24px);
   max-height: 420px;
@@ -658,26 +680,12 @@ onUnmounted(() => {
 .notification-empty { padding: 20px 0; text-align: center; color: var(--text2); font-size: 12px; }
 .notification-empty .spinner { display: inline-block; vertical-align: middle; margin-right: 6px; }
 @media (max-width: 768px) {
-  .notification-panel { left: calc(var(--rail-w) + 8px) !important; }
+  .notification-panel { left: 8px; right: 8px; width: auto; }
 }
-
-/* ── App chrome: rail top row and the page header bar ───────────────── */
-.rail-collapse {
-  width: 36px;
-  height: 36px;
-  margin: 6px 0 2px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--sidebar-text);
-  opacity: 0.62;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  transition: background 0.12s, opacity 0.12s;
+@media (max-width: 900px) {
+  /* The session list is hidden with the icons, so the header switches sessions. */
+  .content-head-switch { display: flex; align-self: center; padding-right: 8px; }
+  .content-head { padding-right: 72px; }
 }
-.rail-collapse:hover { background: rgba(255,255,255,0.08); opacity: 1; }
-@media (max-width: 768px) { .rail-collapse { display: none; } }
 
 </style>

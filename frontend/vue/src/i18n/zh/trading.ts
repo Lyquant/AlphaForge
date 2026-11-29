@@ -40,6 +40,8 @@ export const zh: Record<string, string> = {
     '模拟账户按最新交易日的收盘价、使用策略的成本模型成交。任何委托都不会离开本系统。',
   '— none —': '— 无 —',
   '— default —': '— 默认 —',
+  '— market default —': '— 市场默认 —',
+  'Quote feed': '行情源',
 
   // Account detail
   broker: '经纪商',
@@ -395,3 +397,19 @@ export const zh: Record<string, string> = {
   "stop price": "触发价",
   "Fills at the {date} open after the stop is triggered": "止损触发后于 {date} 开盘成交",
 }
+
+Object.assign(zh, {
+  'Search accounts and instances': '搜索账户与实例',
+  'No accounts in this mode.': '当前模式下没有账户。',
+  'No instances in this mode.': '当前模式下没有实例。',
+  'Select an account': '选择一个账户',
+  'Select an instance': '选择一个实例',
+  'Pick an account from the browser to see positions, equity, plans and reservations without leaving the fleet.':
+    '从左侧浏览器选择账户，即可在不离开运行台的情况下查看持仓、权益、计划和预留。',
+  'Pick an instance from the browser to see its plans, orders, positions and activity.':
+    '从左侧浏览器选择实例，即可查看计划、委托、持仓和动态。',
+  'Select an account or instance to see its context.': '选择账户或实例后查看上下文。',
+  'Plan now': '立即生成计划',
+  'Context': '上下文',
+  'Run step': '运行一步',
+})

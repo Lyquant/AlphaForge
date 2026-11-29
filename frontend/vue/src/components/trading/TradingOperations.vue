@@ -5,6 +5,7 @@ import type { TradeAccount } from '../../services/trading'
 
 const props = defineProps<{
   fleet: any
+  portfolio: any
   instances: any[]
   accounts: TradeAccount[]
   mode: 'paper' | 'live'
@@ -20,6 +21,38 @@ const props = defineProps<{
 }>()
 
 const totals = computed(() => props.fleet?.totals || {})
+const portfolioAccounts = computed(() =>
+  (props.portfolio?.accounts || []).filter((account: any) => account.mode === props.mode),
+)
+const portfolioEquity = computed(() =>
+  portfolioAccounts.value.reduce((sum: number, account: any) => sum + Number(account.equity || 0), 0),
+)
+const portfolioCash = computed(() =>
+  portfolioAccounts.value.reduce((sum: number, account: any) => sum + Number(account.cash || 0), 0),
+)
+const portfolioMarketValue = computed(() =>
+  portfolioAccounts.value.reduce((sum: number, account: any) => sum + Number(account.market_value || 0), 0),
+)
+const portfolioPositions = computed(() =>
+  portfolioAccounts.value.reduce((sum: number, account: any) => sum + Number(account.positions || 0), 0),
+)
+const portfolioCurrency = computed(() => portfolioAccounts.value[0]?.currency || '')
+const ALLOC_COLORS = ['#3b82f6', '#f59e0b', '#8b5cf6', '#10b981', '#ef4444', '#06b6d4']
+const allocation = computed(() => {
+  const total = portfolioEquity.value
+  return [...portfolioAccounts.value]
+    .sort((a: any, b: any) => Number(b.equity || 0) - Number(a.equity || 0))
+    .map((account: any, index: number) => ({
+      ...account,
+      share: total > 0 ? (Number(account.equity || 0) / total) * 100 : 0,
+      color: ALLOC_COLORS[index % ALLOC_COLORS.length],
+    }))
+})
+
+function money(value: number | null | undefined) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+  return Math.round(Number(value)).toLocaleString()
+}
 const exceptions = computed(() => props.fleet?.exceptions || [])
 const exceptionItems = computed(() => exceptions.value.reduce((sum: number, item: any) => sum + Number(item.count || 0), 0))
 const recentPlans = computed(() => props.fleet?.recent_plans || [])
@@ -64,6 +97,43 @@ const statusClass = (status: string) =>
           <button class="btn btn-sm" :disabled="busy" @click="props.matchAll">{{ t('Match all') }}</button>
         </template>
       </div>
+    </div>
+
+    <div class="card portfolio-card">
+      <div class="card-head">
+        <h3>{{ t('Portfolio') }}</h3>
+        <span class="sub">
+          {{ props.mode === 'paper' ? t('Paper') : t('Live') }}
+          · {{ t('{n} accounts', { n: portfolioAccounts.length }) }}
+        </span>
+      </div>
+      <div class="portfolio-stats">
+        <div>
+          <span class="stat-label">{{ t('Equity') }}</span>
+          <span class="stat-value-sm">{{ money(portfolioEquity) }} <span v-if="portfolioCurrency" class="sub">{{ portfolioCurrency }}</span></span>
+        </div>
+        <div>
+          <span class="stat-label">{{ t('Cash') }}</span>
+          <span class="stat-value-sm">{{ money(portfolioCash) }}</span>
+        </div>
+        <div>
+          <span class="stat-label">{{ t('Market value') }}</span>
+          <span class="stat-value-sm">{{ money(portfolioMarketValue) }}</span>
+        </div>
+        <div>
+          <span class="stat-label">{{ t('Positions') }}</span>
+          <span class="stat-value-sm">{{ portfolioPositions }}</span>
+        </div>
+      </div>
+      <div v-if="allocation.length" class="alloc">
+        <div v-for="row in allocation" :key="row.account_id" class="alloc-row">
+          <button class="link-btn alloc-name" @click="props.openAccount(row.account_id)">{{ row.name }}</button>
+          <div class="alloc-bar"><div :style="{ width: `${row.share}%`, background: row.color }"></div></div>
+          <span class="alloc-pct">{{ row.share.toFixed(1) }}%</span>
+          <span class="mono alloc-val">{{ money(row.equity) }}</span>
+        </div>
+      </div>
+      <div v-else class="empty">{{ t('No accounts in this mode.') }}</div>
     </div>
 
     <div class="kpi-grid">
@@ -171,6 +241,16 @@ const statusClass = (status: string) =>
 </template>
 
 <style scoped>
+.portfolio-card { margin-bottom: 10px; }
+.portfolio-stats { display: flex; gap: 26px; flex-wrap: wrap; padding: 8px 0 10px; border-bottom: 1px solid var(--border); }
+.portfolio-stats > div { display: flex; flex-direction: column; gap: 2px; }
+.alloc { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.alloc-row { display: flex; align-items: center; gap: 8px; }
+.alloc-name { width: 150px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alloc-bar { flex: 1; height: 7px; border-radius: 4px; background: var(--bg); overflow: hidden; }
+.alloc-bar > div { height: 100%; border-radius: 4px; }
+.alloc-pct { width: 52px; text-align: right; font-size: 10px; color: var(--text2); }
+.alloc-val { width: 90px; text-align: right; font-size: 10px; }
 .operations { display: flex; flex-direction: column; gap: 12px; }
 .ops-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .ops-title { margin: 0; font-size: 16px; }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { t, useI18n, type Locale } from '../i18n'
+import { t, useI18n } from '../i18n'
 import { systemApi } from '../services/system'
 import { formatApiError } from '../services/client'
 import { useToast } from '../stores/toast'
@@ -10,11 +10,6 @@ import type { ResourceUsage, SystemInfo } from '../types'
 
 const { addToast } = useToast()
 const { locale, setLocale, availableLocales } = useI18n()
-
-function onLocaleChange(event: Event) {
-  setLocale((event.target as HTMLSelectElement).value as Locale)
-}
-
 const PAGE_TITLES: Record<string, string> = {
   general: 'General',
   factor: 'Factor defaults',
@@ -30,7 +25,7 @@ const TABS = [
 
 const view = computed(() => {
   const raw = String(route.query.view || '')
-  if (raw === 'factor' || raw === 'system') return raw
+  if (raw === 'general' || raw === 'factor' || raw === 'system') return raw
   const legacy = String(route.query.tab || '')
   if (legacy === 'factor' || legacy === 'system') return legacy
   return 'general'
@@ -208,14 +203,6 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2>{{ t(pageTitle) }}</h2>
-        <span class="sub">{{ t('Registry configuration and system health') }}</span>
-      </div>
-
-    </div>
-
     <div v-if="loadError" class="app-error-banner">
       <span>{{ loadError }}</span>
       <button class="btn btn-xs" @click="loadSettings">{{ t('Retry') }}</button>
@@ -276,23 +263,30 @@ onMounted(async () => {
     </div>
     </template>
 
-    <div v-if="view === 'general'" class="card">
-      <div class="detail-head">
-        <div>
-          <h3>{{ t('General') }}</h3>
-          <span class="sub">{{ t('Interface preferences for this browser') }}</span>
+    <template v-else-if="view === 'general'">
+      <div class="card general-card">
+        <h3>{{ t('Interface language') }}</h3>
+        <p class="note">{{ t('Applies to this browser and is stored locally.') }}</p>
+        <div class="lang-options" role="radiogroup" :aria-label="t('Interface language')">
+          <button
+            v-for="item in availableLocales"
+            :key="item.key"
+            class="lang-option"
+            :class="{ active: locale === item.key }"
+            role="radio"
+            :aria-checked="locale === item.key"
+            @click="setLocale(item.key)"
+          >
+            <span class="lang-name">{{ item.label }}</span>
+            <span class="lang-code">{{ item.key === 'zh' ? 'ZH' : 'EN' }}</span>
+          </button>
         </div>
       </div>
-      <label class="lang-control">
-        <span>{{ t('Language') }}</span>
-        <select class="select-sm" :value="locale" @change="onLocaleChange">
-          <option v-for="item in availableLocales" :key="item.key" :value="item.key">{{ item.label }}</option>
-        </select>
-      </label>
-    </div>
+    </template>
 
+    <template v-else>
     <!-- ── Settings tabs ── -->
-    <div v-if="view !== 'general'" class="card">
+    <div class="card">
       <div class="tab-bar">
         <button
           v-for="tab in TABS"
@@ -384,12 +378,44 @@ onMounted(async () => {
         </p>
       </div>
     </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
 .page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
 .lang-control { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); }
+.general-card { max-width: 620px; }
+.lang-options { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.lang-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 170px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.lang-option:hover { background: var(--hover); }
+.lang-option.active {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.lang-name { flex: 1; font-size: 13px; font-weight: 600; }
+.lang-code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+}
+.lang-option.active .lang-code { background: rgba(59, 130, 246, 0.14); color: var(--primary); }
 .health-banner { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
 .banner-text { flex: 1; font-size: 12px; color: var(--text2); }
 .save-btn { margin-left: auto; }

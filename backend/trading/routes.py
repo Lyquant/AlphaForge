@@ -72,6 +72,7 @@ class AccountBody(BaseModel):
     max_order_value: float = 100_000.0
     max_positions: int = 20
     broker_id: str = ""
+    quote_feed_id: str = ""
 
 
 class AccountUpdate(BaseModel):
@@ -84,11 +85,10 @@ class AccountUpdate(BaseModel):
     max_order_value: float | None = None
     max_positions: int | None = None
     broker_id: str | None = None
+    quote_feed_id: str | None = None
 
 
-def _resolve_scope(
-    market: str, strategy_id: str, instance_id: str
-) -> tuple[str, str]:
+def _resolve_scope(market: str, strategy_id: str, instance_id: str) -> tuple[str, str]:
     """Derive and validate the account's market/strategy against its instance.
 
     An instance pins the strategy source and the market; a bare strategy pins
@@ -173,6 +173,7 @@ def create_account(body: AccountBody):
             max_order_value=body.max_order_value,
             max_positions=body.max_positions,
             broker_id=body.broker_id,
+            quote_feed_id=body.quote_feed_id,
         )
     except TradingError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -199,7 +200,9 @@ def update_account(account_id: str, body: AccountUpdate):
     if not account:
         raise HTTPException(status_code=404, detail=f"unknown account '{account_id}'")
     if body.status and body.status not in service.ACCOUNT_STATUSES:
-        raise HTTPException(status_code=400, detail=f"status must be one of {list(service.ACCOUNT_STATUSES)}")
+        raise HTTPException(
+            status_code=400, detail=f"status must be one of {list(service.ACCOUNT_STATUSES)}"
+        )
     market = body.market
     strategy_id = body.strategy_id
     if body.market is not None or body.strategy_id is not None or body.instance_id is not None:
@@ -224,6 +227,7 @@ def update_account(account_id: str, body: AccountUpdate):
         max_order_value=body.max_order_value,
         max_positions=body.max_positions,
         broker_id=body.broker_id,
+        quote_feed_id=body.quote_feed_id,
     )
     if body.status:
         service.audit(account_id, f"account_{body.status}", {})
@@ -241,16 +245,20 @@ def account_statement(account_id: str):
     writer.writerow(["time", "kind", "symbol", "side", "quantity", "price", "fee", "cash_flow"])
     for row in service.statement_rows(account_id):
         stamp = row.get("at")
-        writer.writerow([
-            stamp.isoformat() if stamp is not None and hasattr(stamp, "isoformat") else (stamp or ""),
-            row.get("kind") or "",
-            row.get("symbol") or "",
-            row.get("side") or "",
-            row.get("quantity") if row.get("quantity") is not None else "",
-            row.get("price") if row.get("price") is not None else "",
-            row.get("fee") or 0,
-            round(float(row.get("cash_flow") or 0.0), 6),
-        ])
+        writer.writerow(
+            [
+                stamp.isoformat()
+                if stamp is not None and hasattr(stamp, "isoformat")
+                else (stamp or ""),
+                row.get("kind") or "",
+                row.get("symbol") or "",
+                row.get("side") or "",
+                row.get("quantity") if row.get("quantity") is not None else "",
+                row.get("price") if row.get("price") is not None else "",
+                row.get("fee") or 0,
+                round(float(row.get("cash_flow") or 0.0), 6),
+            ]
+        )
     return Response(
         buffer.getvalue(),
         media_type="text/csv",
@@ -282,9 +290,7 @@ def run_account(account_id: str, request: Request, sync: bool = False):
     stored_key = f"{account_id}:{key}" if key else ""
     digest = idempotency.request_hash({"account_id": account_id})
     try:
-        claimed, prior = idempotency.claim(
-            project, "trading.run", stored_key, request_hash=digest
-        )
+        claimed, prior = idempotency.claim(project, "trading.run", stored_key, request_hash=digest)
     except idempotency.IdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not claimed:
@@ -437,9 +443,7 @@ def execute_plan(plan_id: str, sync: bool = False):
                 status_code=409,
                 detail=f"plan is {plan['status']}; approve it first",
             )
-        return _enqueue_trade(
-            "plan_execute", {"plan_id": plan_id}, dedupe_key=f"plan:{plan_id}"
-        )
+        return _enqueue_trade("plan_execute", {"plan_id": plan_id}, dedupe_key=f"plan:{plan_id}")
     try:
         return plans.execute_plan(plan_id)
     except plans.PlanError as exc:
@@ -455,9 +459,7 @@ def cancel_plan(plan_id: str):
 
 
 @router.get("/portfolio-plans", dependencies=[Depends(require_scope(SCOPE_READ))])
-def list_portfolio_plans(
-    limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)
-):
+def list_portfolio_plans(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)):
     return {"plans": portfolio_plans.list_plans(limit, offset)}
 
 
@@ -531,20 +533,14 @@ def list_reservations(account_id: str = ""):
 @router.post("/reservations", dependencies=[Depends(require_scope(SCOPE_TRADE))])
 def upsert_reservation(body: ReservationBody):
     return {
-        "reservation": reservations.upsert(
-            body.account_id, body.symbol, body.quantity, body.note
-        )
+        "reservation": reservations.upsert(body.account_id, body.symbol, body.quantity, body.note)
     }
 
 
-@router.delete(
-    "/reservations/{reservation_id}", dependencies=[Depends(require_scope(SCOPE_TRADE))]
-)
+@router.delete("/reservations/{reservation_id}", dependencies=[Depends(require_scope(SCOPE_TRADE))])
 def delete_reservation(reservation_id: str):
     if not reservations.delete(reservation_id):
-        raise HTTPException(
-            status_code=404, detail=f"unknown reservation '{reservation_id}'"
-        )
+        raise HTTPException(status_code=404, detail=f"unknown reservation '{reservation_id}'")
     return {"status": "deleted", "reservation_id": reservation_id}
 
 
@@ -633,9 +629,7 @@ def check_broker(broker_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get(
-    "/brokers/{broker_id}/capabilities", dependencies=[Depends(require_scope(SCOPE_READ))]
-)
+@router.get("/brokers/{broker_id}/capabilities", dependencies=[Depends(require_scope(SCOPE_READ))])
 def broker_capabilities(broker_id: str):
     row = brokers.get_broker(broker_id)
     if not row:
@@ -670,9 +664,7 @@ def cancel_order(order_id: str):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post(
-    "/accounts/{account_id}/orders", dependencies=[Depends(require_scope(SCOPE_TRADE))]
-)
+@router.post("/accounts/{account_id}/orders", dependencies=[Depends(require_scope(SCOPE_TRADE))])
 def submit_manual_order(account_id: str, body: ManualOrderBody):
     try:
         return {
@@ -691,9 +683,7 @@ def submit_manual_order(account_id: str, body: ManualOrderBody):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post(
-    "/accounts/{account_id}/match", dependencies=[Depends(require_scope(SCOPE_TRADE))]
-)
+@router.post("/accounts/{account_id}/match", dependencies=[Depends(require_scope(SCOPE_TRADE))])
 def match_account_orders(account_id: str, sync: bool = False):
     if not sync:
         account = service.get_account(account_id)
@@ -724,14 +714,10 @@ class InstancePlanBody(BaseModel):
     mode: str | None = None
 
 
-@router.post(
-    "/instances/{instance_id}/plan", dependencies=[Depends(require_scope(SCOPE_TRADE))]
-)
+@router.post("/instances/{instance_id}/plan", dependencies=[Depends(require_scope(SCOPE_TRADE))])
 def run_instance_plan(instance_id: str, body: InstancePlanBody | None = None):
     try:
-        return runtime.run_instance_plan(
-            instance_id, mode=(body.mode if body else None)
-        )
+        return runtime.run_instance_plan(instance_id, mode=(body.mode if body else None))
     except (runtime.RuntimeError_, TradingError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -761,9 +747,7 @@ def order_detail(order_id: str):
     if not order:
         raise HTTPException(status_code=404, detail=f"unknown order '{order_id}'")
     matcher.annotate_waiting([order])
-    intent = (
-        service.get_intent(order["intent_id"]) if order.get("intent_id") else None
-    )
+    intent = service.get_intent(order["intent_id"]) if order.get("intent_id") else None
     return {
         "order": order,
         "intent": intent,
@@ -772,9 +756,7 @@ def order_detail(order_id: str):
     }
 
 
-@router.get(
-    "/instances/{instance_id}/positions", dependencies=[Depends(require_scope(SCOPE_READ))]
-)
+@router.get("/instances/{instance_id}/positions", dependencies=[Depends(require_scope(SCOPE_READ))])
 def strategy_positions(instance_id: str):
     return {"positions": service.list_strategy_positions(instance_id)}
 
@@ -786,9 +768,7 @@ def list_audit(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):
-    entries = service.list_audit(
-        account_id, limit=limit, offset=offset, instance_id=instance_id
-    )
+    entries = service.list_audit(account_id, limit=limit, offset=offset, instance_id=instance_id)
     return {
         "audit": entries,
         "total": service.count_audit(account_id, instance_id),

@@ -1,4 +1,13 @@
 export const zh: Record<string, string> = {
+  'Sweep results': '扫描结果',
+  'Best {metric}': '最佳 {metric}',
+  Heatmap: '热力图',
+  Compare: '对比',
+  'Add to comparison': '加入对比',
+  'No runs match this filter.': '没有符合筛选条件的回测。',
+  'Compare the best run in the workbench': '在工作台对比最优回测',
+  '{done} of {total} runs finished · {n} combinations':
+    '已完成 {done} / {total} 次回测 · {n} 个参数组合',
   'Back to all backtests': '← 返回全部回测',
   'All backtests': '全部回测',
   'Parameter grid': '参数网格',

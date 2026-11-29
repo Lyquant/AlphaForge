@@ -60,6 +60,7 @@ def list_runs(
     q: str = "",
     from_date: str = "",
     to_date: str = "",
+    source_version: int | None = None,
 ):
     start = _parse_date(from_date)
     end = _parse_date(to_date)
@@ -72,6 +73,7 @@ def list_runs(
         q=q,
         date_from=start,
         date_to=end,
+        source_version=source_version,
     )
     total = runner.count_runs(
         strategy_id,
@@ -80,6 +82,7 @@ def list_runs(
         q=q,
         date_from=start,
         date_to=end,
+        source_version=source_version,
     )
     return {
         "runs": runs,
@@ -116,6 +119,8 @@ def start_run(body: RunRequest, request: Request):
             end_date=_parse_date(body.end_date),
             name=body.name,
             initial_cash=body.initial_cash,
+            origin="ui",
+            actor="" if project == "anonymous" else project,
         )
     except StrategyError as exc:
         idempotency.release(project, "backtest.run", stored_key)
@@ -132,8 +137,9 @@ def start_run(body: RunRequest, request: Request):
 
 
 @router.post("/batch", dependencies=[Depends(require_scope(SCOPE_BACKTEST_RUN))])
-def start_batch(body: BatchRequest):
+def start_batch(body: BatchRequest, request: Request):
     """Queue one backtest per parameter-grid combination."""
+    actor = request_identity(request).project_name or ""
     try:
         result = runner.enqueue_batch(
             body.strategy_id,
@@ -143,7 +149,9 @@ def start_batch(body: BatchRequest):
             end_date=_parse_date(body.end_date),
             name=body.name,
             initial_cash=body.initial_cash,
-            max_runs=max(1, min(500, int(body.max_runs))),
+            max_runs=max(1, min(runner.BATCH_MAX_RUNS, int(body.max_runs))),
+            origin="ui",
+            actor=actor,
         )
     except StrategyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -157,11 +165,16 @@ def list_batches(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge
 
 
 @router.get("/batches/{batch_id}", dependencies=[Depends(require_scope(SCOPE_READ))])
-def get_batch(batch_id: str):
+def get_batch(batch_id: str, limit: int = Query(2000, ge=1, le=5000)):
+    """Batch detail plus every run, with the grid keys the results table needs."""
     batch = jobs.get_batch(batch_id)
     if not batch:
         raise HTTPException(status_code=404, detail=f"unknown batch '{batch_id}'")
-    batch["runs"] = runner.list_runs(limit=500, batch_id=batch_id)
+    runs = runner.list_batch_runs(batch_id, limit)
+    batch["runs"] = runs
+    batch["param_keys"] = sorted(
+        {str(key) for run in runs for key in (run.get("params") or {})}
+    )
     return batch
 
 

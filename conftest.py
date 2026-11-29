@@ -17,6 +17,8 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["SEED_DEFAULT_QUOTE_FEEDS"] = "false"
 os.environ["SEED_DEFAULT_HISTORY_FEEDS"] = "false"
 os.environ["INDICATOR_ALERT_SCHEDULER_SECONDS"] = "0"
+os.environ["AGENT_SCHEDULER_SECONDS"] = "0"
+os.environ["AGENT_MEMORY_EXTRACT"] = "false"
 os.environ["RETENTION_ENABLED"] = "false"
 
 _db_name = urlparse(TEST_DATABASE_URL).path.lstrip("/")
@@ -26,7 +28,7 @@ if not _db_name.endswith("_test"):
     )
 
 _TRUNCATE_TABLES = (
-    "compute_job_logs, compute_jobs, universe_membership, "
+    "compute_job_logs, compute_jobs, job_batches, universe_membership, "
     "data_sync_state, data_sync_runs, "
     "factor_analysis_cache, factor_ic_timeseries, factor_ic_metrics, factor_change_log, factor_alerts, "
     "factor_monitoring_log, monitoring_schedules, factor_filter_presets, "
@@ -34,13 +36,16 @@ _TRUNCATE_TABLES = (
     "factor_registry, system_settings, api_tokens, "
     "strategy_portfolio_members, strategy_portfolios, backtest_equity, backtest_trades, backtest_runs, "
     "trade_orders, trade_positions, trade_audit, trade_accounts, strategies, broker_accounts, "
-    "market_bars, market_instruments, market_universes, quote_feeds, history_feeds, custom_indicators, "
+    "market_bars, market_instruments, instrument_rules, market_universes, quote_feeds, history_feeds, custom_indicators, "
     "strategy_source_versions, strategy_logs, strategy_notifications, "
     "strategy_equity_snapshots, watchlist, indicator_alerts, indicator_alert_events, "
     "rebalance_plans, idempotency_keys, position_reservations, event_log, "
     "worker_heartbeats, rate_limit_counters, "
     "strategy_instances, trade_order_intents, trade_fills, strategy_positions, "
-    "custom_indicator_versions, rebalance_plan_orders"
+    "custom_indicator_versions, rebalance_plan_orders, "
+    "agent_steps, agent_turns, agent_threads, "
+    "agent_memories, agent_definitions, agent_definition_versions, agent_settings, "
+    "agent_models, agent_skills, agent_documents, agent_embeddings, agent_triggers"
 )
 
 

@@ -11,14 +11,12 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
-from backend.backtest.engine import affordable_quantity
 from backend.core import activity, events
 from backend.core.db import execute, execute_one, query, transaction
 from backend.markets import bars as market_bars
-from backend.markets import spec as market_spec
 from backend.markets.errors import MarketDataError
 from backend.strategies import service as strategy_service
-from backend.trading import reservations, service, snapshots
+from backend.trading import execution, reservations, service, snapshots
 
 MODES = ("notify_only", "paper", "paper_pending")
 
@@ -45,85 +43,35 @@ def _plan_orders(account: dict, spec, target: dict, day) -> tuple[list[dict], fl
     from backend.trading.runner import _bars
 
     market = account.get("market") or spec.market
-    positions = {p["symbol"]: p for p in service.list_positions(account["account_id"])}
-    symbols = sorted(set(target) | set(positions))
+    account_id = account["account_id"]
+    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
+    symbols = sorted(set(target.keys()) | set(positions))
     bars = _bars(market, day, symbols)
-    rules = market_spec.get_market(market)
-
-    equity = float(account["cash"])
-    for symbol, position in positions.items():
-        bar = bars.get(symbol)
-        price = bar.close if bar and bar.close == bar.close else position["last_price"]
-        equity += float(position["shares"]) * float(price or 0.0)
-    max_order_value = float(account.get("max_order_value") or 0.0)
-    max_positions = int(account.get("max_positions") or 20)
-
-    orders: list[dict] = []
-    tradable = 0
-    for symbol, position in positions.items():
-        price = position["last_price"]
-        bar = bars.get(symbol)
-        if bar and bar.close == bar.close:
-            price = bar.close
-        if not price:
-            continue
-        weight = float(target.get(symbol, 0.0))
-        desired = _round_qty(equity * weight / float(price), rules.lot_size, rules.fractional)
-        quantity = float(position["shares"]) - desired
-        reserved = reservations.reserved_qty(account["account_id"], symbol)
-        if reserved > 0:
-            quantity = min(quantity, max(0.0, float(position["shares"]) - reserved))
-        if max_order_value > 0:
-            quantity = min(
-                quantity,
-                _round_qty(max_order_value / float(price), rules.lot_size, rules.fractional),
-            )
-        if quantity > 0:
-            orders.append(
-                {
-                    "market": market,
-                    "symbol": symbol,
-                    "side": "sell",
-                    "shares": quantity,
-                    "price": float(price),
-                    "target_weight": weight,
-                }
-            )
-    slots = max(0, max_positions - len(positions))
-    for symbol, weight in sorted(target.items(), key=lambda item: float(item[1]), reverse=True):
-        if weight <= 0:
-            continue
-        bar = bars.get(symbol)
-        if not bar or bar.close != bar.close:
-            continue
-        tradable += 1
-        current = positions.get(symbol)
-        if current is None and slots <= 0:
-            continue
-        desired = _round_qty(
-            equity * float(weight) / float(bar.close), rules.lot_size, rules.fractional
-        )
-        quantity = desired - (float(current["shares"]) if current else 0.0)
-        if max_order_value > 0:
-            quantity = min(
-                quantity,
-                _round_qty(
-                    max_order_value / float(bar.close), rules.lot_size, rules.fractional
-                ),
-            )
-        if quantity > 0:
-            if current is None:
-                slots -= 1
-            orders.append(
-                {
-                    "market": market,
-                    "symbol": symbol,
-                    "side": "buy",
-                    "shares": quantity,
-                    "price": float(bar.close),
-                    "target_weight": float(weight),
-                }
-            )
+    ruleset = execution.ruleset_for(account, symbols)
+    prices = execution.price_map(positions, bars)
+    net_buys = service.same_day_net_buys(account_id, day)
+    locked = {
+        symbol: value
+        for symbol, value in net_buys.items()
+        if value > 0 and ruleset.for_symbol(symbol).t_plus_one
+    }
+    orders, equity = execution.build_orders(
+        target=target,
+        bars=bars,
+        ruleset=ruleset,
+        positions=positions,
+        cash=float(account["cash"]),
+        prices=prices,
+        cost_model=spec.cost_model,
+        allow_short=bool(spec.constraints.allow_short),
+        max_positions=int(account.get("max_positions") or 20),
+        max_order_value=float(account.get("max_order_value") or 0.0),
+        reserved_qty=lambda symbol: reservations.reserved_qty(account_id, symbol),
+        t_plus_one_locked=locked,
+    )
+    tradable = sum(
+        1 for symbol in target if symbol in bars and bars[symbol].close == bars[symbol].close
+    )
     return orders, equity, tradable
 
 
@@ -204,13 +152,11 @@ def create(
         raise PlanError("the strategy produced no weights")
     last = weights.index[-1]
     if require_rebalance and not strategy_service.is_rebalance_day(spec, signal.panel, last):
-        raise NotRebalanceDay(
-            f"{str(last)[:10]} is not a {spec.rebalance} rebalance date"
-        )
+        raise NotRebalanceDay(f"{str(last)[:10]} is not a {spec.rebalance} rebalance date")
     target = {
         str(symbol): float(weight)
         for symbol, weight in weights.loc[last].items()
-        if float(weight) > 0
+        if abs(float(weight)) > 1e-12
     }
     if not target:
         raise PlanError("the strategy produced no target holdings on the latest bar")
@@ -398,7 +344,7 @@ def approve(plan_id: str) -> dict:
 
 def _execute_stored_orders(account: dict, plan: dict) -> dict:
     """Place the orders recorded at plan time, re-checking current guards."""
-    from backend.trading.runner import _bars, _round_qty
+    from backend.trading.runner import _bars
 
     account_id = account["account_id"]
     market = account.get("market") or "cn_a"
@@ -411,19 +357,11 @@ def _execute_stored_orders(account: dict, plan: dict) -> dict:
         spec, _version = instances.resolve_spec(instance_id)
     else:
         spec = strategy_service.load_spec(plan["strategy_id"])
-    rules = market_spec.get_market(market)
-    net_buys_today = (
-        service.same_day_net_buys(account_id, day) if rules.t_plus_one else {}
-    )
-    bars = _bars(market, day, sorted({str(o.get("symbol")) for o in orders}))
-    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
-    cash = float(account["cash"])
-    max_order_value = float(account["max_order_value"])
-    max_positions = int(account["max_positions"])
-    slippage = spec.cost_model.slippage_bps / 10_000.0
-    filled: list[dict] = []
+    symbols = sorted({str(order.get("symbol")) for order in orders if order.get("symbol")})
+    bars = _bars(market, day, symbols)
+    ruleset = execution.ruleset_for(account, symbols)
 
-    def fill_order(order: dict, side: str, quantity: float, price: float, cost: float) -> None:
+    def record(order: dict, side: str, quantity: float, price: float, fee: float) -> None:
         intent = service.create_intent(
             instance_id=instance_id,
             account_id=account_id,
@@ -446,178 +384,72 @@ def _execute_stored_orders(account: dict, plan: dict) -> dict:
             shares=quantity,
             price=price,
             reason="plan",
+            multiplier=float(order.get("multiplier") or 1.0),
+            position_effect=str(order.get("position_effect") or ""),
         )
         from backend.trading.adapters import adapter_for
 
-        adapter_for(account).fill(order_id, quantity=quantity, price=price, fee=cost)
+        adapter_for(account).fill(order_id, quantity=quantity, price=price, fee=fee)
         execute(
             "UPDATE rebalance_plan_orders SET status='filled', order_id=%s, "
             "actual_quantity=%s, actual_price=%s, updated_at=NOW() "
             "WHERE plan_id=%s AND seq=%s",
             (order_id, quantity, price, plan["plan_id"], int(order.get("seq") or 0)),
         )
+        if instance_id:
+            position = service.get_position(account_id, market, str(order["symbol"]))
+            if position:
+                service.sync_strategy_position(
+                    instance_id,
+                    str(order["symbol"]),
+                    size=float(position["shares"]),
+                    entry_price=float(position["avg_cost"]),
+                    current_price=price,
+                )
+            else:
+                service.remove_strategy_position(instance_id, str(order["symbol"]))
 
-    def skip(order: dict, reason: str) -> None:
+    def skipped(order: dict, reason: str) -> None:
         execute(
             "UPDATE rebalance_plan_orders SET status='skipped', error=%s, updated_at=NOW() "
             "WHERE plan_id=%s AND seq=%s",
             (reason, plan["plan_id"], int(order.get("seq") or 0)),
         )
 
-    for order in orders:
-        if str(order.get("side")) != "sell":
-            continue
-        symbol = str(order.get("symbol") or "")
-        position = positions.get(symbol)
-        bar = bars.get(symbol)
-        if not position or not bar or bar.close != bar.close:
-            skip(order, "no position or price")
-            continue
-        if bar.suspended or bar.limit_down:
-            service.audit(account_id, "order_skipped", {"reason": "not tradable"}, symbol, market)
-            skip(order, "not tradable")
-            continue
-        reserved = reservations.reserved_qty(account_id, symbol)
-        quantity = min(
-            float(order.get("shares") or 0.0),
-            max(0.0, float(position["shares"]) - reserved),
-            _round_qty(
-                max_order_value / float(bar.close), rules.lot_size, rules.fractional
-            ),
-        )
-        if rules.t_plus_one:
-            locked = max(0.0, net_buys_today.get(symbol, 0.0))
-            quantity = min(quantity, max(0.0, float(position["shares"]) - locked))
-        if quantity <= 0:
-            skip(order, "no quantity")
-            continue
-        price = float(bar.close) * (1.0 - slippage)
-        amount = quantity * price
-        cost = spec.cost_model.sell_cost(amount)
-        cash += amount - cost
-        remaining = float(position["shares"]) - quantity
-        if remaining > 0:
-            service.set_position(
-                account_id, market, symbol, remaining, position["avg_cost"], price
-            )
-            position["shares"] = remaining
-            position["last_price"] = price
-        else:
-            service.remove_position(account_id, market, symbol)
-            positions.pop(symbol, None)
-        fill_order(order, "sell", quantity, price, cost)
-        if instance_id:
-            if remaining > 0:
-                service.sync_strategy_position(
-                    instance_id,
-                    symbol,
-                    size=remaining,
-                    entry_price=float(position["avg_cost"]),
-                    current_price=price,
-                )
-            else:
-                service.remove_strategy_position(instance_id, symbol)
-        service.audit(account_id, "sell", {"shares": quantity, "price": price, "cost": cost}, symbol, market)
-        filled.append({"symbol": symbol, "side": "sell", "shares": quantity, "price": price})
-
-    existing = len(positions)
-    for order in orders:
-        if str(order.get("side")) != "buy":
-            continue
-        symbol = str(order.get("symbol") or "")
-        bar = bars.get(symbol)
-        if not bar or bar.close != bar.close:
-            skip(order, "no price")
-            continue
-        if bar.suspended or bar.limit_up:
-            service.audit(account_id, "order_skipped", {"reason": "not tradable"}, symbol, market)
-            skip(order, "not tradable")
-            continue
-        if existing >= max_positions and symbol not in positions:
-            service.audit(account_id, "order_skipped", {"reason": "max positions"}, symbol, market)
-            skip(order, "max positions")
-            continue
-        price = float(bar.close)
-        fill_price = price * (1.0 + slippage)
-        affordable = affordable_quantity(
-            cash, fill_price, rules.lot_size, rules.fractional, spec.cost_model
-        )
-        capped = _round_qty(max_order_value / fill_price, rules.lot_size, rules.fractional)
-        quantity = min(float(order.get("shares") or 0.0), affordable, capped)
-        if quantity <= 0:
-            skip(order, "no quantity")
-            continue
-        amount = quantity * fill_price
-        cost = spec.cost_model.buy_cost(amount)
-        cash -= amount + cost
-        current = positions.get(symbol)
-        if current:
-            new_shares = float(current["shares"]) + quantity
-            avg = (float(current["avg_cost"]) * float(current["shares"]) + amount + cost) / new_shares
-            service.set_position(account_id, market, symbol, new_shares, avg, price)
-            current["shares"] = new_shares
-            current["avg_cost"] = avg
-            current["last_price"] = price
-        else:
-            service.set_position(account_id, market, symbol, quantity, (amount + cost) / quantity, price)
-            positions[symbol] = {
-                "symbol": symbol,
-                "shares": quantity,
-                "avg_cost": (amount + cost) / quantity,
-                "last_price": price,
-            }
-            existing += 1
-        if instance_id:
-            service.sync_strategy_position(
-                instance_id,
-                symbol,
-                size=float(positions[symbol]["shares"]),
-                entry_price=float(positions[symbol]["avg_cost"]),
-                current_price=price,
-            )
-        fill_order(order, "buy", quantity, fill_price, cost)
-        service.audit(account_id, "buy", {"shares": quantity, "price": fill_price, "cost": cost}, symbol, market)
-        filled.append({"symbol": symbol, "side": "buy", "shares": quantity, "price": fill_price})
-
-    service.update_account(account_id, cash=cash)
-    marks = market_bars.raw_bars(
-        market, day, [str(p["symbol"]) for p in positions.values()]
+    result = execution.execute_orders(
+        account=account,
+        orders=orders,
+        bars=bars,
+        ruleset=ruleset,
+        cost_model=spec.cost_model,
+        day=day,
+        record=record,
+        on_skipped=skipped,
     )
-    from backend.markets import quotes
-
-    live = quotes.snapshot(market, [str(p["symbol"]) for p in positions.values()])
-    for position in positions.values():
-        symbol = str(position["symbol"])
-        mark = marks.get(symbol)
-        quote = live.get(symbol) or {}
-        mark_price = quote.get("price")
-        if mark_price is not None and float(mark_price) <= 0:
-            mark_price = None
-        if mark_price is None and mark is not None and mark.close == mark.close:
-            mark_price = float(mark.close)
-        if mark_price is not None:
-            position["last_price"] = float(mark_price)
+    cash = float(result["cash"])
+    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
+    prices = execution.price_map(positions, bars)
+    for symbol, position in positions.items():
+        if symbol in prices:
             service.set_position(
                 account_id,
                 market,
                 symbol,
                 float(position["shares"]),
                 float(position["avg_cost"]),
-                float(mark_price),
+                prices[symbol],
             )
-    market_value = sum(
-        float(p["shares"]) * float(p.get("last_price") or 0.0) for p in positions.values()
-    )
-    equity = cash + market_value
+    summary = execution.summarize(positions, cash, prices, ruleset)
     snapshots.record(
         account_id,
         day,
-        equity=equity,
+        equity=summary.equity,
         cash=cash,
-        market_value=market_value,
+        market_value=summary.market_value,
+        margin_used=summary.margin_used,
         instance_id=instance_id,
     )
-    return {"orders": filled, "cash": cash, "equity": equity}
+    return {"orders": result["filled"], "cash": cash, "equity": summary.equity}
 
 
 def _submit_stored_orders(account: dict, plan: dict) -> list[dict]:
@@ -653,6 +485,8 @@ def _submit_stored_orders(account: dict, plan: dict) -> list[dict]:
             shares=quantity,
             order_type="market",
             reason="plan",
+            multiplier=float(order.get("multiplier") or 1.0),
+            position_effect=str(order.get("position_effect") or ""),
         )
         execute(
             "UPDATE rebalance_plan_orders SET status='submitted', order_id=%s, "
@@ -691,9 +525,7 @@ def execute_plan(plan_id: str) -> dict:
         if not account:
             raise PlanError(f"unknown account '{claimed['account_id']}'")
         if account["status"] != "active":
-            raise PlanError(
-                f"account is {account['status']}; resume it before executing plans"
-            )
+            raise PlanError(f"account is {account['status']}; resume it before executing plans")
         final_status = "executed"
         if claimed["execution_mode"] in ("paper", "paper_pending"):
             if claimed["execution_mode"] == "paper":

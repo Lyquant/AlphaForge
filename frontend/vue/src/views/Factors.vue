@@ -10,18 +10,19 @@ import { useFactorStore } from '../stores/factors'
 import { useResearchStore } from '../stores/research'
 import { useMarketsStore } from '../stores/markets'
 import { useToast } from '../stores/toast'
-import { usePolling } from '../composables'
+import { useLastEntity, onRealtime } from '../composables'
 import { t } from '../i18n'
 import AfModal from '../components/AfModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import FactorOverview from '../components/factors/FactorOverview.vue'
 import FactorAnalysis from '../components/factors/FactorAnalysis.vue'
 import FactorHealthPanel from '../components/factors/FactorHealthPanel.vue'
-import FactorLibrary from '../components/factors/FactorLibrary.vue'
 import FactorPools from '../components/factors/FactorPools.vue'
+import FactorBrowser from '../components/factors/FactorBrowser.vue'
 import FactorMining from '../components/factors/FactorMining.vue'
 import FactorCreateModal from '../components/factors/FactorCreateModal.vue'
 import FactorEditModal from '../components/factors/FactorEditModal.vue'
+import WorkbenchLayout from '../components/WorkbenchLayout.vue'
 import type {
   AlertRow,
   AnalysisResult,
@@ -39,6 +40,9 @@ const marketsStore = useMarketsStore()
 const { addToast } = useToast()
 const route = useRoute()
 const router = useRouter()
+const { last: lastFactor, remember: rememberFactor, clear: clearLastFactor } = useLastEntity('factor')
+
+let autoSelectDone = false
 
 const view = computed(() => {
   const raw = String(route.query.view || '')
@@ -49,7 +53,8 @@ const universes = computed(() => marketsStore.universesFor(market.value).map(ite
 
 const detailTab = computed(() => {
   const tab = String(route.query.tab || '')
-  return tab === 'analysis' || tab === 'health' ? tab : 'overview'
+  if (tab === 'overview' || tab === 'health' || tab === 'activity') return tab
+  return 'analysis'
 })
 
 type SortKey = 'ic_mean' | 'ic_ir' | 'ic_positive_ratio' | 'factor' | 'category'
@@ -127,7 +132,7 @@ const sortDir = ref<SortDir>(initialView.sortDir)
  *  for the selected pool), but the IC columns must never mix pools. */
 let listTimer: ReturnType<typeof setTimeout> | null = null
 function refreshList() {
-  void store.refresh(market.value, universe.value, {
+  return store.refresh(market.value, universe.value, {
     limit: pageSize.value,
     offset: (page.value - 1) * pageSize.value,
     sort_by: sortKey.value,
@@ -286,6 +291,9 @@ function writeViewQuery() {
   const next: LocationQueryRaw = { ...route.query }
   for (const key of VIEW_KEYS) delete next[key]
   Object.assign(next, currentViewQuery())
+  // A filter/page write can race the detail's own router.replace; keep the
+  // selection rather than dropping the canvas back to its empty state.
+  if (selected.value && !next.factor) next.factor = selected.value
   if (sameViewQuery(next, route.query)) return
   void router.replace({ query: next })
 }
@@ -436,6 +444,7 @@ const decay = ref<DecayPoint[]>([])
 const detailLoading = ref(false)
 const detailError = ref('')
 const detailMeta = ref<FactorRow | null>(null)
+const batchId = computed(() => String((detailMeta.value as any)?.batch_id || ''))
 
 interface ChangeLogEntry {
   id: number
@@ -449,6 +458,7 @@ const changeLog = ref<ChangeLogEntry[]>([])
 
 // Health state
 const healthRow = ref<HealthOverviewRow | null>(null)
+const healthByName = ref<Record<string, HealthOverviewRow>>({})
 const healthIcSeries = ref<IcSeriesPoint[]>([])
 const healthHistory = ref<MonitoringHistoryRow[]>([])
 const healthAlerts = ref<AlertRow[]>([])
@@ -460,10 +470,25 @@ let decayChart: echarts.ECharts | null = null
 let lsChart: echarts.ECharts | null = null
 let healthChart: echarts.ECharts | null = null
 
+async function loadHealthOverview() {
+  try {
+    const res = (await factorsApi.monitoringOverview(
+      market.value,
+      universe.value,
+    )) as unknown as { factors?: HealthOverviewRow[] }
+    const map: Record<string, HealthOverviewRow> = {}
+    for (const row of res.factors || []) map[row.factor_name] = row
+    healthByName.value = map
+  } catch {
+    healthByName.value = {}
+  }
+}
+
 async function openDetail(name: string) {
   selected.value = name
+  rememberFactor(name)
   if (String(route.query.factor || '') !== name) {
-    void router.push({ query: { ...route.query, factor: name } })
+    void router.replace({ query: { ...route.query, factor: name } })
   }
   analysis.value = null
   decay.value = []
@@ -496,6 +521,9 @@ async function openDetail(name: string) {
   }
   if (overviewR.status === 'fulfilled') {
     const list = overviewR.value.factors || []
+    const map: Record<string, HealthOverviewRow> = {}
+    for (const row of list) map[row.factor_name] = row
+    healthByName.value = map
     healthRow.value = list.find(r =>
       r.factor_name === name && r.market === market.value && (r.universe || '') === universe.value,
     ) ?? list.find(r => r.factor_name === name) ?? null
@@ -538,6 +566,7 @@ async function openDetail(name: string) {
 
 function closeDetail() {
   document.title = `${t('Factor library')} · AlphaForge`
+  clearLastFactor()
   selected.value = null
   analysis.value = null
   healthRow.value = null
@@ -548,7 +577,7 @@ function closeDetail() {
   void router.replace({ query })
 }
 
-function setDetailTab(tab: 'overview' | 'analysis' | 'health') {
+function setDetailTab(tab: 'overview' | 'analysis' | 'health' | 'activity') {
   if (!selected.value) return
   void router.replace({ query: { ...route.query, factor: selected.value, tab } })
 }
@@ -566,10 +595,6 @@ function createStrategyFromFactor() {
       interval: interval.value,
     },
   })
-}
-
-function openHealth(name: string) {
-  void router.push({ path: '/factors/health', query: { factor: name, market: market.value, universe: universe.value } })
 }
 
 async function ackAlert(al: AlertRow) {
@@ -742,21 +767,38 @@ const computeBusy = ref(false)
 
 const computeRunning = computed(() => progress.value?.status === 'running' || progress.value?.status === 'queued')
 
-const { start: startPolling, stop: stopPolling } = usePolling(async () => {
+// A factor compute is a job like any other: the backend pushes its transitions,
+// so the bar tracks the event instead of polling /compute/progress.
+async function pollProgressOnce() {
   try {
     const p = (await factorsApi.computeProgress()) as unknown as ComputeState
     progress.value = p
     if (p.status !== 'running' && p.status !== 'queued') {
-      stopPolling()
       computeBusy.value = false
       await refreshList()
-        if (selected.value) await openDetail(selected.value)
+      if (selected.value) await openDetail(selected.value)
     }
   } catch {
-    stopPolling()
     computeBusy.value = false
   }
-}, 2000)
+}
+
+const stopComputeWatch = onRealtime('job', event => {
+  if (event.job_type !== 'factor') return
+  if (event.status === 'queued' || event.status === 'running') {
+    computeBusy.value = true
+    void pollProgressOnce()
+    return
+  }
+  void pollProgressOnce()
+})
+onUnmounted(stopComputeWatch)
+function startPolling() {
+  void pollProgressOnce()
+}
+function stopPolling() {
+  /* the subscription lives with the page */
+}
 
 async function refreshProgress() {
   try {
@@ -902,9 +944,19 @@ onMounted(async () => {
   applyView(initialView)
   syncContextQuery()
   await refreshList()
+  void loadHealthOverview()
   await refreshProgress()
   const factor = String(route.query.factor || '')
-  if (factor) await openDetail(factor)
+  if (factor) {
+    autoSelectDone = true
+    await openDetail(factor)
+  } else if (!autoSelectDone && view.value === 'library') {
+    autoSelectDone = true
+    const candidate = [lastFactor.value, rows.value[0]?.factor].find(
+      name => name && rows.value.some(row => row.factor === name),
+    )
+    if (candidate) await openDetail(candidate)
+  }
   if (progress.value?.status === 'running' || progress.value?.status === 'queued') {
     startPolling()
   }
@@ -914,6 +966,7 @@ onMounted(async () => {
 watch([market, universe], () => {
   page.value = 1
   void refreshList()
+  void loadHealthOverview()
   // The detail pane is scoped to the picker; leaving stale IC under a new
   // market/universe would misrepresent what is on screen.
   if (selected.value) void openDetail(selected.value)
@@ -935,6 +988,7 @@ function syncContextQuery() {
   void router.replace({
     query: {
       ...route.query,
+      ...(selected.value ? { factor: selected.value } : {}),
       market: market.value,
       universe: universe.value,
       interval: interval.value,
@@ -950,7 +1004,11 @@ watch(
   (value) => {
     const factor = String(value || '')
     if (factor && factor !== selected.value) void openDetail(factor)
-    if (!factor && selected.value) closeDetail()
+    // Context/filter navigations can carry a query snapshot taken before the
+    // selection was made; restore it instead of dropping the canvas.
+    else if (!factor && selected.value) {
+      void router.replace({ query: { ...route.query, factor: selected.value } })
+    }
   },
 )
 watch(detailTab, async () => {
@@ -1007,7 +1065,7 @@ async function cancelComputeJob(job: JobRow) {
 }
 
 function openJob(id: string) {
-  void router.push({ path: '/tasks', query: { job: id } })
+  void router.push({ path: '/settings/jobs', query: { job: id } })
 }
 
 watch(view, value => {
@@ -1021,90 +1079,148 @@ onUnmounted(() => {
 
 <template>
   <div>
-    <div class="page-header">
-      <div v-if="selected">
-        <h2>{{ selected }}</h2>
-        <span class="sub">{{ t('Expression, IC analysis and health for one factor') }}</span>
-      </div>
-      <div v-else-if="view === 'pools'">
-        <h2>{{ t('Factor pools') }}</h2>
-        <span class="sub">{{ t('A factor set bound to one market and universe') }}</span>
-      </div>
-      <div v-else-if="view === 'mining'">
-        <h2>{{ t('Mining runs') }}</h2>
-        <span class="sub">{{ t('Factor batches pushed by miners') }}</span>
-      </div>
-      <div v-else-if="view === 'screen'">
-        <h2>{{ t('Screener') }}</h2>
-        <span class="sub">{{ t('Rank the universe by a factor or expression') }}</span>
-      </div>
-      <div v-else>
-        <h2>{{ t('Factor library') }}</h2>
-        <span class="sub">{{ t('{n} registered', { n: store.total }) }}</span>
-      </div>
-      <div v-if="view !== 'pools'" class="header-actions">
-        <MarketPicker
-          v-model:market="market"
-          v-model:universe="universe"
-          v-model:interval="interval"
-          compact
-          :disabled="computeRunning"
+    <div v-if="view !== 'library' && view !== 'pools'" class="page-toolbar">
+      <MarketPicker
+        v-model:market="market"
+        v-model:universe="universe"
+        v-model:interval="interval"
+        compact
+        :disabled="computeRunning"
+      />
+    </div>
+
+    <WorkbenchLayout
+      v-if="view === 'library'"
+      browser-label="Factor list"
+      flush
+    >
+      <template #browser>
+        <div class="factor-browser-tools">
+          <MarketPicker
+            v-model:market="market"
+            v-model:universe="universe"
+            v-model:interval="interval"
+            compact
+            :disabled="computeRunning"
+          />
+          <div class="row-actions">
+            <button class="btn btn-xs" :disabled="computeBusy || computeRunning" @click="startCompute()">{{ t('Compute All') }}</button>
+            <button class="btn btn-xs btn-primary" @click="openCreate">{{ t('+ New Factor') }}</button>
+          </div>
+        </div>
+        <FactorBrowser
+          :rows="rows"
+          :total="store.total"
+          :loading="store.loading"
+          :page-count="pageCount"
+          :health="healthByName"
+          :filters="filters"
+          :tiers="TIERS"
+          :sort-key="sortKey"
+          :sort-dir="sortDir"
+          :selected="selected"
+          :fmt-pct="fmtPct"
+          :fmt-num="fmtNum"
+          :ic-class="icClass"
+          :open-detail="openDetail"
+          :on-search-input="onSearchInput"
+          :toggle-array-filter="toggleArrayFilter"
+          :toggle-sort="toggleSort"
+          v-model:page="page"
         />
-        <button v-if="!selected && view === 'library'" class="btn btn-sm" :disabled="computeBusy || computeRunning" @click="startCompute()">{{ t('Compute All') }}</button>
-        <button v-if="!selected && view === 'library'" class="btn btn-primary btn-sm" @click="openCreate">{{ t('+ New Factor') }}</button>
-      </div>
-    </div>
+      </template>
 
-    <div v-if="selected" class="detail-toolbar">
-      <button class="back-link" @click="closeDetail">{{ t('← Back to factor library') }}</button>
-      <div class="row-actions">
-        <button class="btn btn-xs" :disabled="computeBusy" @click="startCompute(selected!)">{{ t('Compute') }}</button>
-        <button class="btn btn-xs" @click="openEdit">{{ t('Edit expression') }}</button>
-      </div>
-    </div>
+      <template #canvas>
+        <!-- Compute progress -->
+        <div v-if="progress && (computeRunning || computeBusy)" class="card compute-bar">
+          <div class="compute-head">
+            <span class="compute-title">{{ t('Computing — {status}', { status: t(progress.status) }) }}</span>
+            <span class="compute-pct">{{ progress.progress }}%</span>
+            <button class="btn btn-xs" @click="cancelCompute">{{ t('Cancel') }}</button>
+          </div>
+          <div class="ic-bar-bg"><div class="ic-bar" :style="{ width: progress.progress + '%', background: 'var(--primary)' }"></div></div>
+          <div v-if="progress.logs?.length" class="compute-log">{{ progress.logs[progress.logs.length - 1].msg }}</div>
+          <div v-if="progress.error" class="compute-err">{{ progress.error }}</div>
+        </div>
 
-    <!-- Compute progress -->
-    <div v-if="progress && (computeRunning || computeBusy)" class="card compute-bar">
-      <div class="compute-head">
-        <span class="compute-title">{{ t('Computing — {status}', { status: t(progress.status) }) }}</span>
-        <span class="compute-pct">{{ progress.progress }}%</span>
-        <button class="btn btn-xs" @click="cancelCompute">{{ t('Cancel') }}</button>
-      </div>
-      <div class="ic-bar-bg"><div class="ic-bar" :style="{ width: progress.progress + '%', background: 'var(--primary)' }"></div></div>
-      <div v-if="progress.logs?.length" class="compute-log">{{ progress.logs[progress.logs.length - 1].msg }}</div>
-      <div v-if="progress.error" class="compute-err">{{ progress.error }}</div>
-    </div>
+        <div v-if="!selected" class="card factor-canvas-empty">
+          <h3>{{ t('Select a factor') }}</h3>
+          <p class="sub">{{ t('Pick a factor from the browser to see its expression, IC analysis and health without leaving the list.') }}</p>
+        </div>
 
-    <!-- ═══ Detail ═══ -->
-    <div v-if="selected" class="factor-detail-stack">
-      <FactorOverview
-        :selected="selected"
-        :detail-meta="detailMeta"
-        :analysis="analysis"
-        :change-log="changeLog"
-        @strategy="createStrategyFromFactor"
-        @tier="(tier) => detailMeta && changeTier(detailMeta as any, tier)"
-      />
+        <template v-else>
+          <div class="card factor-canvas-head">
+            <div class="detail-head">
+              <div>
+                <h3>
+                  {{ selected }}
+                  <span class="badge gray">{{ detailMeta?.category || analysis?.category || '—' }}</span>
+                </h3>
+                <span class="sub mono">{{ detailMeta?.expression || analysis?.formula || '—' }}</span>
+              </div>
+              <div class="row-actions">
+                <button class="btn btn-xs" :disabled="computeBusy" @click="startCompute(selected!)">{{ t('Compute') }}</button>
+                <button class="btn btn-xs" @click="openEdit">{{ t('Edit expression') }}</button>
+                <button class="btn btn-xs" @click="createStrategyFromFactor">{{ t('Create strategy') }}</button>
+              </div>
+            </div>
+            <div class="tab-bar factor-tabs">
+              <button class="tab-btn" :class="{ active: detailTab === 'analysis' }" @click="setDetailTab('analysis')">{{ t('IC analysis') }}</button>
+              <button class="tab-btn" :class="{ active: detailTab === 'overview' }" @click="setDetailTab('overview')">{{ t('Overview') }}</button>
+              <button class="tab-btn" :class="{ active: detailTab === 'health' }" @click="setDetailTab('health')">{{ t('Health') }}</button>
+              <button class="tab-btn" :class="{ active: detailTab === 'activity' }" @click="setDetailTab('activity')">{{ t('Activity') }}</button>
+            </div>
+          </div>
 
-      <FactorAnalysis
-        :analysis="analysis"
-        :loading="detailLoading"
-        :error="detailError"
-      />
+          <FactorOverview
+            v-if="detailTab === 'overview'"
+            :selected="selected"
+            :detail-meta="detailMeta"
+            :analysis="analysis"
+            :change-log="changeLog"
+            @strategy="createStrategyFromFactor"
+            @tier="(tier) => detailMeta && changeTier(detailMeta as any, tier)"
+          />
 
-      <FactorHealthPanel
-        :selected="selected"
-        :health-row="healthRow"
-        :health-loading="healthLoading"
-        :health-checking="healthChecking"
-        :health-ic-series="healthIcSeries"
-        :health-history="healthHistory"
-        :health-alerts="healthAlerts"
-        @check="checkHealth"
-        @open="openHealth(selected!)"
-        @ack="ackAlert"
-      />
-    </div>
+          <FactorAnalysis
+            v-else-if="detailTab === 'analysis'"
+            :analysis="analysis"
+            :loading="detailLoading"
+            :error="detailError"
+          />
+
+          <FactorHealthPanel
+            v-else-if="detailTab === 'health'"
+            :selected="selected"
+            :health-row="healthRow"
+            :health-loading="healthLoading"
+            :health-checking="healthChecking"
+            :health-ic-series="healthIcSeries"
+            :health-history="healthHistory"
+            :health-alerts="healthAlerts"
+            @check="checkHealth"
+            @ack="ackAlert"
+          />
+
+          <div v-else class="card factor-activity">
+            <div class="detail-head">
+              <div>
+                <h3>{{ t('Activity') }}</h3>
+                <span class="sub">{{ changeLog.length }} {{ t('changes') }}</span>
+              </div>
+            </div>
+            <div v-if="!changeLog.length" class="sub">{{ t('No activity yet.') }}</div>
+            <div v-for="entry in changeLog" :key="entry.id" class="fa-row">
+              <div class="fa-top">
+                <span class="fa-type">{{ t(entry.change_type) }}</span>
+                <span class="fa-when mono">{{ String(entry.created_at || '').slice(0, 16).replace('T', ' ') }}</span>
+              </div>
+              <div class="fa-by">{{ entry.changed_by || '—' }}</div>
+            </div>
+          </div>
+        </template>
+      </template>
+    </WorkbenchLayout>
 
     <FactorMining
       v-else-if="view === 'mining'"
@@ -1121,44 +1237,6 @@ onUnmounted(() => {
     />
 
     <FactorPools v-else-if="view === 'pools'" />
-
-    <FactorLibrary
-      v-else-if="view === 'library'"
-      :store="store"
-      :rows="rows"
-      :filters="filters"
-      :author-options="authorOptions"
-      :tiers="TIERS"
-      :sort-key="sortKey"
-      :sort-dir="sortDir"
-      :market="market"
-      :universe="universe"
-      :compute-busy="computeBusy"
-      :page-count="pageCount"
-      :range-start="rangeStart"
-      :range-end="rangeEnd"
-      :ic-class="icClass"
-      :fmt-pct="fmtPct"
-      :fmt-num="fmtNum"
-      :submission-badge="submissionBadge"
-      :on-search-input="onSearchInput"
-      :toggle-array-filter="toggleArrayFilter"
-      :toggle-show-deleted="toggleShowDeleted"
-      :toggle-sort="toggleSort"
-      :open-detail="openDetail"
-      :change-tier="changeTier"
-      :restore-factor="restoreFactor"
-      :start-compute="startCompute"
-      :toggle-status="toggleStatus"
-      :refresh-list="refreshList"
-      :views="savedViews"
-      :on-save-view="saveCurrentView"
-      :on-apply-view="applySavedView"
-      :on-delete-view="deleteSavedView"
-      v-model:page="page"
-      v-model:page-size="pageSize"
-      @delete="deleteTarget = $event"
-    />
 
     <!-- ═══ Create ═══ -->
     <FactorCreateModal
@@ -1191,8 +1269,27 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.factor-detail-stack { display: flex; flex-direction: column; gap: 12px; }
-.detail-toolbar { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 10px; }
+.factor-browser-tools { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.factor-browser-tools :deep(.market-picker) { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.factor-browser-tools :deep(.mp-field) { flex: 1 1 78px; min-width: 0; }
+.factor-browser-tools :deep(.mp-field select) { width: 100%; min-width: 0; }
+.factor-activity { display: flex; flex-direction: column; gap: 8px; }
+.fa-row { border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.fa-top { display: flex; justify-content: space-between; gap: 8px; }
+.fa-type { font-size: 11px; font-weight: 600; }
+.fa-when { font-size: 10px; color: var(--text2); }
+.fa-by { font-size: 10px; color: var(--text2); margin-top: 2px; }
+.factor-canvas-head { padding: 10px 12px; }
+.factor-canvas-head .detail-head { margin-bottom: 4px; }
+.factor-tabs { margin-top: 4px; }
+.factor-canvas-empty { padding: 28px 20px; text-align: center; }
+.factor-context { display: flex; flex-direction: column; gap: 5px; }
+.factor-context .wb-kv .select-sm { max-width: 110px; }
+.wb-title { font-size: 11px; font-weight: 600; margin-bottom: 4px; }
+.wb-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text2); }
+.wb-kv b { color: var(--text); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.wb-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.wb-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .back-link { border: none; background: transparent; color: var(--text2); font-size: 11px; padding: 0; cursor: pointer; }
 .back-link:hover { color: var(--primary); }
 .pager {

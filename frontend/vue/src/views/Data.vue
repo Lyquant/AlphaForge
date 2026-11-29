@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { dataApi } from '../services/data'
+import { onRealtime } from '../composables/useRealtime'
 import { marketsApi } from '../services/markets'
 import type { DataJobRow } from '../services/data'
 import { useToast } from '../stores/toast'
@@ -42,15 +43,6 @@ function closeDataset() {
   void router.replace({ query })
 }
 
-const DATA_TABS = [
-  { key: 'overview', label: 'Overview' },
-  { key: 'datasets', label: 'Datasets' },
-  { key: 'realtime', label: 'Realtime sources' },
-  { key: 'history', label: 'Historical sources' },
-  { key: 'runs', label: 'Sync runs' },
-  { key: 'quality', label: 'Data quality' },
-  { key: 'coverage', label: 'Instrument coverage' },
-]
 
 async function loadQualityCatalog() {
   if (qualityCatalog.value.length) return
@@ -78,12 +70,6 @@ async function loadQuality() {
   } finally {
     qualityLoading.value = false
   }
-}
-
-function setDataView(key: string) {
-  const query: Record<string, any> = { ...route.query, view: key }
-  if (key !== 'datasets') delete query.dataset
-  void router.replace({ path: '/settings/data', query })
 }
 
 function onQualityMarket() {
@@ -150,7 +136,7 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref(false)
 const loaded = ref(false)
-let pollTimer: number | undefined
+let unsubscribeJobs: (() => void) | null = null
 let refreshTimer: number | undefined
 
 const activeJob = computed(() => jobs.value.find((j) => j.status === 'queued' || j.status === 'running'))
@@ -287,23 +273,36 @@ onMounted(async () => {
     await loadQuality()
   }
   if (view.value === 'coverage') await loadQualityCatalog()
-  pollTimer = window.setInterval(pollJobs, 4000)
-  refreshTimer = window.setInterval(loadAll, 30000)
+  unsubscribeJobs = onRealtime('job', onJobEvent)
 })
 
 onUnmounted(() => {
-  if (pollTimer) window.clearInterval(pollTimer)
-  if (refreshTimer) window.clearInterval(refreshTimer)
+  unsubscribeJobs?.()
+  unsubscribeJobs = null
+  if (refreshTimer) window.clearTimeout(refreshTimer)
 })
+
+const DATA_JOB_TYPES = new Set(['sync', 'market_sync', 'all'])
+
+function onJobEvent(event: any) {
+  if (!DATA_JOB_TYPES.has(String(event.job_type || ''))) return
+  // Progress is cheap to reflect; a finished run changes coverage and history,
+  // so reload the panels once it lands (debounced — a batch of jobs finishes
+  // together).
+  void pollJobs()
+  if (event.status === 'completed' || event.status === 'failed' || event.status === 'cancelled') {
+    if (refreshTimer) window.clearTimeout(refreshTimer)
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = undefined
+      void loadAll()
+    }, 1500)
+  }
+}
 </script>
 
 <template>
   <div>
-    <div class="page-header">
-      <div>
-        <h2>{{ t(pageTitle) }}</h2>
-        <span class="sub">{{ t('Market and reference data acquisition · A-share mirror plus multi-market bars') }}</span>
-      </div>
+    <div class="page-toolbar">
       <div class="header-actions">
         <details class="more-actions">
           <summary class="btn btn-sm">{{ t('More') }}</summary>
@@ -315,17 +314,6 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="data-nav">
-      <button
-        v-for="item in DATA_TABS"
-        :key="item.key"
-        class="btn btn-xs"
-        :class="{ 'btn-primary': view === item.key }"
-        @click="setDataView(item.key)"
-      >
-        {{ t(item.label) }}
-      </button>
-    </div>
 
     <div v-if="loadError" class="app-error-banner">
       <span>{{ loadError }}</span>
@@ -642,7 +630,7 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-for="job in jobs" :key="job.id">
-              <td><router-link :to="{ path: '/tasks', query: { job: job.id } }">{{ jobKind(job) }}</router-link></td>
+              <td><router-link :to="{ path: '/settings/jobs', query: { job: job.id } }">{{ jobKind(job) }}</router-link></td>
               <td><span class="badge" :class="statusBadge(job.status)">{{ t(job.status) }}</span></td>
               <td class="num">{{ job.computed }} / {{ job.total }}</td>
               <td class="mono">{{ job.current_factor || '—' }}</td>
@@ -664,8 +652,6 @@ onUnmounted(() => {
 .sub-label { font-size: 10px; color: var(--text2); opacity: 0.75; }
 .neg { color: var(--red); }
 .realtime-card :deep(.quote-feeds), .realtime-card :deep(.history-feeds) { margin-top: 0; border-top: none; padding-top: 0; }
-.data-nav { display: flex; gap: 6px; flex-wrap: wrap; position: sticky; top: 0; z-index: 20; padding: 6px 0 8px; background: var(--bg); }
-.data-nav .chip { font-size: 11px; }
 .page-header { flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; }
 .header-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 @media (max-width: 720px) {

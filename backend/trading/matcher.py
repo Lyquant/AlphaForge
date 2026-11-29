@@ -12,12 +12,12 @@ import logging
 import os
 from datetime import UTC, date, datetime, timedelta
 
-from backend.backtest.engine import affordable_quantity
 from backend.core.db import execute_one, query, transaction
+from backend.markets import accounting
 from backend.markets import bars as market_bars
 from backend.markets import spec as market_spec
 from backend.strategies.spec import CostModel
-from backend.trading import reservations, service, snapshots
+from backend.trading import execution, reservations, service, snapshots
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,7 @@ def pending_orders(account_id: str = "") -> list[dict]:
             (account_id,),
         )
     return query(
-        "SELECT * FROM trade_orders WHERE status IN ('pending','partial') "
-        "ORDER BY created_at"
+        "SELECT * FROM trade_orders WHERE status IN ('pending','partial') ORDER BY created_at"
     )
 
 
@@ -62,9 +61,7 @@ def _cost_model(account: dict) -> CostModel:
             return strategy_service.load_spec(account["strategy_id"]).cost_model
     except Exception:  # noqa: BLE001 - fall back to the market default
         logger.debug("cost model lookup failed for %s", account.get("account_id"))
-    return CostModel(
-        **market_spec.get_market(account.get("market") or "cn_a").default_cost_model
-    )
+    return CostModel(**market_spec.get_market(account.get("market") or "cn_a").default_cost_model)
 
 
 def pending_wait(order: dict, next_bar_date=None) -> dict:
@@ -73,9 +70,7 @@ def pending_wait(order: dict, next_bar_date=None) -> dict:
         market = order.get("market") or "cn_a"
         if order.get("symbol") and order.get("trade_date"):
             try:
-                nxt = market_bars.next_bar_after(
-                    market, str(order["symbol"]), order["trade_date"]
-                )
+                nxt = market_bars.next_bar_after(market, str(order["symbol"]), order["trade_date"])
             except Exception:  # noqa: BLE001 - a missing bar must not break the list
                 nxt = None
             if nxt:
@@ -83,9 +78,7 @@ def pending_wait(order: dict, next_bar_date=None) -> dict:
     expires_on = None
     created = order.get("created_at")
     if isinstance(created, datetime):
-        expires_on = str(
-            (created + timedelta(days=MAX_PENDING_DAYS + 1)).date()
-        )
+        expires_on = str((created + timedelta(days=MAX_PENDING_DAYS + 1)).date())
     limit_price = order.get("limit_price")
     stop_price = order.get("stop_price")
     return {
@@ -104,9 +97,7 @@ def annotate_waiting(orders: list[dict]) -> list[dict]:
         if not order.get("symbol") or not order.get("trade_date"):
             continue
         market = order.get("market") or "cn_a"
-        by_market.setdefault(market, []).append(
-            (str(order["symbol"]), order["trade_date"])
-        )
+        by_market.setdefault(market, []).append((str(order["symbol"]), order["trade_date"]))
     next_bar: dict[tuple[object, str, object], date] = {}
     for market, pairs in by_market.items():
         try:
@@ -153,14 +144,12 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
     if preview["mode"] != "paper":
         raise MatchError("only paper accounts can match orders")
     if preview["status"] != "active":
-        raise MatchError(
-            f"account is {preview['status']}; resume it before matching orders"
-        )
+        raise MatchError(f"account is {preview['status']}; resume it before matching orders")
     market_hint = preview.get("market") or "cn_a"
     preview_orders = pending_orders(account_id)
     next_bar_map = _next_bar_map(preview_orders, market_hint)
-    live = quotes.snapshot(
-        market_hint,
+    live = quotes.snapshot_for(
+        quotes.resolve_feed(market_hint, str(preview.get("quote_feed_id") or "")),
         [str(p["symbol"]) for p in service.list_positions(account_id)],
     )
 
@@ -174,12 +163,9 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
         if account["mode"] != "paper":
             raise MatchError("only paper accounts can match orders")
         if account["status"] != "active":
-            raise MatchError(
-                f"account is {account['status']}; resume it before matching orders"
-            )
+            raise MatchError(f"account is {account['status']}; resume it before matching orders")
 
         market = account.get("market") or "cn_a"
-        rules = market_spec.get_market(market)
         cost_model = _cost_model(account)
         instance_id = account.get("instance_id") or ""
         positions = {p["symbol"]: p for p in service.list_positions(account_id)}
@@ -188,6 +174,11 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
         skipped: list[dict] = []
         expired: list[str] = []
         pending = pending_orders(account_id)
+        ruleset = execution.ruleset_for(
+            account,
+            [str(order["symbol"]) for order in pending]
+            + [str(position["symbol"]) for position in positions.values()],
+        )
         missing = [
             order
             for order in pending
@@ -207,9 +198,7 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
         def _locked(bar_date: date) -> dict[str, float]:
             if bar_date not in locked_cache:
                 try:
-                    locked_cache[bar_date] = service.same_day_net_buys(
-                        account_id, bar_date
-                    )
+                    locked_cache[bar_date] = service.same_day_net_buys(account_id, bar_date)
                 except Exception:  # noqa: BLE001 - a lock lookup must not stop matching
                     locked_cache[bar_date] = {}
             return locked_cache[bar_date]
@@ -232,23 +221,19 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
                 skipped.append({"order_id": order["order_id"], "reason": "no next bar"})
                 continue
             bar_date, bar = next_bar
-            if bar.suspended:
-                skipped.append({"order_id": order["order_id"], "reason": "suspended"})
-                continue
             side = str(order["side"])
-            if side == "buy" and bar.limit_up:
-                skipped.append({"order_id": order["order_id"], "reason": "limit up"})
-                continue
-            if side == "sell" and bar.limit_down:
-                skipped.append({"order_id": order["order_id"], "reason": "limit down"})
-                continue
-
+            symbol = str(order["symbol"])
+            symbol_rules = ruleset.for_symbol(symbol)
             limit_price = order.get("limit_price")
             stop_price = order.get("stop_price")
             order_type = str(order.get("order_type") or "market")
             raw_price = bar.open if bar.open == bar.open and bar.open > 0 else bar.close
             if not (raw_price == raw_price and raw_price > 0):
                 skipped.append({"order_id": order["order_id"], "reason": "no price"})
+                continue
+            blocked = execution.limit_blocked(symbol_rules, bar, side, float(raw_price))
+            if blocked:
+                skipped.append({"order_id": order["order_id"], "reason": blocked})
                 continue
 
             if order_type == "limit" and limit_price:
@@ -271,10 +256,14 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
                 base_price = max(base_price, stop) if side == "buy" else min(base_price, stop)
                 if order_type == "stop_limit" and limit_price:
                     if side == "buy" and bar.low > float(limit_price):
-                        skipped.append({"order_id": order["order_id"], "reason": "limit not reached"})
+                        skipped.append(
+                            {"order_id": order["order_id"], "reason": "limit not reached"}
+                        )
                         continue
                     if side == "sell" and bar.high < float(limit_price):
-                        skipped.append({"order_id": order["order_id"], "reason": "limit not reached"})
+                        skipped.append(
+                            {"order_id": order["order_id"], "reason": "limit not reached"}
+                        )
                         continue
 
             price = base_price
@@ -286,91 +275,106 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
                 price *= 1.0 - cost_model.slippage_bps / 10_000.0
                 if limit_price and order_type in ("limit", "stop_limit"):
                     price = max(price, float(limit_price))
+            price = symbol_rules.round_price(price)
 
             remaining = float(order["shares"]) - float(order.get("filled_quantity") or 0.0)
+            multiplier = float(order.get("multiplier") or symbol_rules.multiplier)
             cap = bar.volume * PARTICIPATION_RATE
             quantity = min(remaining, cap) if cap > 0 else remaining
-            quantity = _round_qty(quantity, rules.lot_size, rules.fractional)
+            quantity = symbol_rules.round_qty(quantity)
             if max_order_value > 0:
-                value_cap = _round_qty(
-                    max_order_value / price, rules.lot_size, rules.fractional
-                )
+                value_cap = symbol_rules.floor_qty(max_order_value / (price * multiplier))
                 quantity = min(quantity, value_cap)
             if quantity <= 0:
                 skipped.append({"order_id": order["order_id"], "reason": "no liquidity"})
                 continue
 
-            if side == "buy":
-                if order["symbol"] not in positions and len(positions) >= max_positions:
-                    skipped.append(
-                        {"order_id": order["order_id"], "reason": "max positions"}
-                    )
+            current = positions.get(symbol)
+            current_qty = float(current["shares"]) if current else 0.0
+            notional = quantity * price * multiplier
+
+            if side == "buy" and current_qty >= -accounting.EPS:
+                if current is None and len(positions) >= max_positions:
+                    skipped.append({"order_id": order["order_id"], "reason": "max positions"})
                     continue
-                affordable = affordable_quantity(
-                    cash,
-                    price,
-                    rules.lot_size,
-                    rules.fractional,
-                    cost_model,
+                prices_now = {
+                    str(key): float(value.get("last_price") or 0.0)
+                    for key, value in positions.items()
+                }
+                summary = execution.summarize(positions, cash, prices_now, ruleset)
+                capital = (
+                    summary.equity - summary.margin_used
+                    if symbol_rules.is_margin
+                    else summary.free_cash
+                )
+                affordable = accounting.affordable_quantity(
+                    capital, price, symbol_rules, cost_model
                 )
                 quantity = min(quantity, affordable)
                 if quantity <= 0:
+                    reason = "insufficient margin" if symbol_rules.is_margin else "no cash"
+                    skipped.append({"order_id": order["order_id"], "reason": reason})
+                    continue
+                notional = quantity * price * multiplier
+            elif side == "sell" and current_qty <= accounting.EPS:
+                if not symbol_rules.shortable:
+                    skipped.append({"order_id": order["order_id"], "reason": "short not allowed"})
+                    continue
+            elif side == "buy" and current_qty < -accounting.EPS and not symbol_rules.is_margin:
+                cover_cap = symbol_rules.floor_qty(
+                    max(cash, 0.0) / (price * max(multiplier, accounting.EPS))
+                )
+                quantity = min(quantity, cover_cap)
+                if quantity <= 0:
                     skipped.append({"order_id": order["order_id"], "reason": "no cash"})
                     continue
-                amount = quantity * price
-                fee = cost_model.buy_cost(amount)
-                cash -= amount + fee
-                current = positions.get(order["symbol"])
-                if current:
-                    new_shares = float(current["shares"]) + quantity
-                    avg = (
-                        float(current["avg_cost"]) * float(current["shares"]) + amount + fee
-                    ) / new_shares
-                    service.set_position(account_id, market, order["symbol"], new_shares, avg, price)
-                    current["shares"] = new_shares
-                    current["avg_cost"] = avg
-                    current["last_price"] = price
-                else:
-                    avg = (amount + fee) / quantity
-                    service.set_position(account_id, market, order["symbol"], quantity, avg, price)
-                    positions[order["symbol"]] = {
-                        "symbol": order["symbol"],
-                        "shares": quantity,
-                        "avg_cost": avg,
-                        "last_price": price,
-                    }
-                _locked(bar_date)[order["symbol"]] = (
-                    _locked(bar_date).get(order["symbol"], 0.0) + quantity
+                notional = quantity * price * multiplier
+            elif side == "sell" and current_qty > 0:
+                locked = (
+                    max(0.0, _locked(bar_date).get(symbol, 0.0)) if symbol_rules.t_plus_one else 0.0
                 )
-            else:
-                position = positions.get(order["symbol"])
-                if not position:
-                    skipped.append({"order_id": order["order_id"], "reason": "no position"})
-                    continue
-                locked = max(0.0, _locked(bar_date).get(order["symbol"], 0.0))
-                available = (
-                    float(position["shares"])
-                    - reservations.reserved_qty(account_id, order["symbol"])
-                    - locked
-                )
+                available = current_qty - reservations.reserved_qty(account_id, symbol) - locked
                 quantity = min(quantity, max(0.0, available))
                 if quantity <= 0:
                     reason = "T+1 lock" if locked > 0 else "reserved"
                     skipped.append({"order_id": order["order_id"], "reason": reason})
                     continue
-                amount = quantity * price
-                fee = cost_model.sell_cost(amount)
-                cash += amount - fee
-                remaining_shares = float(position["shares"]) - quantity
-                if remaining_shares > 0:
-                    service.set_position(
-                        account_id, market, order["symbol"], remaining_shares, position["avg_cost"], price
-                    )
-                    position["shares"] = remaining_shares
-                    position["last_price"] = price
-                else:
-                    service.remove_position(account_id, market, order["symbol"])
-                    positions.pop(order["symbol"], None)
+                notional = quantity * price * multiplier
+
+            fee = (
+                cost_model.sell_cost(notional) if side == "sell" else cost_model.buy_cost(notional)
+            )
+            delta = quantity if side == "buy" else -quantity
+            fill = execution.apply_db_fill(
+                account_id,
+                market,
+                symbol,
+                delta=delta,
+                price=price,
+                fee=fee,
+                rules=symbol_rules,
+            )
+            cash += fill.cash_delta
+            if abs(fill.quantity) < accounting.EPS:
+                positions.pop(symbol, None)
+            else:
+                entry = positions.get(symbol) or {
+                    "symbol": symbol,
+                    "shares": 0.0,
+                    "avg_cost": 0.0,
+                }
+                entry.update(
+                    {
+                        "shares": fill.quantity,
+                        "avg_cost": fill.avg_cost,
+                        "last_price": price,
+                    }
+                )
+                positions[symbol] = entry
+            if side == "buy" and current_qty >= 0:
+                _locked(bar_date)[symbol] = _locked(bar_date).get(symbol, 0.0) + quantity
+            elif side == "sell" and current_qty > 0:
+                _locked(bar_date)[symbol] = _locked(bar_date).get(symbol, 0.0) - quantity
 
             service.fill_order(
                 order["order_id"],
@@ -379,10 +383,6 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
                 fee=fee,
                 trade_date=bar_date,
             )
-            if side == "sell":
-                _locked(bar_date)[order["symbol"]] = (
-                    _locked(bar_date).get(order["symbol"], 0.0) - quantity
-                )
             if instance_id:
                 current = positions.get(order["symbol"])
                 if current:
@@ -449,16 +449,17 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
                     float(position["avg_cost"]),
                     float(live_price),
                 )
-        market_value = sum(
-            float(p["shares"]) * float(p.get("last_price") or 0.0)
-            for p in positions.values()
-        )
+        final_prices = {
+            str(p["symbol"]): float(p.get("last_price") or 0.0) for p in positions.values()
+        }
+        summary = execution.summarize(positions, cash, final_prices, ruleset)
         snapshots.record(
             account_id,
             snapshot_date,
-            equity=cash + market_value,
+            equity=summary.equity,
             cash=cash,
-            market_value=market_value,
+            market_value=summary.market_value,
+            margin_used=summary.margin_used,
             instance_id=instance_id,
         )
         return {

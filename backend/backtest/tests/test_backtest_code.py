@@ -128,7 +128,7 @@ def test_should_stop_cancels_before_the_next_decision():
         )
 
 
-CODE = '''
+CODE = """
 def initialize(context):
     g.symbol = "600000.SH"
     context.set_universe([g.symbol])
@@ -139,7 +139,7 @@ def handle_data(context, data):
     if len(bars) < 2:
         return
     order_target_percent(g.symbol, 0.5, reason="code")
-'''
+"""
 
 
 def test_simulate_end_to_end_with_a_real_code_runtime():
@@ -171,7 +171,7 @@ def test_simulate_end_to_end_with_a_real_code_runtime():
     assert any(trade["reason"] == "code" for trade in result.trades)
 
 
-INDICATOR_CODE = '''
+INDICATOR_CODE = """
 def initialize(context):
     g.symbol = "600000.SH"
     context.set_universe([g.symbol])
@@ -186,7 +186,7 @@ def handle_data(context, data):
     close = data.current(g.symbol, "close")
     target = 0.5 if close > float(ma["ma"].iloc[-1]) else 0.0
     order_target_percent(g.symbol, target, reason="ma_trend")
-'''
+"""
 
 
 def test_code_strategy_trades_on_a_library_indicator():
@@ -202,9 +202,7 @@ def test_code_strategy_trades_on_a_library_indicator():
     )
     runtime = code_runtime.CodeRuntime(spec, panel)
     try:
-        decisions = code_runtime.scheduled_dates(
-            panel.index, manifest, warmup=1
-        )
+        decisions = code_runtime.scheduled_dates(panel.index, manifest, warmup=1)
         result = engine.simulate(
             spec,
             panel,
@@ -217,3 +215,31 @@ def test_code_strategy_trades_on_a_library_indicator():
         runtime.close()
     assert not result.targets.empty
     assert result.targets["600000.SH"].max() > 0
+
+
+def test_provider_values_a_gapped_holding_at_its_last_close():
+    panel = _panel()
+    close = panel.fields["close"].copy()
+    close.loc[panel.index[3], "600000.SH"] = float("nan")
+    panel.fields["close"] = close
+    seen: dict = {}
+
+    def provider(state, callbacks):
+        if state.signal_date == panel.index[3]:
+            seen["prices"] = dict(state.prices)
+            seen["value"] = state.portfolio_value
+        return engine.TargetDecision(weights=pd.Series({"600000.SH": 0.5}, dtype=float))
+
+    engine.simulate(
+        _spec(),
+        panel,
+        None,
+        initial_cash=100_000.0,
+        target_provider=provider,
+        decision_dates={panel.index[1]: ["handle_data"], panel.index[3]: ["handle_data"]},
+    )
+
+    # The bar for the decision day is missing; the holding is still worth its
+    # last close, exactly as the equity curve marks it.
+    assert seen["prices"]["600000.SH"] == pytest.approx(close.loc[panel.index[2], "600000.SH"])
+    assert seen["value"] > 95_000.0

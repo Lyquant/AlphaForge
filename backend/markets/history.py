@@ -26,21 +26,14 @@ from backend.core import jobs, worker
 from backend.core.db import execute, execute_one, query
 from backend.core.market_db import market_query
 from backend.markets import bars, instruments, spec, store, universes
-from backend.markets.providers import binance, eastmoney, gate
+from backend.markets.providers import binance, eastmoney, exness, gate, registry
 
 logger = logging.getLogger(__name__)
 
 JOB_TYPE = "market_sync"
 MAX_SYMBOLS = 500
 
-MARKET_PROVIDERS = {
-    "cn_a": ("baostock", "tushare"),
-    "us": ("eastmoney",),
-    "hk": ("eastmoney",),
-    "forex": ("eastmoney",),
-    "futures": ("eastmoney",),
-    "crypto": ("binance", "gate"),
-}
+MARKET_PROVIDERS = registry.history_markets()
 
 # Intraday history is fetched on demand; a multi-year window would be tens of
 # thousands of provider pages for a chart that only shows a few thousand bars.
@@ -59,6 +52,7 @@ def _default_lookback_days(interval: str) -> int:
         return 3 * 365
     return INTRADAY_LOOKBACK_DAYS.get(interval, 365)
 
+
 DEFAULT_FEEDS = {
     "cn_a": ("baostock", "A-share daily (Data module)"),
     "us": ("eastmoney", "US daily (Eastmoney)"),
@@ -67,6 +61,7 @@ DEFAULT_FEEDS = {
     "futures": ("eastmoney", "Futures daily (Eastmoney)"),
     "crypto": ("binance", "Crypto daily (Binance)"),
 }
+
 
 class HistoryError(ValueError):
     """Invalid history feed configuration or a failed sync request."""
@@ -85,9 +80,7 @@ def _row(row: dict | None) -> dict | None:
 
 def list_feeds(market: str = "") -> list[dict]:
     if market:
-        rows = query(
-            "SELECT * FROM history_feeds WHERE market=%s ORDER BY created_at", (market,)
-        )
+        rows = query("SELECT * FROM history_feeds WHERE market=%s ORDER BY created_at", (market,))
     else:
         rows = query("SELECT * FROM history_feeds ORDER BY market, created_at")
     return [cast(dict, _row(row)) for row in rows]
@@ -207,7 +200,9 @@ def seed_defaults() -> int:
 
 
 def _symbols(feed: dict, start: date, end: date) -> list[str]:
-    configured = [item.strip() for item in str(feed.get("symbols") or "").split(",") if item.strip()]
+    configured = [
+        item.strip() for item in str(feed.get("symbols") or "").split(",") if item.strip()
+    ]
     limit = int(feed["symbol_limit"])
     if configured:
         return configured[:limit]
@@ -229,7 +224,12 @@ def _symbols(feed: dict, start: date, end: date) -> list[str]:
 
     provider = str(feed["provider"])
     try:
-        rows = binance.list_instruments(limit=limit) if provider == "binance" else eastmoney.list_instruments(market, limit=limit)
+        if provider == "exness":
+            rows = exness.list_instruments(limit=limit)
+        elif provider == "binance":
+            rows = binance.list_instruments(limit=limit)
+        else:
+            rows = eastmoney.list_instruments(market, limit=limit)
         instruments.upsert_instruments(rows)
         seen = set(resolved)
         for row in rows:
@@ -250,7 +250,18 @@ def _ensure_instrument(feed: dict, symbol: str) -> dict:
         return record
     provider = str(feed["provider"])
     market_spec = spec.get_market(market)
-    if provider == "binance":
+    if provider == "exness":
+        row = {
+            "market": market,
+            "symbol": symbol,
+            "name": symbol,
+            "exchange_id": "EXNESS",
+            "currency": market_spec.currency,
+            "market_type": "spot",
+            "source": "exness",
+            "meta": {"exness_instrument": symbol},
+        }
+    elif provider == "binance":
         row = {
             "market": market,
             "symbol": symbol,
@@ -342,6 +353,8 @@ def _fetch_frame(feed: dict, symbol: str, start: date, end: date):
     _ensure_instrument(feed, symbol)
     market = str(feed["market"])
     provider = str(feed["provider"])
+    if provider == "exness":
+        return exness.fetch_daily(symbol, start, end, interval=str(feed["interval"]))
     if provider == "binance":
         return binance.fetch_daily(symbol, start, end, interval=str(feed["interval"]))
     if provider == "gate":
@@ -354,9 +367,7 @@ def _fetch_frame(feed: dict, symbol: str, start: date, end: date):
         meta=record.get("meta") or {},
     )
     if str(feed.get("interval") or "1d") != "1d":
-        return _fetch_eastmoney_intraday(
-            market, symbol, secid, str(feed["interval"]), start, end
-        )
+        return _fetch_eastmoney_intraday(market, symbol, secid, str(feed["interval"]), start, end)
     return eastmoney.fetch_daily(secid, start, end)
 
 
@@ -380,9 +391,7 @@ def enqueue(feed_id: str, *, start: date | None = None, end: date | None = None)
         )
         job_id = str(result.get("id") or result.get("job_id") or "")
         if job_id:
-            threading.Thread(
-                target=_watch_job, args=(feed_id, job_id), daemon=True
-            ).start()
+            threading.Thread(target=_watch_job, args=(feed_id, job_id), daemon=True).start()
         return {**result, "history_feed_id": feed_id, "market": market}
 
     symbols = _symbols(feed, start, end)
@@ -428,13 +437,14 @@ def enqueue_symbols(
     end = end or date.today()
     start = start or (end - timedelta(days=_default_lookback_days(interval)))
     feed_rows = query(
-        "SELECT * FROM history_feeds WHERE market=%s AND enabled "
-        "ORDER BY created_at LIMIT 1",
+        "SELECT * FROM history_feeds WHERE market=%s AND enabled ORDER BY created_at LIMIT 1",
         (key,),
     )
     feed = dict(feed_rows[0]) if feed_rows else {}
     feed_id = str(feed.get("feed_id") or "")
-    provider = str(feed.get("provider") or (market_spec.providers[0] if market_spec.providers else ""))
+    provider = str(
+        feed.get("provider") or (market_spec.providers[0] if market_spec.providers else "")
+    )
     if key == "cn_a":
         provider = "eastmoney"
     if not provider:
@@ -542,7 +552,9 @@ def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
                         "high": bar["adj_high"],
                         "low": bar["adj_low"],
                         "close": bar["adjusted_close"],
-                        "pre_close": bar["pre_close"] if bar["pre_close"] == bar["pre_close"] else None,
+                        "pre_close": bar["pre_close"]
+                        if bar["pre_close"] == bar["pre_close"]
+                        else None,
                         "volume": bar["volume"],
                         "amount": bar["amount"],
                         "pct_chg": bar["pct_chg"] if bar["pct_chg"] == bar["pct_chg"] else None,

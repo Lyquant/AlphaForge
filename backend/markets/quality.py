@@ -8,10 +8,13 @@ prices at all are suspended/no-trade placeholders and are skipped.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime
 from typing import cast
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 PRICE_FIELDS = ("open", "high", "low", "close")
 TOLERANCE = 1e-6
@@ -46,15 +49,24 @@ def normalize_ts(interval: str, value) -> datetime:
     return moment
 
 
-def prepare_rows(rows: list[dict]) -> tuple[list[dict], int]:
+def prepare_rows(rows: list[dict], strict: bool = True) -> tuple[list[dict], int]:
     """Validate and normalize rows. Returns (accepted, skipped_empty).
 
-    Raises ``BarValidationError`` on the first structurally invalid row so a
-    sync cannot write a partially corrupt series.
+    ``strict`` raises ``BarValidationError`` on the first structurally invalid
+    row so a caller that must not write a partial series fails loudly. Market
+    syncs pass ``strict=False``: one bad bar from an unofficial venue feed is
+    dropped and logged rather than discarding a multi-year series.
     """
     accepted: list[dict] = []
     seen: dict[tuple, int] = {}
     skipped_empty = 0
+    rejected: list[str] = []
+
+    def reject(message: str) -> None:
+        if strict:
+            raise BarValidationError(message)
+        rejected.append(message)
+
     for index, row in enumerate(rows):
         interval = str(row.get("interval") or "1d")
         prices = {name: _number(row.get(name)) for name in PRICE_FIELDS}
@@ -71,35 +83,42 @@ def prepare_rows(rows: list[dict]) -> tuple[list[dict], int]:
                 if prices[name] is None:
                     prices[name] = prices["close"]
 
+        problem = ""
         for name, value in prices.items():
             if value is None or value <= 0:
-                raise BarValidationError(f"{symbol} {row.get('ts')}: {name} must be positive")
+                problem = f"{symbol} {row.get('ts')}: {name} must be positive"
+                break
 
-        open_ = cast(float, prices["open"])
-        high = cast(float, prices["high"])
-        low = cast(float, prices["low"])
-        close = cast(float, prices["close"])
-        tolerance = max(TOLERANCE, abs(close) * TOLERANCE)
-        if high < low - tolerance:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: high < low")
-        if high < max(open_, close) - tolerance:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: high below open/close")
-        if low > min(open_, close) + tolerance:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: low above open/close")
+        if not problem:
+            open_ = cast(float, prices["open"])
+            high = cast(float, prices["high"])
+            low = cast(float, prices["low"])
+            close = cast(float, prices["close"])
+            tolerance = max(TOLERANCE, abs(close) * TOLERANCE)
+            if high < low - tolerance:
+                problem = f"{symbol} {row.get('ts')}: high < low"
+            elif high < max(open_, close) - tolerance:
+                problem = f"{symbol} {row.get('ts')}: high below open/close"
+            elif low > min(open_, close) + tolerance:
+                problem = f"{symbol} {row.get('ts')}: low above open/close"
 
         volume = _number(row.get("volume"))
         amount = _number(row.get("amount"))
-        if volume is not None and volume < 0:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: negative volume")
-        if amount is not None and amount < 0:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: negative amount")
+        if not problem and volume is not None and volume < 0:
+            problem = f"{symbol} {row.get('ts')}: negative volume"
+        if not problem and amount is not None and amount < 0:
+            problem = f"{symbol} {row.get('ts')}: negative amount"
         raw_factor = _number(row.get("factor"))
         factor = 1.0 if raw_factor is None else raw_factor
-        if factor <= 0:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: factor must be positive")
+        if not problem and factor <= 0:
+            problem = f"{symbol} {row.get('ts')}: factor must be positive"
         pre_close = _number(row.get("pre_close"))
-        if pre_close is not None and pre_close <= 0:
-            raise BarValidationError(f"{symbol} {row.get('ts')}: pre_close must be positive")
+        if not problem and pre_close is not None and pre_close <= 0:
+            problem = f"{symbol} {row.get('ts')}: pre_close must be positive"
+
+        if problem:
+            reject(problem)
+            continue
 
         clean = dict(row)
         clean["interval"] = interval
@@ -110,6 +129,11 @@ def prepare_rows(rows: list[dict]) -> tuple[list[dict], int]:
         else:
             seen[key] = len(accepted)
             accepted.append(clean)
+    if rejected:
+        preview = "; ".join(rejected[:5])
+        logger.warning(
+            "dropped %s invalid bar rows (first: %s)", len(rejected), preview
+        )
     return accepted, skipped_empty
 
 

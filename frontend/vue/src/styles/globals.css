@@ -2,10 +2,10 @@
 /* AlphaForge Design System - Quantitative fund operations dashboard */
 
 :root {
-  --bg: #f0f2f5;
+  --bg: #f7f7f7;
   --card: #fff;
-  --text: #1a1a2e;
-  --text2: #6b7280;
+  --text: #0d0d0d;
+  --text2: #5d5d5d;
   --primary: #3b82f6;
   --green: #059669;
   --red: #dc2626;
@@ -14,18 +14,18 @@
   --cyan: #0891b2;
   --orange: #ea580c;
   --teal: #0d9488;
-  --selected-bg: #e8f0fe;
-  --border: #e5e7eb;
-  --hover: #f9fafb;
+  --selected-bg: #ececec;
+  --border: #e5e5e5;
+  --hover: #f0f0f0;
   --mono: 'SF Mono', 'Menlo', 'Monaco', 'Cascadia Code', 'Consolas', monospace;
   --sidebar-bg: #1a1a2e;
-  --sidebar-text: #e5e7eb;
+  --sidebar-text: #0d0d0d;
   --sidebar-active: #3b82f6;
   --radius: 10px;
-  --sidebar-w: 200px;
-  --sidebar-collapsed: 0px;
-  --rail-w: 72px;
-  --rail-bg: #141425;
+  --modulebar-h: 44px;
+  --rail-w: 256px;
+  --rail-bg: #f9f9f9;
+  --rail-w-collapsed: 60px;
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -51,7 +51,7 @@ body {
 }
 
 
-/* First-layer rail */
+/* First-layer sidebar: module menu on top, sessions below it. */
 .rail {
   width: var(--rail-w);
   flex: 0 0 var(--rail-w);
@@ -59,20 +59,44 @@ body {
   color: var(--sidebar-text);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 10px 0 14px;
-  border-right: 1px solid rgba(255,255,255,0.06);
+  padding: 12px 10px 10px;
+  border-right: 1px solid var(--border);
   z-index: 101;
   flex-shrink: 0;
+  min-height: 0;
+}
+.rail-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 2px 12px;
+  flex: none;
+}
+.rail-brand {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.rail-brand-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #18181b;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rail-logo {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
+  flex: none;
   border: none;
-  border-radius: 9px;
+  border-radius: 8px;
   background: linear-gradient(135deg, var(--primary), #6366f1);
   color: #fff;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
   cursor: pointer;
@@ -80,221 +104,71 @@ body {
   place-items: center;
   box-shadow: 0 4px 12px rgba(59,130,246,0.25);
 }
-.rail-menu {
-  display: none;
-  width: 36px;
-  height: 36px;
-  margin-top: 14px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--sidebar-text);
-  opacity: 0.62;
-  cursor: pointer;
-  place-items: center;
-}
-.rail-menu:hover { background: rgba(255,255,255,0.08); opacity: 1; }
-.rail-action {
-  width: 36px;
-  height: 36px;
-  margin-top: 14px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--sidebar-text);
-  opacity: 0.62;
-  cursor: pointer;
+.rail-icon-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
   display: grid;
   place-items: center;
-  transition: background 0.12s, opacity 0.12s;
-}
-.rail-action:hover { background: rgba(255,255,255,0.08); opacity: 1; }
-.rail-modules {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  margin-top: 10px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-.rail-modules::-webkit-scrollbar { display: none; }
-.rail-module {
-  position: relative;
-  width: 56px;
-  min-height: 44px;
-  padding: 4px 2px;
   border: none;
-  border-radius: 9px;
+  border-radius: 6px;
   background: transparent;
   color: var(--sidebar-text);
-  opacity: 0.5;
+  opacity: 0.7;
   cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
   transition: background 0.12s, opacity 0.12s;
 }
-.rail-label {
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.rail-module:hover { background: rgba(255,255,255,0.08); opacity: 0.9; }
-.rail-module.active { background: var(--sidebar-active); opacity: 1; color: #fff; }
-
-/* Sidebar */
-.sidebar {
-  width: var(--sidebar-w);
-  background: var(--sidebar-bg);
-  color: var(--sidebar-text);
+.rail-icon-btn:hover { background: rgba(0,0,0,0.06); opacity: 1; }
+.rail-nav {
   display: flex;
   flex-direction: column;
-  transition: width 0.2s ease;
-  z-index: 100;
-  flex-shrink: 0;
-  overflow: hidden;
-  overflow-x: hidden;
+  gap: 2px;
+  flex: none;
 }
-.sidebar.collapsed { width: var(--sidebar-collapsed); }
-
-.sidebar-header {
-  height: 48px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  border-bottom: 1px solid rgba(255,255,255,0.06);
-  gap: 8px;
-  flex-shrink: 0;
+.rail-bottom {
+  flex: none;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
-.sidebar-header .logo {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--sidebar-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-
-.sidebar-cta { padding: 8px 10px; }
-.sidebar-cta .btn-block {
+.rail-module {
+  position: relative;
   width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 7px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: 6px;
-}
-.sidebar-cta .cta-plus { font-size: 13px; line-height: 1; }
-.sidebar.collapsed .sidebar-cta { padding: 8px 6px; }
-.sidebar.collapsed .sidebar-cta .cta-label { display: none; }
-
-.sidebar-nav { flex: 1; padding: 6px 0; overflow-y: auto; overflow-x: hidden; }
-
-.nav-section-title {
-  padding: 6px 12px 4px;
-  margin: 4px 6px 0;
-  font-size: 9px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: rgba(255,255,255,0.35);
-  font-weight: 600;
-}
-.nav-empty {
-  padding: 10px 14px;
-  font-size: 11px;
-  line-height: 1.6;
-  color: rgba(255,255,255,0.45);
-}
-.sidebar-loading {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.sidebar-loading .spinner {
-  border-color: rgba(255,255,255,0.18);
-  border-top-color: rgba(255,255,255,0.75);
-}
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  padding: 8px 12px;
-  margin: 1px 6px;
-  border-radius: 5px;
-  cursor: pointer;
-  transition: background 0.12s;
-  gap: 8px;
-  white-space: nowrap;
-  text-decoration: none;
-  color: var(--sidebar-text);
-  font-size: 13px;
+  height: 32px;
+  padding: 0 9px;
   border: none;
-  background: none;
-  width: 100%;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sidebar-text);
+  opacity: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   text-align: left;
+  transition: background 0.12s, opacity 0.12s;
 }
-.nav-group {
-  padding: 12px 12px 4px;
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: rgba(229, 231, 235, 0.42);
-}
-.nav-item:hover { background: rgba(255,255,255,0.06); }
-.nav-item.active { background: var(--sidebar-active); font-weight: 500; }
-
-.nav-icon { width: 18px; text-align: center; flex-shrink: 0; font-size: 13px; opacity: 0.7; }
-.nav-item.active .nav-icon { opacity: 1; }
-.nav-label { opacity: 1; transition: opacity 0.2s; }
-.sidebar.collapsed .nav-label { display: none; }
-
-/* Entity lists published by pages (strategies, indicators, runs, accounts). */
-.nav-entity { justify-content: space-between; gap: 10px; padding: 6px 12px; font-size: 12px; }
-.nav-entity-label {
+.rail-module svg { flex: none; }
+.rail-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
 }
-.nav-entity-hint {
-  font-size: 10px;
-  color: rgba(229, 231, 235, 0.55);
-  font-family: var(--mono);
-  flex-shrink: 0;
+.rail-module:hover { background: rgba(0,0,0,0.05); color: #18181b; opacity: 1; }
+.rail-module.active {
+  background: rgba(0,0,0,0.08);
+  color: #0f0f10;
+  opacity: 1;
 }
-.nav-entity.active .nav-entity-hint { color: rgba(255, 255, 255, 0.8); }
-.nav-entity-hint.pos { color: #34d399; }
-.nav-entity-hint.neg { color: #f87171; }
-.sidebar.collapsed .nav-entity-label,
-.sidebar.collapsed .nav-entity-hint { display: none; }
-/* A collapsed entity row keeps a readable initial instead of going blank. */
-.nav-entity-initial {
-  display: none;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 10px;
-  font-weight: 600;
+.rail-module .rail-badge {
+  position: static;
+  margin-left: auto;
+  flex: none;
 }
-.sidebar.collapsed .nav-entity { justify-content: center; padding: 6px 0; }
-.sidebar.collapsed .nav-entity-initial { display: inline-flex; }
-
 
 /* Main area */
 .main-area {
@@ -310,7 +184,27 @@ body {
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 20px;
+  padding: 16px;
+}
+
+/* A workbench owns the window frame: the module bar moves over the canvas and
+   the list column runs edge to edge, so the shell must not scroll or clip it. */
+.content.content-workbench {
+  overflow: hidden;
+}
+/* A session page is an artifact pane: no gutter, the artifact header sits on
+   the column's top edge and the workbench runs to the window's edges. */
+.content.content-session {
+  padding: 0;
+}
+.content-workbench .app-offline-banner {
+  position: fixed;
+  left: calc(var(--rail-w) + 12px);
+  right: 12px;
+  bottom: 12px;
+  z-index: 80;
+  margin: 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
 }
 
 .page-breadcrumb {
@@ -439,15 +333,12 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
 .select-sm:focus { border-color: var(--primary); }
 
 /* Page header */
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-}
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .page-header h2 { font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
 .page-header .sub { font-size: 12px; }
+.page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.toolbar-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; font-weight: 600; }
+.toolbar-title .sub { font-weight: 400; }
 
 /* IC bar */
 .ic-bar-bg {
@@ -480,17 +371,35 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
 .placeholder h2 { font-size: 15px; color: var(--text); margin-bottom: 4px; font-weight: 500; }
 .placeholder p { font-size: 12px; }
 
-/* Mobile responsive */
-@media (max-width: 768px) {
-  .rail-menu { display: grid; }
-  .sidebar {
-    position: fixed;
-    left: var(--rail-w); top: 0; height: 100%;
-    transform: translateX(-100%);
-    transition: transform 0.2s ease;
+/* Mobile / narrow windows: the sidebar becomes an icon rail. */
+/* The session panel is the main surface: hiding the content column gives it
+   the whole window beside the rail, and the rail itself collapses to icons. */
+.app-layout.content-hidden .main-area { display: none; }
+.app-layout.content-hidden .page-drawer {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: none;
+}
+.app-layout.content-hidden .drawer-resize { display: none; }
+.app-layout.content-hidden .drawer-head { padding-right: 104px; }
+
+
+@media (max-width: 900px) {
+  :root { --rail-w: var(--rail-w-collapsed); }
+  .rail { padding: 10px 6px; }
+  .rail-head { justify-content: center; padding: 0 0 10px; }
+  .rail-brand,
+  .rail-head .rail-icon-btn,
+  .rail-label { display: none; }
+  .rail-module {
+    width: 44px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
   }
-  .sidebar.mobile-open { transform: translateX(0); }
-  .sidebar.collapsed { width: var(--sidebar-w); }
+  .rail-bottom { border-top: none; padding-top: 4px; }
+}
+@media (max-width: 768px) {
   .grid-4 { grid-template-columns: repeat(2, 1fr); }
   .grid-2 { grid-template-columns: 1fr; }
 }
@@ -514,16 +423,6 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
 .cat-price      { background: #fce7f3; color: #9d174d; }
 .cat-other      { background: #f3f4f6; color: #6b7280; }
 
-/* Sidebar section titles */
-.nav-section-title {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: #9ca3af;
-  padding: 12px 12px 4px;
-  margin-top: 4px;
-}
 
 /* ── Shared layout primitives ───────────────────────────────────────── */
 .detail-head {
@@ -534,6 +433,128 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
   margin-bottom: 8px;
 }
 .detail-head h3 { font-size: 14px; }
+
+/* ── Artifact header ──────────────────────────────────────────────────
+   The content column's single header. A session page teleports its own
+   name, views and actions into `#af-artifact-head`; the shell only sizes
+   and backgrounds the bar. */
+.artifact-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 0 6px 14px;
+}
+.artifact-name {
+  flex: 0 1 auto;
+  min-width: 60px;
+  max-width: 260px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-badge { flex: none; }
+.artifact-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-tabs {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.artifact-tabs::-webkit-scrollbar { display: none; }
+.artifact-tab {
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11.5px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-tab:hover { background: var(--hover); color: var(--text); }
+.artifact-tab.active {
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--primary);
+  font-weight: 600;
+}
+.artifact-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+  position: relative;
+}
+.artifact-more {
+  width: 26px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.artifact-more:hover, .artifact-more.active { background: var(--hover); color: var(--text); }
+.artifact-menu-backdrop { position: fixed; inset: 0; z-index: 60; }
+.artifact-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 61;
+  min-width: 168px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+}
+.artifact-menu button {
+  text-align: left;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-menu button:hover { background: var(--hover); }
+.artifact-menu button.danger { color: var(--red); }
+.artifact-menu button:disabled { opacity: 0.5; cursor: default; }
+/* A running job is artifact state, so it stays in the header, on its own line. */
+.artifact-job {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.artifact-job-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.artifact-job-bar > div { height: 100%; background: var(--primary); transition: width 0.3s; }
 .row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .stat-card {
@@ -692,3 +713,38 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
   min-width: 240px;
 }
 .total { font-size: 11px; color: var(--text2); margin-left: auto; }
+
+/* ── Module workbench context panel ─────────────────────────────────── */
+.wb-title {
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.wb-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text2);
+}
+.wb-kv b {
+  color: var(--text);
+  font-weight: 600;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60%;
+}
+.wb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.wb-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}

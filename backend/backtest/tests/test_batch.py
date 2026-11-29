@@ -8,6 +8,7 @@ import pytest
 
 from backend.backtest import runner
 from backend.core import jobs
+from backend.core.db import execute
 from backend.strategies import service as strategy_service
 from backend.strategies.spec import StrategyError, StrategySpec
 
@@ -83,3 +84,88 @@ def test_batch_rejects_an_invalid_override(monkeypatch):
             runner.enqueue_batch(row["strategy_id"], grid={"max_weight": [0]})
     finally:
         strategy_service.delete_strategy(row["strategy_id"])
+
+
+def test_a_large_sweep_splits_into_child_batches(monkeypatch):
+    monkeypatch.setenv("WORKER_MODE", "external")
+    monkeypatch.setattr(runner, "BATCH_CHUNK_SIZE", 2)
+    row, _ = _strategy()
+    try:
+        result = runner.enqueue_batch(
+            row["strategy_id"],
+            grid={"top_n": [3, 5], "max_weight": [0.1, 0.2]},
+            name="chunked",
+        )
+        batch_id = result["batch_id"]
+        assert result["total"] == 4
+        assert result["chunks"] == [f"{batch_id}-1", f"{batch_id}-2"]
+        assert len(result["job_ids"]) == 4
+        batch = jobs.get_batch(batch_id)
+        assert batch["total"] == 4 and batch["queued"] == 4
+        assert jobs.batch_job_ids(batch_id) == [batch_id, f"{batch_id}-1", f"{batch_id}-2"]
+        assert len(jobs.job_rows(parent_id=f"{batch_id}-1", limit=10)) == 2
+        listed = {item["batch_id"] for item in jobs.list_batches(200, 0)}
+        assert batch_id in listed
+        assert f"{batch_id}-1" not in listed
+    finally:
+        strategy_service.delete_strategy(row["strategy_id"])
+
+
+def test_batch_runs_are_collected_across_chunks():
+    strategy_id = f"st-{uuid.uuid4().hex[:8]}"
+    batch_id = f"btb-{uuid.uuid4().hex[:8]}"
+    jobs.create_batch(batch_id, "backtest", total=2, params={"strategy_id": strategy_id})
+    for part in (1, 2):
+        jobs.create_batch(
+            f"{batch_id}-{part}",
+            "backtest",
+            total=1,
+            params={"parent_batch_id": batch_id},
+            parent_batch_id=batch_id,
+        )
+        execute(
+            "INSERT INTO backtest_runs (run_id, strategy_id, batch_id, status, params) "
+            "VALUES (%s, %s, %s, 'completed', %s)",
+            (
+                f"bt-{uuid.uuid4().hex[:8]}",
+                strategy_id,
+                f"{batch_id}-{part}",
+                {"params.lookback": 20 * part},
+            ),
+        )
+    try:
+        runs = runner.list_batch_runs(batch_id)
+        assert len(runs) == 2
+        assert sorted(key for run in runs for key in run["params"]) == [
+            "params.lookback",
+            "params.lookback",
+        ]
+    finally:
+        execute("DELETE FROM backtest_runs WHERE batch_id LIKE %s", (f"{batch_id}%",))
+        execute("DELETE FROM job_batches WHERE batch_id LIKE %s", (f"{batch_id}%",))
+
+
+def test_a_failed_run_is_still_recorded():
+    """A sweep must show its failures; a failed job leaves the run row behind."""
+    strategy_id = f"st-{uuid.uuid4().hex[:8]}"
+    batch_id = f"btb-{uuid.uuid4().hex[:8]}"
+    run_id = f"bt-{uuid.uuid4().hex[:8]}"
+    job = {
+        "id": "job-probe",
+        "params": {
+            "source_id": strategy_id,
+            "batch_id": batch_id,
+            "name": "doomed",
+            "overrides": {"params.lookback": 30},
+        },
+    }
+    try:
+        runner._persist_failure(run_id, job, "no market data in this window", "failed")
+        saved = runner.get_run(run_id)
+        assert saved["status"] == "failed"
+        assert "no market data" in saved["error"]
+        assert saved["batch_id"] == batch_id
+        assert saved["params"] == {"params.lookback": 30}
+        assert [run["run_id"] for run in runner.list_batch_runs(batch_id)] == [run_id]
+    finally:
+        execute("DELETE FROM backtest_runs WHERE run_id=%s", (run_id,))

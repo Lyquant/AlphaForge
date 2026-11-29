@@ -6,6 +6,7 @@ export interface TradeAccount {
   mode: string
   broker: string
   broker_id: string
+  quote_feed_id: string
   market: string
   instance_id: string
   initial_cash: number
@@ -82,6 +83,7 @@ export const tradingApi = {
     strategy_id?: string
     instance_id?: string
     broker_id?: string
+    quote_feed_id?: string
     max_order_value?: number
     max_positions?: number
   }) => api.post('/trading/accounts', body),

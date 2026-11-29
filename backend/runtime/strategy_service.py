@@ -124,7 +124,15 @@ def run_backtest(
         rebalance=rebalance,
         cost_model=CostModel(**rules.default_cost_model),
     )
-    simulation = simulate(spec, panel, weights, initial_cash=initial_cash)
+    from backend.markets import rules as trading_rules
+
+    simulation = simulate(
+        spec,
+        panel,
+        weights,
+        initial_cash=initial_cash,
+        rules=trading_rules.resolve_many(spec.market, panel.columns),
+    )
 
     equity = [
         {

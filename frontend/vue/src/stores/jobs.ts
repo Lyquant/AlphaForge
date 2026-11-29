@@ -1,12 +1,13 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { jobsApi, type JobRow, type JobSummary } from '../services/jobs'
+import { debounce, onRealtime } from '../composables/useRealtime'
 import { t } from '../i18n'
 
 /**
- * One global poller for the Task Center and the rail badge. Module pages read
- * from this store instead of starting their own timers, so N open pages still
- * produce a single summary request every few seconds.
+ * One global summary for the Task Center and the rail badge. The backend pushes
+ * a job event on every status/progress change, so the store refreshes on those
+ * instead of running its own timer; a slow fallback covers a dropped stream.
  */
 export const useJobsStore = defineStore('jobs', () => {
   const summary = ref<JobSummary>({
@@ -18,7 +19,8 @@ export const useJobsStore = defineStore('jobs', () => {
   const active = ref<JobRow[]>([])
   const loading = ref(false)
   const error = ref('')
-  let timer: number | undefined
+  let unsubscribe: (() => void) | null = null
+  let fallbackTimer: number | undefined
   let inflight = false
   let started = false
 
@@ -33,16 +35,17 @@ export const useJobsStore = defineStore('jobs', () => {
     () => (summary.value?.workers || []).filter(w => Number(w.age_seconds) <= 120).length
   )
 
-  function schedule(delay: number) {
-    if (timer) window.clearTimeout(timer)
+  function scheduleFallback(delay: number) {
+    if (fallbackTimer) window.clearTimeout(fallbackTimer)
     if (!started) return
-    timer = window.setTimeout(tick, delay)
+    // Safety net only: if the event stream is healthy this never fires.
+    fallbackTimer = window.setTimeout(tick, delay)
   }
 
   async function tick() {
     if (!started || inflight) return
     if (typeof document !== 'undefined' && document.hidden) {
-      schedule(15000)
+      scheduleFallback(60000)
       return
     }
     inflight = true
@@ -50,15 +53,11 @@ export const useJobsStore = defineStore('jobs', () => {
     try {
       const data: any = await jobsApi.summary()
       if (data && data.counts) summary.value = data
-      if (data.counts.queued + data.counts.running > 0) {
-        schedule(3000)
-      } else {
-        schedule(15000)
-      }
+      scheduleFallback(data?.counts?.queued + data?.counts?.running > 0 ? 30000 : 120000)
       error.value = ''
     } catch (e: any) {
       error.value = e?.response?.data?.detail || e?.message || t('Could not load jobs')
-      schedule(15000)
+      scheduleFallback(60000)
     } finally {
       inflight = false
       loading.value = false
@@ -68,18 +67,20 @@ export const useJobsStore = defineStore('jobs', () => {
   function start() {
     if (started) return
     started = true
+    unsubscribe = onRealtime('job', debounce(() => void tick(), 800))
     tick()
   }
 
   function stop() {
     started = false
-    if (timer) window.clearTimeout(timer)
-    timer = undefined
+    unsubscribe?.()
+    unsubscribe = null
+    if (fallbackTimer) window.clearTimeout(fallbackTimer)
+    fallbackTimer = undefined
   }
 
   function refreshNow() {
-    if (timer) window.clearTimeout(timer)
-    tick()
+    void tick()
   }
 
   async function cancel(jobId: string) {

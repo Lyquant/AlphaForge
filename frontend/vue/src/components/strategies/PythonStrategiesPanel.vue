@@ -12,30 +12,30 @@ function pct(value: any) {
   return value === undefined || value === null ? '—' : `${(Number(value) * 100).toFixed(2)}%`
 }
 
-const PY_TEMPLATE = `from alphaforge.runtime import strategy, Input
+const PY_TEMPLATE = `def initialize(context):
+    context.set_universe(["600000.SH", "600036.SH", "000001.SZ", "000651.SZ", "601318.SH"])
+    context.subscribe(frequency="1d", fields=["close"])
+    context.set_warmup(20)
+    context.params.setdefault("lookback", 20)
+    context.params.setdefault("top_n", 3)
 
-@strategy(
-    key="user_momentum",
-    label="Momentum Top N",
-    market="cn_a",
-    universe="csi300",
-    rebalance="weekly",
-    inputs=[
-        Input.int("lookback", "Lookback", 20, 2, 250),
-        Input.int("top_n", "Top N", 5, 1, 50),
-    ],
-    requires=["panel:close"],
-    constraints={"max_weight": 0.25, "max_holdings": 5},
-)
-class Momentum:
-    def on_rebalance(self, date, ctx):
-        close = ctx.panel("close")
-        if len(close) <= self.lookback:
-            return {}
-        scores = close.iloc[-1] / close.iloc[-1 - self.lookback] - 1.0
-        chosen = scores.dropna().sort_values(ascending=False).head(self.top_n)
-        ctx.log(f"{date}: " + ", ".join(chosen.index[:3]))
-        return ctx.normalize(chosen, max_weight=0.25, max_holdings=5)
+
+def handle_data(context, data):
+    lookback = int(context.params.get("lookback", 20))
+    top_n = int(context.params.get("top_n", 3))
+    close = get_history(lookback + 1, field="close")
+    if close is None or close.empty or len(close) <= lookback:
+        return
+    scores = close.iloc[-1] / close.iloc[-1 - lookback] - 1.0
+    chosen = scores.dropna().sort_values(ascending=False).head(top_n)
+    if chosen.empty:
+        return
+    weight = 1.0 / len(chosen)
+    for symbol in chosen.index:
+        order_target_percent(symbol, weight, reason="momentum")
+    for symbol in close.columns:
+        if symbol not in chosen.index:
+            order_target_percent(symbol, 0.0, reason="momentum exit")
 `
 
 const pyOpen = ref(false)
@@ -44,6 +44,11 @@ const pyKey = ref('')
 const pyName = ref('')
 const pyAuthor = ref('')
 const pySource = ref('')
+// What the registry currently holds. Validate/Activate/Backtest all run against
+// the saved source, so an edited buffer must be saved first or the user gets a
+// verdict (and a live deployment) for code that is not on screen.
+const pySavedSource = ref('')
+const pyDirty = computed(() => pySource.value !== pySavedSource.value)
 const pyStatus = ref('draft')
 const pyError = ref('')
 const pyBusy = ref(false)
@@ -118,6 +123,7 @@ function newPy() {
   pyName.value = ''
   pyAuthor.value = ''
   pySource.value = PY_TEMPLATE
+  pySavedSource.value = ''
   pyStatus.value = 'draft'
   pyError.value = ''
   pyBacktest.value = null
@@ -135,6 +141,7 @@ async function editPy(row: ScriptRow) {
     pyName.value = detail.name || ''
     pyAuthor.value = detail.author || ''
     pySource.value = detail.source || ''
+    pySavedSource.value = detail.source || ''
     pyStatus.value = detail.status || 'draft'
     pyError.value = detail.error || ''
     pyBacktest.value = null
@@ -167,6 +174,7 @@ async function savePy(): Promise<boolean> {
       pyKey.value = created.script_key
     }
     await loadPyScripts()
+    pySavedSource.value = pySource.value
     const row = pyScripts.value.find(item => item.script_key === pyEditing.value)
     pyStatus.value = row?.status || 'draft'
     applyPyParams(row?.inputs_schema)
@@ -183,11 +191,16 @@ async function savePy(): Promise<boolean> {
 
 async function validatePy() {
   if (!pyEditing.value && !(await savePy())) return
-  if (!pyEditing.value) return
+  const key = pyEditing.value
+  if (!key) return
+  if (pyDirty.value) {
+    addToast(t('Save the script first — Validate runs the saved source, not the editor.'), 'error')
+    return
+  }
   pyBusy.value = true
   pyError.value = ''
   try {
-    const res = (await strategyScriptsApi.validate(pyEditing.value)) as any
+    const res = (await strategyScriptsApi.validate(key)) as any
     pyStatus.value = res.status || 'validated'
     pyError.value = res.error || ''
     applyPyParams(res.inputs_schema)
@@ -203,6 +216,10 @@ async function validatePy() {
 
 async function activatePy() {
   if (!pyEditing.value) return
+  if (pyDirty.value) {
+    addToast(t('Save the script first — Activate publishes the saved source.'), 'error')
+    return
+  }
   pyBusy.value = true
   try {
     const res = (await strategyScriptsApi.activate(pyEditing.value)) as any
@@ -271,12 +288,17 @@ async function deletePy() {
 
 async function runPyBacktest() {
   if (!pyEditing.value && !(await savePy())) return
-  if (!pyEditing.value) return
+  const key = pyEditing.value
+  if (!key) return
+  if (pyDirty.value) {
+    addToast(t('Save the script first — the backtest runs the saved source.'), 'error')
+    return
+  }
   pyBusy.value = true
   pyError.value = ''
   pyBacktest.value = null
   try {
-    pyBacktest.value = (await strategyScriptsApi.backtest(pyEditing.value, {
+    pyBacktest.value = (await strategyScriptsApi.backtest(key, {
       start: pyStart.value || undefined,
       end: pyEnd.value || undefined,
       initial_cash: 1_000_000,

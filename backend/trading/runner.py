@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 
 import pandas as pd
 
-from backend.backtest.engine import PortfolioState, affordable_quantity
+from backend.backtest.engine import PortfolioState
 from backend.core import activity, events
 from backend.core.db import execute_one, transaction
 from backend.markets import bars as market_bars
@@ -31,7 +31,7 @@ from backend.runtime import registry as script_registry
 from backend.runtime import strategy_service as python_strategy_service
 from backend.strategies import service as strategy_service
 from backend.strategies.spec import CostModel
-from backend.trading import reservations, service, snapshots
+from backend.trading import execution, reservations, service, snapshots
 from backend.trading.service import TradingError
 
 logger = logging.getLogger(__name__)
@@ -49,8 +49,22 @@ class Bar:
     suspended: bool
 
 
+def account_feed(account: dict) -> dict | None:
+    """The account's bound quote feed, else the market's global feed."""
+    from backend.markets import quotes
+
+    market = str(account.get("market") or "cn_a")
+    try:
+        return quotes.resolve_feed(market, str(account.get("quote_feed_id") or ""))
+    except Exception:  # noqa: BLE001 - valuation falls back to the close
+        return None
+
+
 def _bars_with_source(
-    market: str, trade_date, symbols: list[str]
+    market: str,
+    trade_date,
+    symbols: list[str],
+    feed: dict | None = None,
 ) -> tuple[dict[str, Bar], str, str | None]:
     # Paper fills must use the price a broker would quote, so this reads the raw
     # (unadjusted) series; the adjusted one is for return research only.
@@ -73,7 +87,7 @@ def _bars_with_source(
     # flags still come from the daily bar.
     from backend.markets import quotes
 
-    live = quotes.snapshot(market, list(bars))
+    live = quotes.snapshot_for(feed, list(bars)) if feed else quotes.snapshot(market, list(bars))
     quoted = False
     stamps: list[float] = []
     for symbol, quote in live.items():
@@ -93,8 +107,8 @@ def _bars_with_source(
     return bars, source, as_of
 
 
-def _bars(market: str, trade_date, symbols: list[str]) -> dict[str, Bar]:
-    bars, _source, _as_of = _bars_with_source(market, trade_date, symbols)
+def _bars(market: str, trade_date, symbols: list[str], feed: dict | None = None) -> dict[str, Bar]:
+    bars, _source, _as_of = _bars_with_source(market, trade_date, symbols, feed=feed)
     return bars
 
 
@@ -104,33 +118,50 @@ def account_snapshot(account: dict) -> dict:
     account_market = account.get("market") or "cn_a"
     trade_date = market_bars.latest_bar_date(account_market)
     codes = [p["symbol"] for p in positions]
-    bars, price_source, as_of = _bars_with_source(account_market, trade_date, codes)
-    market_value = 0.0
+    bars, price_source, as_of = _bars_with_source(
+        account_market, trade_date, codes, feed=account_feed(account)
+    )
+    ruleset = execution.ruleset_for(account, codes)
+    prices = execution.price_map({p["symbol"]: p for p in positions}, bars)
+    summary = execution.summarize(
+        {p["symbol"]: p for p in positions}, float(account["cash"]), prices, ruleset
+    )
     enriched = []
     for position in positions:
-        bar = bars.get(position["symbol"])
-        price = bar.close if bar and bar.close == bar.close else position["last_price"]
-        value = position["shares"] * (price or 0.0)
-        market_value += value
+        symbol = str(position["symbol"])
+        rules = ruleset.for_symbol(symbol)
+        price = prices.get(symbol)
+        value = (
+            float(position["shares"]) * float(price or 0.0) * rules.multiplier
+            if not rules.is_margin
+            else (float(price or 0.0) - float(position["avg_cost"]))
+            * float(position["shares"])
+            * rules.multiplier
+        )
         enriched.append(
             {
                 **position,
                 "price": price,
                 "market_value": value,
-                "unrealized_pnl": (price - position["avg_cost"]) * position["shares"]
-                if price
-                else 0.0,
+                "unrealized_pnl": (
+                    (float(price) - float(position["avg_cost"]))
+                    * float(position["shares"])
+                    * rules.multiplier
+                    if price
+                    else 0.0
+                ),
             }
         )
     realized = service.realized_pnl(account["account_id"])
-    unrealized = sum(item["unrealized_pnl"] for item in enriched)
-    equity = float(account["cash"]) + market_value
+    unrealized = summary.unrealized
+    equity = summary.equity
     deposits = service.net_deposits(account["account_id"])
     base = float(account.get("initial_cash") or 0.0) + deposits
     return {
         "account": account,
         "positions": enriched,
-        "market_value": market_value,
+        "market_value": summary.market_value,
+        "margin_used": summary.margin_used,
         "equity": equity,
         "realized_pnl": realized,
         "unrealized_pnl": unrealized,
@@ -146,15 +177,14 @@ def account_snapshot(account: dict) -> dict:
 def account_state(account: dict, day, market: str) -> PortfolioState:
     """Cash and positions as the runtime should see them."""
     positions = {p["symbol"]: p for p in service.list_positions(account["account_id"])}
-    held_bars = _bars(market, day, list(positions))
+    held_bars = _bars(market, day, list(positions), feed=account_feed(account))
     prices: dict[str, float] = {}
     for symbol, position in positions.items():
         bar = held_bars.get(symbol)
         price = bar.close if bar and bar.close == bar.close else position["last_price"]
         prices[symbol] = float(price or 0.0)
-    market_value = sum(
-        float(position["shares"]) * prices[symbol] for symbol, position in positions.items()
-    )
+    ruleset = execution.ruleset_for(account, list(positions))
+    summary = execution.summarize(positions, float(account["cash"]), prices, ruleset)
     return PortfolioState(
         signal_date=pd.Timestamp(day),
         pos=0,
@@ -162,7 +192,7 @@ def account_state(account: dict, day, market: str) -> PortfolioState:
         holdings={s: float(p["shares"]) for s, p in positions.items()},
         avg_cost={s: float(p.get("avg_cost") or 0.0) for s, p in positions.items()},
         prices=prices,
-        portfolio_value=float(account["cash"]) + market_value,
+        portfolio_value=summary.equity,
     )
 
 
@@ -176,6 +206,8 @@ def _place_fill(
     price: float,
     cost: float,
     target_weight: float,
+    multiplier: float = 1.0,
+    position_effect: str = "",
 ) -> dict:
     """Create intent → pending order → fill for one paper trade."""
     instance_id = account.get("instance_id") or ""
@@ -201,12 +233,12 @@ def _place_fill(
         shares=quantity,
         price=price,
         reason="rebalance",
+        multiplier=float(multiplier),
+        position_effect=str(position_effect or ""),
     )
     from backend.trading.adapters import adapter_for
 
-    return adapter_for(account).fill(
-        order_id, quantity=quantity, price=price, fee=cost
-    )
+    return adapter_for(account).fill(order_id, quantity=quantity, price=price, fee=cost)
 
 
 def step(account_id: str, *, trade_date=None) -> dict:
@@ -289,12 +321,12 @@ def _prepare_step(account: dict, trade_date=None) -> dict:
 
     last_date = weights.index[-1]
     target = weights.loc[last_date]
-    target = target[target > 0]
+    target = target[target.abs() > 1e-12]
     if target.empty:
         raise TradingError("the strategy produced no target holdings")
 
     candidates = sorted(set(target.index.tolist()) | set(positions.keys()))
-    bars = _bars(account_market, day, candidates)
+    bars = _bars(account_market, day, candidates, feed=account_feed(account))
     # A target without a bar today (suspended/delisted) is skipped by the buy
     # loop; a completely empty book is a no-op rather than a failed step.
     return {
@@ -327,224 +359,108 @@ def _step_locked(account: dict, prepared: dict) -> dict:
     day = prepared["day"]
     target = prepared["target"]
     bars = prepared["bars"]
+
     positions = {p["symbol"]: p for p in service.list_positions(account_id)}
-
-    cash = float(account["cash"])
-    max_order_value = float(account["max_order_value"])
-    max_positions = int(account["max_positions"])
-    slippage = cost_model.slippage_bps / 10_000.0
-    rules = market_spec.get_market(account_market)
-    lot = rules.lot_size
-    fractional = rules.fractional
-    net_buys_today = (
-        service.same_day_net_buys(account_id, day) if rules.t_plus_one else {}
+    symbols = sorted(set(target.keys()) | set(positions))
+    ruleset = execution.ruleset_for(account, symbols)
+    prices = execution.price_map(positions, bars)
+    net_buys = service.same_day_net_buys(account_id, day)
+    locked = {
+        symbol: value
+        for symbol, value in net_buys.items()
+        if value > 0 and ruleset.for_symbol(symbol).t_plus_one
+    }
+    allow_short = bool(getattr(spec, "constraints", None) and spec.constraints.allow_short)
+    orders, portfolio_value = execution.build_orders(
+        target=target,
+        bars=bars,
+        ruleset=ruleset,
+        positions=positions,
+        cash=float(account["cash"]),
+        prices=prices,
+        cost_model=cost_model,
+        allow_short=allow_short,
+        max_positions=int(account.get("max_positions") or 20),
+        max_order_value=float(account.get("max_order_value") or 0.0),
+        reserved_qty=lambda symbol: reservations.reserved_qty(account_id, symbol),
+        t_plus_one_locked=locked,
     )
 
-    portfolio_value = cash
-    for code, position in positions.items():
-        bar = bars.get(code)
-        price = bar.close if bar and bar.close == bar.close else position["last_price"]
-        if price:
-            portfolio_value += position["shares"] * float(price)
+    placed: list[dict] = []
 
-    orders: list[dict] = []
-    holdings = dict(positions)
+    def record(order: dict, side: str, quantity: float, price: float, fee: float) -> None:
+        placed.append(
+            _place_fill(
+                account,
+                account_market,
+                day,
+                str(order["symbol"]),
+                side,
+                quantity,
+                price,
+                fee,
+                float(order.get("target_weight") or 0.0),
+                multiplier=float(order.get("multiplier") or 1.0),
+                position_effect=str(order.get("position_effect") or ""),
+            )
+        )
+        if instance_id:
+            position = service.get_position(account_id, account_market, str(order["symbol"]))
+            if position:
+                service.sync_strategy_position(
+                    instance_id,
+                    str(order["symbol"]),
+                    size=float(position["shares"]),
+                    entry_price=float(position["avg_cost"]),
+                    current_price=price,
+                )
+            else:
+                service.remove_strategy_position(instance_id, str(order["symbol"]))
 
-    # Sells first.
-    for code, position in list(holdings.items()):
-        weight = float(target.get(code, 0.0))
-        price = position["last_price"]
-        bar = bars.get(code)
-        if bar and bar.close == bar.close:
-            price = bar.close
-        if not price:
-            continue
-        desired_value = portfolio_value * weight
-        desired_shares = _round_qty(desired_value / price, lot, fractional)
-        quantity = position["shares"] - desired_shares
-        reserved = reservations.reserved_qty(account_id, code)
-        if reserved > 0:
-            quantity = min(quantity, max(0.0, float(position["shares"]) - reserved))
-        if rules.t_plus_one:
-            locked = max(0.0, net_buys_today.get(code, 0.0))
-            quantity = min(quantity, max(0.0, float(position["shares"]) - locked))
-        if quantity <= 0:
-            continue
-        if bar and bar.suspended:
-            service.audit(account_id, "order_skipped", {"reason": "suspended"}, code)
-            continue
-        if bar and bar.limit_down:
-            service.audit(account_id, "order_skipped", {"reason": "limit down"}, code)
-            continue
-        affordable = _round_qty(max_order_value / price, lot, fractional)
-        quantity = min(quantity, affordable)
-        if quantity <= 0:
-            continue
-        fill_price = float(price) * (1.0 - slippage)
-        amount = quantity * fill_price
-        cost = cost_model.sell_cost(amount)
-        cash += amount - cost
-        remaining = position["shares"] - quantity
-        if remaining > 0:
+    result = execution.execute_orders(
+        account=account,
+        orders=orders,
+        bars=bars,
+        ruleset=ruleset,
+        cost_model=cost_model,
+        day=day,
+        record=record,
+    )
+    cash = float(result["cash"])
+    positions = {p["symbol"]: p for p in service.list_positions(account_id)}
+    marks = execution.price_map(positions, bars)
+    for symbol, position in positions.items():
+        if symbol in marks:
             service.set_position(
                 account_id,
                 account_market,
-                code,
-                remaining,
-                position["avg_cost"],
-                fill_price,
+                symbol,
+                float(position["shares"]),
+                float(position["avg_cost"]),
+                marks[symbol],
             )
-            position["shares"] = remaining
-            position["last_price"] = fill_price
-            holdings[code] = position
-        else:
-            service.remove_position(account_id, account_market, code)
-            holdings.pop(code, None)
-        order = _place_fill(
-            account, account_market, day, code, "sell", quantity, fill_price, cost, 0.0
-        )
-        if remaining > 0:
-            service.sync_strategy_position(
-                account.get("instance_id") or "",
-                code,
-                size=remaining,
-                entry_price=position["avg_cost"],
-                current_price=fill_price,
-            )
-        else:
-            service.remove_strategy_position(account.get("instance_id") or "", code)
-        service.audit(
-            account_id,
-            "sell",
-            {"shares": quantity, "price": fill_price, "cost": cost},
-            code,
-            account_market,
-        )
-        orders.append(order)
-
-    # Buys, largest target first, within the position cap.
-    existing = len(holdings)
-    ordered = sorted(target.items(), key=lambda item: float(item[1]), reverse=True)
-    for code, weight in ordered:
-        if existing >= max_positions and code not in holdings:
-            break
-        bar = bars.get(code)
-        if not bar or bar.close != bar.close:
-            continue
-        if bar.suspended:
-            service.audit(account_id, "order_skipped", {"reason": "suspended"}, code)
-            continue
-        if bar.limit_up:
-            service.audit(account_id, "order_skipped", {"reason": "limit up"}, code)
-            continue
-        price = bar.close
-        portfolio_value = cash + sum(
-            p["shares"] * float(bars[p["symbol"]].close)
-            for p in holdings.values()
-            if p["symbol"] in bars and bars[p["symbol"]].close == bars[p["symbol"]].close
-        )
-        desired_value = portfolio_value * float(weight)
-        desired_shares = _round_qty(desired_value / price, lot, fractional)
-        current = holdings.get(code)
-        quantity = desired_shares - (current["shares"] if current else 0)
-        if quantity <= 0:
-            continue
-        fill_price = float(price) * (1.0 + slippage)
-        affordable_shares = affordable_quantity(
-            cash, fill_price, lot, fractional, cost_model
-        )
-        affordable_value = _round_qty(max_order_value / fill_price, lot, fractional)
-        quantity = min(quantity, affordable_shares, affordable_value)
-        if quantity <= 0:
-            continue
-        amount = quantity * fill_price
-        cost = cost_model.buy_cost(amount)
-        cash -= amount + cost
-        if current:
-            new_shares = current["shares"] + quantity
-            avg = (current["avg_cost"] * current["shares"] + amount + cost) / new_shares
-            service.set_position(account_id, account_market, code, new_shares, avg, price)
-            current["shares"] = new_shares
-            current["avg_cost"] = avg
-            current["last_price"] = price
-            holdings[code] = current
-        else:
-            avg = (amount + cost) / quantity
-            service.set_position(account_id, account_market, code, quantity, avg, price)
-            holdings[code] = {
-                "symbol": code,
-                "shares": quantity,
-                "avg_cost": avg,
-                "last_price": price,
-            }
-            existing += 1
-        order = _place_fill(
-            account, account_market, day, code, "buy", quantity, fill_price, cost, float(weight)
-        )
-        if account.get("instance_id"):
-            service.sync_strategy_position(
-                account["instance_id"],
-                code,
-                size=float(holdings[code]["shares"]),
-                entry_price=float(holdings[code]["avg_cost"]),
-                current_price=price,
-            )
-        service.audit(
-            account_id,
-            "buy",
-            {"shares": quantity, "price": fill_price, "cost": cost},
-            code,
-            account_market,
-        )
-        orders.append(order)
-
-    # Mark the remaining positions to the latest close.
-    for code, position in holdings.items():
-        bar = bars.get(code)
-        if bar and bar.close == bar.close:
-            service.set_position(
-                account_id,
-                account_market,
-                code,
-                position["shares"],
-                position["avg_cost"],
-                bar.close,
-            )
-
-    service.update_account(account_id, cash=cash)
-    service.audit(
-        account_id,
-        "rebalance",
-        {"orders": len(orders), "equity": portfolio_value},
-        market=account_market,
-    )
-
-    final_positions = service.list_positions(account_id)
-    market_value = sum(
-        float(position["shares"]) * float(position.get("last_price") or 0.0)
-        for position in final_positions
-    )
-    equity = cash + market_value
+    summary = execution.summarize(positions, cash, marks, ruleset)
     snapshots.record(
         account_id,
         day,
-        equity=equity,
+        equity=summary.equity,
         cash=cash,
-        market_value=market_value,
-        instance_id=account.get("instance_id") or "",
+        market_value=summary.market_value,
+        margin_used=summary.margin_used,
+        instance_id=instance_id,
     )
-    label = account.get("instance_id") or account["strategy_id"]
+    label = instance_id or account["strategy_id"]
     activity.log(
         label,
-        f"paper step: {len(orders)} orders, equity {equity:.2f}",
+        f"paper step: {len(result['filled'])} orders, equity {summary.equity:.2f}",
         scope="paper",
         ref_id=account_id,
     )
-    if orders:
+    if result["filled"]:
         activity.notify(
             label,
-            f"Paper rebalance: {len(orders)} orders",
-            body=f"cash {cash:.2f}, equity {equity:.2f} on {day}",
+            f"Paper rebalance: {len(result['filled'])} orders",
+            body=f"cash {cash:.2f}, equity {summary.equity:.2f} on {day}",
             account_id=account_id,
             kind="fill",
         )
@@ -553,10 +469,10 @@ def _step_locked(account: dict, prepared: dict) -> dict:
         {
             "account_id": account_id,
             "strategy_id": account.get("strategy_id") or "",
-            "instance_id": account.get("instance_id") or "",
+            "instance_id": instance_id,
             "trade_date": str(day),
-            "orders": len(orders),
-            "equity": equity,
+            "orders": len(result["filled"]),
+            "equity": summary.equity,
         },
     )
 
@@ -564,10 +480,12 @@ def _step_locked(account: dict, prepared: dict) -> dict:
         "account_id": account_id,
         "market": account_market,
         "trade_date": day,
-        "orders": orders,
+        "orders": placed,
         "cash": cash,
-        "positions": len(holdings),
-        "equity": equity,
+        "positions": sum(
+            1 for quantity in (p["shares"] for p in positions.values()) if abs(quantity) > 1e-9
+        ),
+        "equity": summary.equity,
     }
 
 

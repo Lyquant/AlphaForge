@@ -116,3 +116,58 @@ def test_update_rejects_bad_status():
 
 def test_update_unknown_returns_none():
     assert brokers.update_broker("brk-missing", name="x") is None
+
+
+def test_exness_connection_is_offered_and_validated(monkeypatch):
+    monkeypatch.setenv("EXNESS_API_KEY", "exnsk-test")
+    monkeypatch.setenv("EXNESS_PRIVATE_KEY", "00" * 32)
+    monkeypatch.setenv("EXNESS_ACCOUNT_ID", "25000003341")
+    record = brokers.create_broker(
+        "Exness data",
+        broker="exness",
+        market="forex",
+        mode="live",
+        credential_env="EXNESS_API_KEY,EXNESS_PRIVATE_KEY,EXNESS_ACCOUNT_ID",
+    )
+    assert record["credentials_present"] is True
+    assert record["broker_label"] == "Exness (FX/CFD)"
+    assert "super" not in str(record)
+    brokers.delete_broker(record["broker_id"])
+
+
+def test_exness_check_reports_missing_variables(monkeypatch):
+    for name in ("EXNESS_API_KEY", "EXNESS_PRIVATE_KEY", "EXNESS_ACCOUNT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    record = brokers.create_broker(
+        "Exness broken",
+        broker="exness",
+        market="forex",
+        mode="live",
+        credential_env="EXNESS_API_KEY,EXNESS_PRIVATE_KEY,EXNESS_ACCOUNT_ID",
+    )
+    result = brokers.check(record["broker_id"])
+    assert result["ok"] is False
+    assert "$EXNESS_API_KEY is not set" in result["detail"]
+    brokers.delete_broker(record["broker_id"])
+
+
+def test_exness_check_verifies_credentials(monkeypatch):
+    monkeypatch.setenv("EXNESS_API_KEY", "exnsk-test")
+    monkeypatch.setenv("EXNESS_PRIVATE_KEY", "00" * 32)
+    monkeypatch.setenv("EXNESS_ACCOUNT_ID", "123")
+    monkeypatch.setattr(
+        "backend.markets.providers.exness.access_point",
+        lambda: "https://ap.test",
+    )
+    record = brokers.create_broker(
+        "Exness ok",
+        broker="exness",
+        market="forex",
+        mode="live",
+        credential_env="EXNESS_API_KEY,EXNESS_PRIVATE_KEY,EXNESS_ACCOUNT_ID",
+    )
+    result = brokers.check(record["broker_id"])
+    assert result["ok"] is True
+    assert "market-data connection only" in result["detail"]
+    assert result["adapter"] is None
+    brokers.delete_broker(record["broker_id"])

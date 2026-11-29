@@ -40,12 +40,12 @@ export default function () {
   );
 
   if (__ITER % 10 === 0) {
-    const compiled = http.post(
-      `${BASE}/api/agent/v1/strategy-sources/compile`,
+    const validated = http.post(
+      `${BASE}/api/strategy/validate`,
       JSON.stringify({ code: CODE, market: 'cn_a', interval: '1d', params: {} }),
       { headers: { ...HEADERS, 'Content-Type': 'application/json' } }
     );
-    check(compiled, { 'compile 2xx': (r) => r.status >= 200 && r.status < 300 });
+    check(validated, { 'validate 2xx': (r) => r.status >= 200 && r.status < 300 });
   }
   sleep(1);
 }

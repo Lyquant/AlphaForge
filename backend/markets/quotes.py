@@ -22,25 +22,17 @@ from typing import cast
 
 from backend.core.db import execute, execute_one, query
 from backend.markets import instruments, spec
-from backend.markets.providers import binance, eastmoney, gate, sina, tencent
+from backend.markets.providers import binance, eastmoney, exness, gate, registry, sina, tencent
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS = ("eastmoney", "binance", "gate", "sina", "tencent")
+PROVIDERS = tuple(key for key, item in registry.PROVIDERS.items() if item.quote_markets)
 INTERVALS = ("snapshot",)
 
-# A provider only understands the markets it was written for: Eastmoney covers
-# A-share/US/HK/FX/futures, Binance is crypto-only, and Sina/Tencent are
-# A-share-only. Validation enforces this so a feed cannot silently shadow a
-# working one with an incompatible provider.
-MARKET_PROVIDERS = {
-    "cn_a": ("eastmoney", "sina", "tencent"),
-    "us": ("eastmoney",),
-    "hk": ("eastmoney",),
-    "forex": ("eastmoney",),
-    "futures": ("eastmoney",),
-    "crypto": ("binance", "gate"),
-}
+# A provider only understands the markets the registry declares it for;
+# validation enforces this so a feed cannot silently shadow a working one
+# with an incompatible provider.
+MARKET_PROVIDERS = registry.quote_markets()
 CACHE_TTL = 3.0
 FEED_CACHE_TTL = 5.0
 STATUS_WRITE_INTERVAL = 15.0
@@ -95,9 +87,7 @@ def _row(row: dict | None) -> dict | None:
 
 def list_feeds(market: str = "") -> list[dict]:
     if market:
-        rows = query(
-            "SELECT * FROM quote_feeds WHERE market=%s ORDER BY created_at", (market,)
-        )
+        rows = query("SELECT * FROM quote_feeds WHERE market=%s ORDER BY created_at", (market,))
     else:
         rows = query("SELECT * FROM quote_feeds ORDER BY market, created_at")
     return [cast(dict, _row(row)) for row in rows]
@@ -107,9 +97,7 @@ def get_feed(feed_id: str) -> dict | None:
     return _row(execute_one("SELECT * FROM quote_feeds WHERE feed_id=%s", (feed_id,)))
 
 
-def _validate(
-    market: str, provider: str, interval: str, endpoint: str, feed_id: str = ""
-) -> None:
+def _validate(market: str, provider: str, interval: str, endpoint: str, feed_id: str = "") -> None:
     try:
         market_spec = spec.get_market(market)
     except Exception as exc:
@@ -275,11 +263,11 @@ def _secid(market: str, symbol: str) -> str:
 def _fetch_one(feed: dict, symbol: str) -> dict:
     provider = str(feed["provider"])
     if provider == "binance":
-        quote = binance.fetch_quote(
-            symbol, str(feed.get("endpoint") or binance.BASE_URL)
-        )
+        quote = binance.fetch_quote(symbol, str(feed.get("endpoint") or binance.BASE_URL))
     elif provider == "gate":
         quote = gate.fetch_quote(symbol)
+    elif provider == "exness":
+        quote = exness.fetch_quote(symbol)
     elif provider == "sina":
         if str(feed["market"]) == "forex":
             quote = sina.fetch_fx_quote(symbol)
@@ -295,9 +283,7 @@ def _fetch_one(feed: dict, symbol: str) -> dict:
         )
     else:
         secid = _secid(str(feed["market"]), symbol)
-        quote = eastmoney.fetch_quote(
-            secid, str(feed.get("endpoint") or eastmoney.QUOTE_URL)
-        )
+        quote = eastmoney.fetch_quote(secid, str(feed.get("endpoint") or eastmoney.QUOTE_URL))
     quote["symbol"] = symbol
     quote["source"] = provider
     quote["feed_id"] = str(feed["feed_id"])
@@ -306,7 +292,7 @@ def _fetch_one(feed: dict, symbol: str) -> dict:
 
 _FALLBACKS = {
     "cn_a": ("eastmoney", "sina", "tencent"),
-    "forex": ("eastmoney", "sina"),
+    "forex": ("eastmoney", "exness", "sina"),
     "us": ("eastmoney", "sina", "tencent"),
     "crypto": ("binance", "gate"),
 }
@@ -351,11 +337,20 @@ def snapshot(market: str, symbols: list[str], *, max_age: float = CACHE_TTL) -> 
     Returns ``{}`` when no feed is configured or every upstream request fails;
     callers then fall back to the latest stored bar.
     """
+    return snapshot_for(enabled_feed(market), symbols, max_age=max_age)
+
+
+def snapshot_for(
+    feed: dict | None, symbols: list[str], *, max_age: float = CACHE_TTL
+) -> dict[str, dict]:
+    """Fresh quotes for ``symbols`` from one explicit feed row.
+
+    Accounts price themselves with their bound feed via ``resolve_feed``; this
+    works even when another feed of the same market currently holds the global
+    enabled flag.
+    """
     codes = [str(symbol) for symbol in dict.fromkeys(symbols) if symbol][:QUOTE_MAX_SYMBOLS]
-    if not codes:
-        return {}
-    feed = enabled_feed(market)
-    if not feed:
+    if not codes or not feed:
         return {}
 
     feed_id = str(feed["feed_id"])
@@ -387,7 +382,7 @@ def snapshot(market: str, symbols: list[str], *, max_age: float = CACHE_TTL) -> 
                 fetched.append(future.result())
             except Exception as exc:  # noqa: BLE001 - per-symbol isolation
                 error = f"{symbol}: {exc}"
-                logger.warning("quote failed for %s/%s: %s", market, symbol, exc)
+                logger.warning("quote failed for %s/%s: %s", feed.get("market"), symbol, exc)
             finally:
                 with _inflight_lock:
                     if _inflight.get((feed_id, symbol)) is future:
@@ -409,6 +404,22 @@ def snapshot(market: str, symbols: list[str], *, max_age: float = CACHE_TTL) -> 
                 break
     _write_status(feed, "" if quotes else (error or "no quotes returned"), stamp)
     return quotes
+
+
+def resolve_feed(market: str, feed_id: str) -> dict | None:
+    """The account-bound feed for ``market``, else the market's enabled feed.
+
+    An empty or unknown ``feed_id`` falls back to the global feed, so accounts
+    created before the binding existed keep their behaviour. A bound feed is
+    used regardless of the market-wide enabled flag: the binding is the
+    account's own choice.
+    """
+    key = spec.get_market(market).key
+    if feed_id:
+        feed = get_feed(str(feed_id))
+        if feed and str(feed["market"]) == key:
+            return feed
+    return enabled_feed(key)
 
 
 def check_feed(feed_id: str) -> dict:
@@ -453,7 +464,9 @@ __all__ = [
     "get_feed",
     "list_feeds",
     "providers_for",
+    "resolve_feed",
     "seed_defaults",
     "snapshot",
+    "snapshot_for",
     "update_feed",
 ]

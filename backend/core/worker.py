@@ -43,6 +43,8 @@ HANDLER_SPECS: dict[str, tuple[str, str]] = {
     "trading_step": ("backend.trading.runtime", "run_step_job"),
     "trading_match": ("backend.trading.runtime", "run_match_job"),
     "plan_execute": ("backend.trading.runtime", "run_plan_job"),
+    "agent_turn": ("backend.agent.assistant", "run_turn_job"),
+    "agent_reindex": ("backend.agent.embeddings", "run_reindex_job"),
 }
 
 ALL_TYPES = tuple(HANDLER_SPECS)

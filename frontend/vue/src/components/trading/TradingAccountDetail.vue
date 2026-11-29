@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import * as echarts from 'echarts'
+import { ref, watch } from 'vue'
 import { t } from '../../i18n'
 import AsyncState from '../AsyncState.vue'
+import PerformanceChart from '../charts/PerformanceChart.vue'
 
 const props = defineProps<{
   snapshot: any
@@ -46,8 +46,6 @@ const cashAmount = defineModel<number>('cashAmount', { required: true })
 const cashNote = defineModel<string>('cashNote', { required: true })
 const reservationForm = defineModel<any>('reservationForm', { required: true })
 
-const chartEl = ref<HTMLElement | null>(null)
-let chart: echarts.ECharts | null = null
 const equityView = ref<any[]>([])
 
 watch(
@@ -56,41 +54,6 @@ watch(
   { immediate: true, deep: true }
 )
 
-async function renderEquity() {
-  await nextTick()
-  if (!chartEl.value || !props.equity.length) return
-  if (!chart || chart.getDom() !== chartEl.value) {
-    chart?.dispose()
-    chart = echarts.init(chartEl.value)
-  }
-  const points = props.equity
-  chart.setOption({
-    grid: { left: 60, right: 20, top: 20, bottom: 30 },
-    tooltip: { trigger: 'axis' },
-    xAxis: {
-      type: 'category',
-      data: points.map(point => String(point.trade_date).slice(0, 10)),
-      axisLabel: { fontSize: 10 },
-    },
-    yAxis: { type: 'value', scale: true, axisLabel: { fontSize: 10 } },
-    series: [{
-      name: t('Equity'),
-      type: 'line',
-      showSymbol: points.length <= 3,
-      symbolSize: 6,
-      smooth: true,
-      data: points.map(point => Number(point.equity)),
-      lineStyle: { color: '#3b82f6', width: 1.6 },
-      areaStyle: { color: 'rgba(59,130,246,0.08)' },
-    }],
-  })
-  chart.resize()
-}
-
-watch(tab, value => { if (value === 'equity') void renderEquity() })
-watch(() => props.equity, () => { if (tab.value === 'equity') void renderEquity() }, { deep: true })
-onMounted(() => { if (tab.value === 'equity') void renderEquity() })
-onUnmounted(() => { chart?.dispose(); chart = null })
 </script>
 
 <template>
@@ -187,7 +150,7 @@ onUnmounted(() => { chart?.dispose(); chart = null })
           <AsyncState v-if="tabErrors.equity" :error="tabErrors.equity" :retry="retryExtras" />
           <template v-else>
           <h3 style="margin-top:14px">{{ t('Equity snapshots') }}</h3>
-          <div ref="chartEl" class="equity-chart"></div>
+          <PerformanceChart :points="equity" :height="280" />
           <div class="table-scroll">
           <table class="af">
             <thead><tr><th>{{ t('Date') }}</th><th class="num">{{ t('Equity') }}</th><th class="num">{{ t('Cash') }}</th><th class="num">{{ t('Market value') }}</th></tr></thead>
@@ -255,7 +218,6 @@ onUnmounted(() => { chart?.dispose(); chart = null })
 .neg { color: var(--red); }
 .notice { padding: 8px 10px; border-radius: 6px; font-size: 12px; margin: 8px 0; }
 .notice.warn { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
-.equity-chart { height: 280px; width: 100%; margin: 8px 0 12px; }
 @media (max-width: 720px) {
   .detail-head { flex-wrap: wrap; gap: 8px; }
   .row-actions { flex-wrap: wrap; }
