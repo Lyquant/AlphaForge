@@ -636,6 +636,14 @@ selected page.
   `canLeaveTab()`. At ≤900px the sidebar collapses to a 60px icon rail and the
   list is hidden; the content header then carries a compact session `<select>`
   + `+` (`components/SessionSwitcher.vue`).
+- **Workspace state is server-side.** The open strategy/chart sessions are a
+  project-scoped record (`workspace_state`: `state` JSONB, `rev` for optimistic
+  writes), read and written through `GET|PUT /api/system/workspace` by
+  `composables/useWorkspaceSync.ts`; localStorage stays the synchronous boot
+  cache. The web app and a desktop shell therefore share one session list, and a
+  writer that loses the `rev` race re-reads instead of overwriting. The schema
+  is at revision 33. `GET /api/system/info` also reports `api_version` and
+  `min_client_version`, so a client can gate itself against the API it found.
 - `components/PageMenuDrawer.vue` is the middle column. Entity modules publish
   their **entity list** into it — the page keeps the data and renders the list,
   and `WorkbenchLayout.vue` teleports that markup into the drawer — so the

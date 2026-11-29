@@ -27,23 +27,26 @@ function text(value: unknown, fallback = '') {
   return typeof value === 'string' ? value : fallback
 }
 
+function normalize(raw: any): { tabs: StrategyTab[]; activeId: string } {
+  const rows = Array.isArray(raw?.tabs) ? raw.tabs : []
+  const tabs = rows
+    .filter(
+      (row: any) =>
+        row && typeof row.id === 'string' && row.id && row.id !== DRAFT_TAB_ID,
+    )
+    .map((row: any) => ({
+      id: row.id,
+      label: text(row.label) || row.id,
+      origin: text(row.origin, 'ui'),
+      tab: text(row.tab, 'overview'),
+    }))
+    .slice(-MAX_TABS)
+  return { tabs, activeId: text(raw?.activeId) }
+}
+
 function read(): { tabs: StrategyTab[]; activeId: string } {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
-    const rows = Array.isArray(raw?.tabs) ? raw.tabs : []
-    const tabs = rows
-      .filter(
-        (row: any) =>
-          row && typeof row.id === 'string' && row.id && row.id !== DRAFT_TAB_ID,
-      )
-      .map((row: any) => ({
-        id: row.id,
-        label: text(row.label) || row.id,
-        origin: text(row.origin, 'ui'),
-        tab: text(row.tab, 'overview'),
-      }))
-      .slice(-MAX_TABS)
-    return { tabs, activeId: text(raw?.activeId) }
+    return normalize(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'))
   } catch {
     return { tabs: [], activeId: '' }
   }
@@ -84,6 +87,23 @@ export const useStrategyTabsStore = defineStore('strategyTabs', () => {
   }
 
   const activeTab = computed(() => tabs.value.find(tab => tab.id === activeId.value) || null)
+
+  /** The session list as stored on the server (workspace sync). */
+  function snapshot() {
+    return { tabs: tabs.value, activeId: activeId.value }
+  }
+
+  /** Adopt a workspace record fetched from the server. */
+  function hydrate(value: any) {
+    if (!value || typeof value !== 'object') return
+    const stored = normalize(value)
+    loaded = true
+    tabs.value = stored.tabs
+    activeId.value = stored.tabs.some(tab => tab.id === stored.activeId)
+      ? stored.activeId
+      : stored.tabs[stored.tabs.length - 1]?.id || ''
+    persist()
+  }
 
   /** Open a tab (or refresh its label) and make it active. */
   function open(tab: {
@@ -183,6 +203,8 @@ export const useStrategyTabsStore = defineStore('strategyTabs', () => {
     activeId,
     activeTab,
     init,
+    snapshot,
+    hydrate,
     open,
     activate,
     rename,

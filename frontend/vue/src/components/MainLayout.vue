@@ -13,6 +13,7 @@ import { modules, moduleForRoute, pageKeyForRoute, isSessionRoute, type Module }
 import { iconPaths } from '../navigationIcons'
 import { workbenchActive } from '../composables/useWorkbenchFrame'
 import { onRealtime, startRealtime, stopRealtime } from '../composables/useRealtime'
+import { useWorkspaceSync } from '../composables/useWorkspaceSync'
 import ModuleBar from './ModuleBar.vue'
 import PanelIcon from './PanelIcon.vue'
 import PageMenuDrawer from './PageMenuDrawer.vue'
@@ -24,6 +25,7 @@ import ToastNotification from './ToastNotification.vue'
 
 const route = useRoute()
 const router = useRouter()
+useWorkspaceSync()
 const jobsStore = useJobsStore()
 const layout = useLayoutStore()
 const drawer = useDrawerStore()

@@ -9,11 +9,13 @@ import shutil
 import sys
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from backend.auth_tokens import SCOPE_READ, SCOPE_REGISTER, require_scope
+from backend.auth_tokens import SCOPE_READ, SCOPE_REGISTER, current_project, require_scope
+from backend.core.schema_version import SCHEMA_VERSION
+from backend.system import workspace
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,10 @@ class SystemInfo(BaseModel):
     total_memory_gb: float
     uptime_seconds: float | None
     timestamp: str
+    # A client checks these before trusting the API: the schema revision it is
+    # talking to and the oldest client the server still supports.
+    api_version: int = 0
+    min_client_version: str = ""
 
 
 class ResourceUsage(BaseModel):
@@ -105,6 +111,8 @@ async def system_info():
         total_memory_gb=total_mem_gb,
         uptime_seconds=_get_uptime_seconds(),
         timestamp=datetime.now(UTC).isoformat(),
+        api_version=SCHEMA_VERSION,
+        min_client_version=os.getenv("MIN_CLIENT_VERSION", ""),
     )
 
 
@@ -175,3 +183,24 @@ async def run_migrations():
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Migration failed: {e}") from e
+
+class WorkspacePayload(BaseModel):
+    state: dict = Field(default_factory=dict)
+    rev: int | None = None
+
+
+@router.get("/workspace", dependencies=[Depends(require_scope(SCOPE_READ))])
+def read_workspace(request: Request):
+    """The project's open sessions and their active ids."""
+    return workspace.get_workspace(current_project(request))
+
+
+@router.put("/workspace", dependencies=[Depends(require_scope(SCOPE_REGISTER))])
+def write_workspace(body: WorkspacePayload, request: Request):
+    try:
+        return workspace.put_workspace(current_project(request), body.state, body.rev)
+    except workspace.WorkspaceConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+

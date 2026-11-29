@@ -1938,3 +1938,13 @@ ALTER TABLE backtest_runs            ADD COLUMN IF NOT EXISTS actor  TEXT NOT NU
 CREATE INDEX IF NOT EXISTS idx_strategies_origin ON strategies (origin);
 CREATE INDEX IF NOT EXISTS idx_backtest_runs_version
     ON backtest_runs (strategy_id, source_version, created_at DESC);
+
+-- The workspace follows the project, not the browser: the open strategy/chart
+-- sessions are shared by the web app and a desktop shell. `rev` makes a write
+-- conditional so two windows cannot silently overwrite each other.
+CREATE TABLE IF NOT EXISTS workspace_state (
+    project_name TEXT PRIMARY KEY,
+    state        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    rev          BIGINT NOT NULL DEFAULT 1,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

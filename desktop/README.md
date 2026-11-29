@@ -37,16 +37,14 @@ AF_URL=https://alphaforge.example.com npm start
 - Deep links: `alphaforge://session/strategy/<id>` and
   `alphaforge://session/chart/<market>/<symbol>` open the matching route.
 - External links open in the default browser; the renderer has
-  `nodeIntegration: false`, `sandbox: true`, no preload yet.
+  `nodeIntegration: false`, `sandbox: true`, and a preload that only reports
+  the title-bar inset.
 
 ## What is deliberately not here yet
 
 - **Keychain + device pairing.** The app still reads `alphaforge.apiToken`
   from the web app's storage. The next step is a Keychain-backed token and a
   browser pairing page (`api_tokens` per device).
-- **Server-side workspace state.** Sessions and layouts live in `localStorage`,
-  so this shell and the browser do not share a workspace yet; a
-  `workspace_state` API is the fix.
 - **Session windows / notifications / tray.** One window for now.
 - **Packaging.** `electron-builder` + Developer ID signing/notarization, and a
   `VITE_API_ORIGIN` build of the frontend for a shell that does not load the
