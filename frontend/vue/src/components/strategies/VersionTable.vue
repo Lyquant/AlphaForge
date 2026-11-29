@@ -42,6 +42,10 @@ function deltaText(value: number | null) {
     : `${sign}${value.toFixed(2)}`
 }
 
+const metricLabel = computed(
+  () => METRICS.find(item => item.key === metric.value)?.label || '',
+)
+
 const selectedVersion = computed(() => {
   const run = props.runs.find(item => item.run_id === props.selectedRunId)
   return run ? Number(run.source_version || 0) : null
@@ -129,7 +133,7 @@ function onRow(event: MouseEvent, row: any) {
             <th class="num">{{ t('Sharpe') }}</th>
             <th class="num">{{ t('Max DD') }}</th>
             <th class="num">{{ t('Calmar') }}</th>
-            <th class="num">Δ {{ t(METRICS.find(item => item.key === metric)?.label || '') }}</th>
+            <th class="num">Δ {{ t(metricLabel) }}</th>
             <th>{{ t('Status') }}</th>
           </tr>
         </thead>
@@ -161,9 +165,7 @@ function onRow(event: MouseEvent, row: any) {
               <span
                 v-if="row.delta !== null"
                 class="version-delta"
-                :class="['total_return', 'max_drawdown', 'win_rate'].includes(metric)
-                  ? row.delta >= 0 ? 'pos' : 'neg'
-                  : row.delta >= 0 ? 'pos' : 'neg'"
+                :class="row.delta >= 0 ? 'pos' : 'neg'"
               >{{ deltaText(row.delta) }}</span>
               <span v-else>—</span>
             </td>

@@ -382,7 +382,6 @@ function inputsLabel(manifest: any): string {
 
 <style scoped>
 .overview-chart { padding: 12px; }
-.context-card { padding-top: 10px; }
 .overview-chart .detail-head { margin-bottom: 4px; }
 .compare-head {
   align-items: flex-end;
@@ -396,29 +395,6 @@ function inputsLabel(manifest: any): string {
   gap: 10px;
   flex-wrap: wrap;
   min-width: 0;
-}
-.compare-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.compare-field > span {
-  font-size: 9.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text2);
-}
-.compare-select {
-  max-width: 260px;
-  min-width: 0;
-  height: 27px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--text);
-  font-size: 11.5px;
 }
 .compare-meta {
   margin: 2px 0 6px;
@@ -504,27 +480,6 @@ function inputsLabel(manifest: any): string {
 .spec-grid.compact { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .spec-grid dt { font-size: 9px; text-transform: uppercase; color: var(--text2); }
 .spec-grid dd { margin: 2px 0 0; font-size: 12px; }
-.run-ledger { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
-.run-ledger summary {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text);
-  cursor: pointer;
-  list-style: none;
-}
-.run-ledger summary::-webkit-details-marker { display: none; }
-.run-ledger summary::before {
-  content: '▸';
-  font-size: 9px;
-  color: var(--text2);
-  transition: transform 0.15s;
-}
-.run-ledger[open] summary::before { transform: rotate(90deg); }
-.ledger-table { margin-top: 6px; max-height: 260px; overflow: auto; }
-.ledger-empty { padding: 8px 0 2px; }
 .empty-overview { padding: 20px; }
 .empty-overview h4 { margin-bottom: 4px; font-size: 13px; }
 .activity-card { padding: 12px; }

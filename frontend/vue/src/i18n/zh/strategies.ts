@@ -390,26 +390,14 @@ Object.assign(zh, {
 Object.assign(zh, {
   Current: '当前',
   'Restore this version': '恢复此版本',
-  'Click a run to compare it; shift-click sets the baseline':
-    '点击一次回测进行对比；Shift+点击设为基线',
   '{n} entries': '{n} 条',
   'New deployment': '新建部署',
   '{running} running / {total} total': '{running} 个运行中 / 共 {total} 个',
 })
 
 Object.assign(zh, {
-  Holdings: '持仓数',
   Turnover: '换手',
   Price: '价格',
-  Exposure: '持仓暴露',
-  'Instrument & fills': '标的与买卖点',
-  'Holdings and turnover across the selected run': '选中回测期间的持仓数与换手',
-  'No price data for this run.': '这次回测没有可用于绘图的行情数据。',
-  'No exposure data for this run.': '这次回测没有持仓数据。',
-})
-
-Object.assign(zh, {
-  'Show all runs': '查看全部回测',
 })
 
 Object.assign(zh, {
@@ -417,23 +405,14 @@ Object.assign(zh, {
   Side: '方向',
   Reason: '原因',
   Status: '状态',
-  'Trade ledger': '成交明细',
-  '{n} fills': '{n} 笔',
-  'showing the latest {n}': '显示最近 {n} 笔',
-  'No fills for this run.': '这次回测没有成交。',
   'Current configuration': '当前配置',
   'Run a backtest from the header, or ask the assistant to write and run one — the comparison shows up here.':
     '点右上角「运行回测」，或让助手写一个并跑一次，对比结果会出现在这里。',
 })
 
 Object.assign(zh, {
-  'Compare with': '对比',
-  'Add a run': '添加回测',
-  'Auto (best of the previous version)': '自动（上一版本最佳）',
   'Remove from the comparison': '移出对比',
   'Aligned to {start} → {end}': '对齐到 {start} → {end}',
-  'Click to select a run; shift-click adds or removes it as a comparison':
-    '点击选为当前回测；Shift+点击加入或移出对比',
 })
 
 Object.assign(zh, {
@@ -443,7 +422,6 @@ Object.assign(zh, {
 Object.assign(zh, {
   'Run details': '回测明细',
   'All versions': '全部版本',
-  '{n} runs across {m} versions': '共 {n} 次回测 · {m} 个版本',
   'Click a row to select; shift-click compares it': '点行选中，Shift+点击加入对比',
 })
 

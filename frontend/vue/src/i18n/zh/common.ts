@@ -31,8 +31,6 @@ export const zh: Record<string, string> = {
   Charts: '图表',
   Run: '运行',
   Baseline: '对比基线',
-  'No baseline': '不对比',
-  'No version': '无版本',
   'Show this run in the comparison': '在对比画布中查看这次回测',
   Browse: '浏览',
   'None open': '暂无',

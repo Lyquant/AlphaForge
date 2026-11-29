@@ -264,8 +264,6 @@ Object.assign(zh, {
   'Hidden on this timeframe': '该周期隐藏',
   'N/A here': '本周期不显示',
   'Loading…': '加载中…',
-  'Buy': '买',
-  'Sell': '卖',
   'Return': '收益',
   'Backtest added to the chart': '回测已添加到图表',
   'Recent': '最近使用',

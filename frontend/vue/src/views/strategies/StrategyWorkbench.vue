@@ -181,9 +181,7 @@ const selectedRunId = ref('')
 const baselineRunIds = ref<string[]>([])
 // Baselines the user picked stay; the inferred one follows the selection.
 const baselinePinned = ref(false)
-const runDetails = reactive<
-  Record<string, { equity: any[]; metrics: Record<string, any>; run?: any; tradesTotal?: number }>
->({})
+const runDetails = reactive<Record<string, { equity: any[]; metrics: Record<string, any> }>>({})
 
 const completedRuns = computed(() =>
   backtestRuns.value.filter((run: any) => run.status === 'completed'),
@@ -311,8 +309,6 @@ async function ensureRunDetail(runId: string) {
     runDetails[runId] = {
       equity: detail.equity || [],
       metrics: detail.run?.metrics || {},
-      run: detail.run || null,
-      tradesTotal: Number(detail.trades_total || 0),
     }
   } catch {
     if (alive.value && selectedId.value === id) delete runDetails[runId]

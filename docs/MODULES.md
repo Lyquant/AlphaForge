@@ -50,7 +50,7 @@ Teleport 把列表送进抽屉的 `#af-drawer-body`，所以中间列就是列�
 - Strategies → 页面壳 `views/Strategies.vue`（抽屉 + 标签） + `views/strategies/StrategyWorkbench.vue`（单策略画布） + `components/strategies/StrategyBrowser|FormPanel|Overview|SourceTab|InstancesTab|VersionsTab|LogsTab|BacktestsTab|AssistantPanel`；标签状态在 `stores/strategyTabs.ts`
 - Trading → `components/trading/TradingPlansPage|TradingLedgerPage|TradingAccountDetail`
 - Backtest → `components/backtest/BacktestBatches|BacktestMetricsGrid|BacktestRiskPanels|BacktestMonthlyReturns|BacktestTradesTable`
-- Factors → `components/factors/FactorLibrary|FactorCompute|FactorOverview|FactorAnalysis|FactorHealthPanel|FactorCreateModal|FactorEditModal`
+- Factors → `components/factors/FactorOverview|FactorAnalysis|FactorHealthPanel|FactorCreateModal|FactorEditModal`
 - Charts → `views/Markets.vue`（图表标签解析与 URL 同步）+ `views/markets/MarketChart.vue` + `components/indicators/IndicatorsLibrary|IndicatorsAlertsPanel|IndicatorsCreateModal|IndicatorsLibraryDialog|IndicatorSettingsDialog`；标签状态在 `stores/charts.ts`
 图表主体由 `MarketChart.vue` 持有 ECharts 生命周期；指标库从图表内弹窗打开，信号预警在图表内的抽屉中打开，没有独立菜单项。
 

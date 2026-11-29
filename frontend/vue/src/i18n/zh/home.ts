@@ -89,7 +89,6 @@ export const zh: Record<string, string> = {
   'No positions.': '暂无持仓。',
   'No strategies yet.': '暂无策略。',
   'Open factor library': '打开因子库',
-  'Quantity': '数量',
   'Recent backtest returns': '最近回测收益',
   'Top factors by IC': 'IC 最高的因子',
   'positions': '持仓',
