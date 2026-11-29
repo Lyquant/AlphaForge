@@ -18,7 +18,6 @@ import PanelIcon from './PanelIcon.vue'
 import PageMenuDrawer from './PageMenuDrawer.vue'
 import SessionList from './SessionList.vue'
 import { t, useI18n } from '../i18n'
-import SidebarToggleIcon from './SidebarToggleIcon.vue'
 import SessionSwitcher from './SessionSwitcher.vue'
 import ToastNotification from './ToastNotification.vue'
 
@@ -443,17 +442,6 @@ onUnmounted(() => {
              target stays in the DOM on every page: it must exist before the
              artifact mounts, and it is outside the page's own subtree. -->
         <div v-show="sessionPage" class="content-head">
-          <button
-            v-if="drawer.listTitle"
-            class="content-head-btn"
-            :class="{ active: drawer.open }"
-            :title="drawer.open ? t('Hide panel') : t('Show panel')"
-            :aria-label="drawer.open ? t('Hide panel') : t('Show panel')"
-            :aria-pressed="drawer.open"
-            @click="drawer.toggle()"
-          >
-            <SidebarToggleIcon :size="16" />
-          </button>
           <div id="af-artifact-head" class="content-head-body"></div>
           <span class="content-head-fallback">{{ t(activeModule.label) }}</span>
           <SessionSwitcher class="content-head-switch" />
@@ -576,17 +564,6 @@ onUnmounted(() => {
   background: var(--card);
   border-bottom: 1px solid var(--border);
 }
-.content-head-btn {
-  width: 30px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: none;
-  background: transparent;
-  color: var(--text2);
-  cursor: pointer;
-}
-.content-head-btn:hover { background: var(--hover); color: var(--text); }
 .content-head-body {
   flex: 1;
   min-width: 0;
