@@ -3,6 +3,7 @@
 // This is a thin client: it owns the window, the menu and (later) the native
 // bridges, while the UI is the same web app the browser serves. Nothing in
 // here reads the database, runs a backtest or talks to the market data.
+const path = require('node:path')
 const { app, BrowserWindow, Menu, shell } = require('electron')
 
 const APP_ORIGIN = (process.env.AF_URL || 'http://localhost:3001').replace(/\/$/, '')
@@ -50,6 +51,7 @@ function openWindow(target = APP_ORIGIN) {
     backgroundColor: '#f7f7f8',
     titleBarStyle: 'hiddenInset',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

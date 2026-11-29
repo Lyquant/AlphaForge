@@ -6,6 +6,14 @@ import App from './App.vue'
 import router from './router'
 import './styles/globals.css'
 
+// A desktop shell renders the page edge to edge; the traffic lights need room
+// above the sidebar, and the sidebar head doubles as the window drag handle.
+const shellBridge = (window as any).__AF_SHELL__
+if (shellBridge?.titleBarInset) {
+  document.documentElement.classList.add('af-shell')
+  document.documentElement.style.setProperty('--titlebar-inset', `${shellBridge.titleBarInset}px`)
+}
+
 const app = createApp(App)
 
 app.config.errorHandler = (error, _instance, info) => {
