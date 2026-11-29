@@ -106,6 +106,73 @@ const topRuns = computed(() =>
     .slice(0, 3),
 )
 
+/** Metrics whose zero is meaningful, so "share of positive runs" says something. */
+const SIGNED_METRICS = ['sharpe', 'sortino', 'total_return', 'cagr', 'calmar', 'excess_return']
+
+function fmtMetric(value: number | null | undefined) {
+  if (value === null || value === undefined) return '—'
+  return ['total_return', 'max_drawdown'].includes(metric.value)
+    ? `${(value * 100).toFixed(1)}%`
+    : value.toFixed(2)
+}
+
+/**
+ * How much of the best result survives a one-step move in any parameter.
+ * A best cell that its neighbours do not share is a peak, not a surface.
+ */
+const robustness = computed(() => {
+  const scored = runs.value
+    .map((run: any) => ({ run, value: metricOf(run) }))
+    .filter(entry => entry.value !== null) as Array<{ run: any; value: number }>
+  if (scored.length < 3 || !params.value.length) return null
+  const best = scored.reduce((left, right) => (right.value > left.value ? right : left))
+  const neighbours: number[] = []
+  let atEdge = false
+  for (const key of params.value) {
+    const values = sortedValues(key)
+    const position = values.findIndex(value => String(value) === String(valueOf(best.run, key)))
+    if (position < 0) continue
+    if (position === 0 || position === values.length - 1) atEdge = true
+    for (const step of [-1, 1]) {
+      const index = position + step
+      if (index < 0 || index >= values.length) continue
+      const peer = scored.filter(entry =>
+        String(valueOf(entry.run, key)) === String(values[index]) &&
+        params.value.every(
+          other => other === key || String(valueOf(entry.run, other)) === String(valueOf(best.run, other)),
+        ),
+      )
+      if (peer.length) neighbours.push(peer.reduce((sum, entry) => sum + entry.value, 0) / peer.length)
+    }
+  }
+  if (!neighbours.length) return null
+  const neighbourMean = neighbours.reduce((sum, value) => sum + value, 0) / neighbours.length
+  const mean = scored.reduce((sum, entry) => sum + entry.value, 0) / scored.length
+  const variance = scored.reduce((sum, entry) => sum + (entry.value - mean) ** 2, 0) / scored.length
+  const std = Math.sqrt(variance)
+  const gap = std > 0 ? (best.value - neighbourMean) / std : 0
+  const levels = [
+    { key: 'Plateau', tone: 'green' },
+    { key: 'Moderate', tone: 'amber' },
+    { key: 'Isolated peak', tone: 'red' },
+  ]
+  const level = atEdge
+    ? { key: 'Edge of range', tone: 'amber' }
+    : levels[gap < 0.5 ? 0 : gap < 1 ? 1 : 2]
+  return {
+    ...level,
+    atEdge,
+    best: best.value,
+    neighbourMean,
+    gap: best.value - neighbourMean,
+    median: [...scored].map(entry => entry.value).sort((a, b) => a - b)[Math.floor((scored.length - 1) / 2)],
+    positiveShare: SIGNED_METRICS.includes(metric.value)
+      ? scored.filter(entry => entry.value > 0).length / scored.length
+      : null,
+    neighbourCount: neighbours.length,
+  }
+})
+
 function compareTop() {
   const ids = topRuns.value.map(run => run.run_id)
   if (ids.length) emit('compareTop', ids)
@@ -174,6 +241,28 @@ function completedLabel(batch: any) {
         {{ t('{n} completed runs', { n: runs.length }) }}
       </div>
 
+      <div
+        v-if="robustness"
+        class="robustness"
+        :title="t('A best result its neighbours do not share is more likely curve-fit than real.')"
+      >
+        <span class="badge" :class="robustness.tone">{{ t(robustness.key) }}</span>
+        <span class="sub">
+          {{ t('Best {best} vs neighbour mean {mean} (Δ {delta})', {
+            best: fmtMetric(robustness.best),
+            mean: fmtMetric(robustness.neighbourMean),
+            delta: `${robustness.gap >= 0 ? '+' : ''}${fmtMetric(robustness.gap)}`,
+          }) }}
+        </span>
+        <span class="sub">· {{ t('Median {value}', { value: fmtMetric(robustness.median) }) }}</span>
+        <span v-if="robustness.positiveShare !== null" class="sub">
+          · {{ t('{pct} of runs above zero', { pct: `${(robustness.positiveShare * 100).toFixed(0)}%` }) }}
+        </span>
+        <span v-if="robustness.atEdge" class="sub edge-hint">
+          · {{ t('The best value sits at the edge of the grid — the optimum may lie beyond it.') }}
+        </span>
+      </div>
+
       <div v-if="params.length" class="sensitivity-grid">
         <ParamSensitivity
           v-for="key in params"
@@ -216,6 +305,18 @@ function completedLabel(batch: any) {
   font-size: 11px;
 }
 .research-meta { margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.robustness {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--hover);
+  cursor: help;
+}
 .sensitivity-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));

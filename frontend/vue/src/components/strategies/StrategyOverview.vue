@@ -4,6 +4,7 @@ import { t } from '../../i18n'
 import EquityCurveChart from '../charts/EquityCurveChart.vue'
 import StrategyRunTable from './StrategyRunTable.vue'
 import BatchResearch from './BatchResearch.vue'
+import RunStability from './RunStability.vue'
 import VersionTable from './VersionTable.vue'
 import type { StrategyRow } from '../../services/strategies'
 
@@ -63,11 +64,18 @@ const METRICS: Array<{
   neutral?: boolean
 }> = [
   { key: 'total_return', label: 'total_return', percent: true },
+  { key: 'cagr', label: 'cagr', percent: true },
   { key: 'sharpe', label: 'sharpe' },
+  { key: 'sortino', label: 'sortino' },
   { key: 'max_drawdown', label: 'max_drawdown', percent: true },
   { key: 'calmar', label: 'Calmar' },
+  { key: 'volatility', label: 'volatility', percent: true },
+  { key: 'excess_return', label: 'excess_return', percent: true },
+  { key: 'beta', label: 'beta', neutral: true },
+  { key: 'turnover', label: 'turnover', neutral: true },
   { key: 'trade_count', label: 'trade_count', count: true, neutral: true },
   { key: 'win_rate', label: 'win_rate', percent: true },
+  { key: 'avg_holdings', label: 'avg_holdings', neutral: true },
 ]
 
 const metricRows = computed(() =>
@@ -167,6 +175,15 @@ const tableScope = computed(() =>
       : `v${selectedVersion.value || '—'}`,
 )
 
+/** The parameter combination behind the selected run, when it came from a sweep. */
+const runParams = computed(() => {
+  const params = (props.selectedRun as any)?.params || {}
+  return Object.entries(params)
+    .filter(([key]) => !['batch_id', 'grid', 'instance_id'].includes(key))
+    .map(([key, value]) => `${key.replace(/^params\./, '')}=${value}`)
+    .join(' · ')
+})
+
 function when(value: string | null | undefined) {
   if (!value) return '—'
   const date = new Date(value)
@@ -225,6 +242,10 @@ function inputsLabel(manifest: any): string {
                 {{ selectedRun.name || selectedRun.run_id }}
                 <template v-if="selectedRun.start_date"> · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}</template>
                 <template v-if="windowHint"> · {{ windowHint }}</template>
+                <span class="compare-facts">
+                  {{ strategy.market }} / {{ strategy.universe }} · {{ strategy.interval }}
+                  <template v-if="runParams"> · {{ runParams }}</template>
+                </span>
               </div>
               <EquityCurveChart
                 :points="selectedEquity"
@@ -247,6 +268,14 @@ function inputsLabel(manifest: any): string {
                 </div>
               </div>
             </div>
+
+            <RunStability
+              v-if="selectedRun"
+              :equity="selectedEquity"
+              :metrics="selectedMetrics"
+              :market="(selectedRun as any).market || strategy.market"
+              :run-name="runLabel(selectedRun)"
+            />
 
             <BatchResearch
               :batches="batches"
@@ -401,6 +430,13 @@ function inputsLabel(manifest: any): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.compare-facts {
+  display: block;
+  font-size: 10px;
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .run-metrics {
   display: flex;

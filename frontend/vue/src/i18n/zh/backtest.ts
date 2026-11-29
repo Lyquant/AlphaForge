@@ -198,3 +198,37 @@ export const zh: Record<string, string> = {
   "Results": "回测结果",
   "Sweeps": "批次",
 }
+
+Object.assign(zh, {
+  sortino: '索提诺',
+  volatility: '年化波动',
+  excess_return: '超额收益',
+  beta: '贝塔',
+  turnover: '换手率',
+  avg_holdings: '平均持仓',
+  'Returns and stability': '收益与稳定性',
+  'Monthly returns, rolling Sharpe and time under water': '月度收益、滚动 Sharpe 与水下时长',
+  'Monthly returns': '月度收益',
+  'bars per year': '根/年',
+  'bars': '根',
+  'Year': '年份',
+  'Rolling Sharpe': '滚动 Sharpe',
+  'Longest time under water: {n} bars': '最长水下 {n} 根',
+  'Currently under water: {n} bars': '当前水下 {n} 根',
+  'Rolling Sharpe median {median} · min {min}': '滚动 Sharpe 中位 {median} · 最低 {min}',
+  'Range': '区间',
+  'Each version uses its median run for the chosen metric; the range is worst–best (in-sample).':
+    '每个版本取所选指标的中位数回测；区间为最差–最好（样本内）。',
+  'Plateau': '平台',
+  'Moderate': '一般',
+  'Isolated peak': '孤峰',
+  'A best result its neighbours do not share is more likely curve-fit than real.':
+    '邻域不具备的最优结果，更可能是过拟合而非真实 alpha。',
+  'Best {best} vs neighbour mean {mean} (Δ {delta})': '最优 {best} vs 邻域均值 {mean}（Δ {delta}）',
+  'Median {value}': '中位 {value}',
+  '{pct} of runs above zero': '{pct} 的回测为正',
+  'Edge of range': '边界最优',
+  'Year return': '全年',
+  'The best value sits at the edge of the grid — the optimum may lie beyond it.':
+    '最优值落在参数网格边界，更优解可能在扫描范围之外。',
+})

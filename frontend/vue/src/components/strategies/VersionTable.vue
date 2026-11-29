@@ -67,20 +67,28 @@ const rows = computed(() => {
   const versions = [...new Set(props.runs.map(run => Number(run.source_version || 0)))]
     .filter(version => version > 0)
     .sort((a, b) => b - a)
-  const bestByVersion = new Map<number, any>()
+  const medianByVersion = new Map<number, any>()
   const result = versions.map((version) => {
     const runs = props.runs.filter(
       run => Number(run.source_version || 0) === version && run.status === 'completed',
     )
-    const best = [...runs]
+    // Comparing "best of a version" with "best of the previous version" rewards
+    // a lucky parameter combination. The median run is the version's typical
+    // result; the range keeps the best and worst visible next to it.
+    const scored = runs
       .filter(run => metricOf(run) !== null)
-      .sort((a, b) => Number(metricOf(b)) - Number(metricOf(a)))[0] || null
-    bestByVersion.set(version, best)
+      .sort((a, b) => Number(metricOf(a)) - Number(metricOf(b)))
+    const median = scored.length ? scored[Math.floor((scored.length - 1) / 2)] : null
+    const best = scored.length ? scored[scored.length - 1] : null
+    const worst = scored.length ? scored[0] : null
+    medianByVersion.set(version, median)
     return {
       version,
       note: props.versions.find(item => Number(item.version) === version)?.note || '',
       count: runs.length,
-      best,
+      median,
+      worstValue: worst ? metricOf(worst) : null,
+      bestValue: best ? metricOf(best) : null,
     }
   })
   // Versions run newest first; the comparison is against the previous version.
@@ -89,8 +97,8 @@ const rows = computed(() => {
     previousOf.set(versions[index], versions[index + 1] ?? 0)
   }
   return result.map((row) => {
-    const previous = bestByVersion.get(previousOf.get(row.version) || 0) || null
-    const current = row.best ? metricOf(row.best) : null
+    const previous = medianByVersion.get(previousOf.get(row.version) || 0) || null
+    const current = row.median ? metricOf(row.median) : null
     const base = previous ? metricOf(previous) : null
     return {
       ...row,
@@ -102,9 +110,9 @@ const rows = computed(() => {
 })
 
 function onRow(event: MouseEvent, row: any) {
-  if (!row.best) return
-  if (event.shiftKey) emit('toggleRun', row.best.run_id)
-  else emit('selectRun', row.best.run_id)
+  if (!row.median) return
+  if (event.shiftKey) emit('toggleRun', row.median.run_id)
+  else emit('selectRun', row.median.run_id)
 }
 </script>
 
@@ -112,7 +120,7 @@ function onRow(event: MouseEvent, row: any) {
   <div class="version-table-wrap">
     <div class="version-head">
       <span class="sub">
-        {{ t('Each version is represented by its best run for the chosen metric') }}
+        {{ t('Each version uses its median run for the chosen metric; the range is worst–best (in-sample).') }}
       </span>
       <label class="version-metric">
         <span>{{ t('Metric') }}</span>
@@ -134,6 +142,7 @@ function onRow(event: MouseEvent, row: any) {
             <th class="num">{{ t('Max DD') }}</th>
             <th class="num">{{ t('Calmar') }}</th>
             <th class="num">Δ {{ t(metricLabel) }}</th>
+            <th class="num">{{ t('Range') }}</th>
             <th>{{ t('Status') }}</th>
           </tr>
         </thead>
@@ -144,7 +153,7 @@ function onRow(event: MouseEvent, row: any) {
             :class="{
               'selected-run': selectedVersion === row.version,
               'baseline-run': baselineRank(row.version) > 0,
-              selectable: !!row.best,
+              selectable: !!row.median,
             }"
             @click="onRow($event, row)"
           >
@@ -155,12 +164,12 @@ function onRow(event: MouseEvent, row: any) {
             </td>
             <td class="version-note" :title="row.note">{{ row.note || '—' }}</td>
             <td class="num">{{ row.count }}</td>
-            <td class="num" :class="(row.best?.metrics?.total_return ?? 0) >= 0 ? 'pos' : 'neg'">
-              {{ fmt('total_return', row.best?.metrics?.total_return) }}
+            <td class="num" :class="(row.median?.metrics?.total_return ?? 0) >= 0 ? 'pos' : 'neg'">
+              {{ fmt('total_return', row.median?.metrics?.total_return) }}
             </td>
-            <td class="num">{{ fmt('sharpe', row.best?.metrics?.sharpe) }}</td>
-            <td class="num">{{ fmt('max_drawdown', row.best?.metrics?.max_drawdown) }}</td>
-            <td class="num">{{ fmt('calmar', row.best?.metrics?.calmar) }}</td>
+            <td class="num">{{ fmt('sharpe', row.median?.metrics?.sharpe) }}</td>
+            <td class="num">{{ fmt('max_drawdown', row.median?.metrics?.max_drawdown) }}</td>
+            <td class="num">{{ fmt('calmar', row.median?.metrics?.calmar) }}</td>
             <td class="num">
               <span
                 v-if="row.delta !== null"
@@ -169,8 +178,13 @@ function onRow(event: MouseEvent, row: any) {
               >{{ deltaText(row.delta) }}</span>
               <span v-else>—</span>
             </td>
+            <td class="num mono version-range">
+              {{ row.worstValue === null || row.bestValue === null
+                ? '—'
+                : `${fmt(metric, row.worstValue)} – ${fmt(metric, row.bestValue)}` }}
+            </td>
             <td>
-              <span v-if="row.best" class="badge green">{{ t('completed') }}</span>
+              <span v-if="row.median" class="badge green">{{ t('completed') }}</span>
               <span v-else class="badge amber">{{ t('no completed run') }}</span>
             </td>
           </tr>
@@ -216,6 +230,7 @@ function onRow(event: MouseEvent, row: any) {
   font-size: 10.5px;
 }
 .version-delta { font-weight: 600; }
+.version-range { font-size: 10px; color: var(--text2); white-space: nowrap; }
 .version-delta.pos { color: var(--green); }
 .version-delta.neg { color: var(--red); }
 .version-first { margin-left: 4px; }
