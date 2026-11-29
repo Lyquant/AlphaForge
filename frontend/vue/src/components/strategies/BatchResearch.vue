@@ -185,7 +185,7 @@ function completedLabel(batch: any) {
 </script>
 
 <template>
-  <div class="card research-card">
+  <div class="research-card">
     <div class="detail-head research-head">
       <div class="research-title">
         <h4>
@@ -289,7 +289,7 @@ function completedLabel(batch: any) {
 </template>
 
 <style scoped>
-.research-card { padding: 12px; }
+.research-card { padding: 0; min-width: 0; }
 .research-card h4 { margin: 0; font-size: 13px; }
 .research-head { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
 .research-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }

@@ -209,7 +209,7 @@ function inputsLabel(manifest: any): string {
   <div class="research-canvas">
     <div class="research-grid">
     <section class="research-main">
-      <div class="card overview-chart">
+      <div class="pane chart-pane">
         <div class="detail-head compare-head">
           <div class="compare-pickers">
             <div v-if="baselineRuns.length" class="baseline-chips">
@@ -246,14 +246,12 @@ function inputsLabel(manifest: any): string {
             </span>
           </div>
           <RunAnalytics
-            class="analytics-fill"
-            fill
             :points="selectedEquity"
             :baselines="chartBaselines"
             :metrics="selectedMetrics"
             :market="(selectedRun as any).market || strategy.market"
             :show-benchmark="!baselineRuns.length"
-            :height="220"
+            :height="250"
           />
           <div class="run-metrics">
             <span v-if="baselineRuns.length" class="run-metrics-note">
@@ -278,10 +276,25 @@ function inputsLabel(manifest: any): string {
           </p>
         </div>
       </div>
+
+      <div class="pane runs-pane">
+        <StrategyRunTable
+          compact
+          :runs="tableRuns"
+          :selected-run-id="selectedRunId"
+          :baseline-run-ids="baselineRunIds"
+          :param-keys="tableParamKeys"
+          :scope-label="tableScope"
+          :all-versions="scopeAll"
+          @select-run="emit('selectRun', $event)"
+          @toggle-baseline="emit('toggleBaseline', $event)"
+          @toggle-scope="scopeAll = !scopeAll"
+        />
+      </div>
     </section>
 
     <aside class="research-side">
-      <div class="card side-card">
+      <div class="pane versions-pane">
         <VersionTable
           compact
           :runs="runs"
@@ -294,7 +307,7 @@ function inputsLabel(manifest: any): string {
       </div>
 
       <BatchResearch
-        class="side-research"
+        class="pane research-pane"
         :batches="batches"
         :version="version"
         :latest-version="latestVersion"
@@ -307,7 +320,7 @@ function inputsLabel(manifest: any): string {
         @sweep="emit('sweep')"
       />
 
-      <details class="card side-more">
+      <details class="pane more-pane">
         <summary class="side-more-summary">
           <span>{{ t('Configuration, holdings and activity') }}</span>
           <span class="sub">{{ t('{n} entries', { n: logs.length }) }}</span>
@@ -400,18 +413,6 @@ function inputsLabel(manifest: any): string {
       </details>
     </aside>
 
-    <StrategyRunTable
-      class="research-runs run-fill"
-      :runs="tableRuns"
-      :selected-run-id="selectedRunId"
-      :baseline-run-ids="baselineRunIds"
-      :param-keys="tableParamKeys"
-      :scope-label="tableScope"
-      :all-versions="scopeAll"
-      @select-run="emit('selectRun', $event)"
-      @toggle-baseline="emit('toggleBaseline', $event)"
-      @toggle-scope="scopeAll = !scopeAll"
-    />
     </div>
   </div>
 </template>
@@ -424,47 +425,56 @@ function inputsLabel(manifest: any): string {
   min-width: 0;
   container-type: inline-size;
 }
+/* No cards in the canvas: panes sit on the page and are separated by a
+   dashed rule, the way a research notebook reads. */
 .research-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
-  grid-template-rows: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "main side"
-    "runs runs";
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+  gap: 0 20px;
   flex: 1;
   min-width: 0;
   min-height: 0;
 }
 .research-main {
-  grid-area: main;
   display: flex;
   flex-direction: column;
-  gap: 10px;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 .research-side {
-  grid-area: side;
   display: flex;
   flex-direction: column;
-  gap: 10px;
   min-width: 0;
   min-height: 0;
   overflow: auto;
 }
+.pane {
+  padding: 10px 0 12px;
+  border-bottom: 1px dashed var(--border);
+  min-width: 0;
+}
+.research-main > .pane:last-child,
+.research-side > .pane:last-child { border-bottom: none; padding-bottom: 0; }
+.research-main > .pane:first-child,
+.research-side > .pane:first-child { padding-top: 0; }
 
-.overview-chart {
-  padding: 10px 12px 8px;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
+.chart-pane {
+  flex: none;
   display: flex;
   flex-direction: column;
 }
-.analytics-fill { flex: 1; min-height: 0; }
-.overview-chart h4 { margin: 0; font-size: 13px; }
+.chart-pane h4 { margin: 0; font-size: 13px; }
+.runs-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.runs-pane :deep(.run-table-card) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.runs-pane :deep(.run-table-scroll) { max-height: none; flex: 1; min-height: 0; }
+.research-pane { flex: none; min-height: 0; overflow: auto; }
 .compare-head { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 2px; }
 .compare-head > .btn { margin-left: auto; }
 .compare-pickers { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
@@ -484,7 +494,7 @@ function inputsLabel(manifest: any): string {
   gap: 2px 16px;
   margin-top: 6px;
   padding-top: 6px;
-  border-top: 1px solid var(--border);
+  border-top: 1px dashed var(--border);
 }
 .run-metrics-note { font-size: 9.5px; color: var(--text2); letter-spacing: 0.03em; }
 .run-metric { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
@@ -529,26 +539,12 @@ function inputsLabel(manifest: any): string {
 .empty-overview { padding: 24px 4px; }
 .empty-overview h4 { margin-bottom: 4px; font-size: 13px; }
 
-/* The run table spans both columns and takes what its rows need, up to a cap. */
-.research-runs {
-  grid-area: runs;
-  max-height: 240px;
-  min-height: 0;
-}
-.run-fill { display: flex; flex-direction: column; }
-.run-fill :deep(.run-table-scroll) { max-height: none; flex: 1; min-height: 0; }
-
-.side-card { padding: 10px 12px; flex: none; }
-.side-research {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-}
+.versions-pane { flex: none; }
 /* The side column is narrow: one row of controls, not two. */
-.side-research :deep(.research-head) { gap: 6px; }
-.side-research :deep(.research-select) { max-width: 108px; height: 23px; font-size: 10.5px; }
-.side-research :deep(.research-controls) { gap: 4px; }
-.side-more { padding: 8px 12px; flex: none; }
+.research-pane :deep(.research-head) { gap: 6px; }
+.research-pane :deep(.research-select) { max-width: 108px; height: 23px; font-size: 10.5px; }
+.research-pane :deep(.research-controls) { gap: 4px; }
+.more-pane { flex: none; }
 .side-more-summary {
   display: flex;
   align-items: baseline;
@@ -566,7 +562,7 @@ function inputsLabel(manifest: any): string {
   color: var(--text2);
   transition: transform 0.15s;
 }
-.side-more[open] .side-more-summary::before { transform: rotate(90deg); }
+.more-pane[open] .side-more-summary::before { transform: rotate(90deg); }
 .side-more-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 .side-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .side-section-head h5 { margin: 0; font-size: 11px; font-weight: 600; }
@@ -577,23 +573,25 @@ function inputsLabel(manifest: any): string {
 .spec-grid dt { font-size: 9px; text-transform: uppercase; color: var(--text2); }
 .spec-grid dd { margin: 2px 0 0; font-size: 11.5px; }
 
-@container (max-width: 620px) {
+@container (max-width: 640px) {
+  /* The grid must not have a definite height here, or its auto rows would be
+     stretched and the panes would overlap; the canvas scrolls instead. */
   .research-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: none;
-    grid-template-areas:
-      "main"
-      "side"
-      "runs";
+    grid-auto-rows: max-content;
+    width: 100%;
     overflow: auto;
     align-content: start;
+    gap: 0;
   }
-  .research-main { overflow: visible; }
-  .research-side { overflow: visible; }
-  .research-runs { max-height: 360px; }
-  /* No definite card height to fill here, so the pane keeps its own size. */
-  .overview-chart { flex: none; }
-  .analytics-fill { flex: none; }
-  .analytics-fill :deep(.ra-body.fill) { height: 220px; flex: none; }
+  /* One column: nothing has to fill a height, so leave the flex chain and let
+     every pane take its content height. */
+  .research-main,
+  .research-side,
+  .runs-pane { display: block; overflow: visible; }
+  .runs-pane :deep(.run-table-card) { display: block; flex: none; }
+  .runs-pane :deep(.run-table-scroll) { flex: none; max-height: 320px; }
+  /* No definite height to fill here, so the pane keeps its own size. */
 }
 </style>

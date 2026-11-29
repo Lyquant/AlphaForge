@@ -84,7 +84,7 @@ function pick(event: Event) {
 </script>
 
 <template>
-  <div class="card code-card">
+  <div class="code-card">
     <div class="detail-head code-head">
       <div class="code-title">
         <h4>{{ t('Source & versions') }}</h4>
@@ -150,7 +150,7 @@ function pick(event: Event) {
 </template>
 
 <style scoped>
-.code-card { padding: 12px; }
+.code-card { padding: 0; min-width: 0; }
 .code-head { align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
 .code-head h4 { margin: 0; font-size: 13px; }
 .code-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }

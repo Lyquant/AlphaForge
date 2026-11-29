@@ -13,8 +13,6 @@ const props = withDefaults(
     market?: string
     showBenchmark?: boolean
     height?: number
-    /** Let the pane take the height its card leaves instead of a fixed one. */
-    fill?: boolean
   }>(),
   {
     points: () => [],
@@ -23,7 +21,6 @@ const props = withDefaults(
     market: 'cn_a',
     showBenchmark: true,
     height: 250,
-    fill: false,
   },
 )
 
@@ -261,13 +258,13 @@ function pct(value: number | null) {
       </div>
     </div>
 
-    <div class="ra-body" :class="{ fill }" :style="fill ? undefined : { height: `${height}px` }">
+    <div class="ra-body" :style="{ height: `${height}px` }">
       <EquityCurveChart
         v-if="view === 'equity'"
         :points="points"
         :baselines="baselines"
         :show-benchmark="showBenchmark"
-        :height="fill ? 0 : height"
+        :height="height"
       />
 
       <div v-else-if="view === 'monthly'" class="ra-scroll">
@@ -298,11 +295,7 @@ function pct(value: number | null) {
       </div>
 
       <div v-else class="ra-rolling">
-        <div
-          ref="chartEl"
-          class="ra-chart"
-          :style="fill ? { flex: 1, height: 'auto' } : { height: `${height - 22}px` }"
-        ></div>
+        <div ref="chartEl" class="ra-chart" :style="{ height: `${height - 22}px` }"></div>
         <div class="ra-stats sub">
           <template v-if="hasDrawdownDays">
             {{ t('Max drawdown days') }} {{ metrics.max_drawdown_days }}
@@ -344,8 +337,6 @@ function pct(value: number | null) {
 .ra-tab.active { background: var(--card); color: var(--text); box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06)); }
 .ra-note { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ra-body { min-height: 0; min-width: 0; }
-.ra-body.fill { flex: 1; }
-.run-analytics.fill { flex: 1; min-height: 0; }
 .ra-scroll { height: 100%; overflow: auto; }
 .monthly-table { font-size: 10px; }
 .monthly-table th, .monthly-table td { padding: 2px 2px; white-space: nowrap; }

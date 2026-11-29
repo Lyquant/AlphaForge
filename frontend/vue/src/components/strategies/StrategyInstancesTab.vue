@@ -38,7 +38,7 @@ function accountName(accountId: string) {
 </script>
 
 <template>
-  <div class="card deployments-card">
+  <div class="deployments-card">
     <div class="detail-head">
       <div>
         <h4>{{ t('Deployments') }}</h4>
@@ -130,7 +130,7 @@ function accountName(accountId: string) {
 </template>
 
 <style scoped>
-.deployments-card { padding: 12px; }
+.deployments-card { padding: 0; min-width: 0; }
 .deployments-card h4 { margin: 0; font-size: 13px; }
 .instance-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .instance-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }

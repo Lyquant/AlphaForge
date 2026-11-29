@@ -11,6 +11,8 @@ const props = defineProps<{
   /** What the table currently lists: a version, or all of them. */
   scopeLabel?: string
   allVersions?: boolean
+  /** Narrow column: drop the columns the detail page and metric strip repeat. */
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -110,7 +112,7 @@ function period(run: any) {
 </script>
 
 <template>
-  <div class="card run-table-card">
+  <div class="run-table-card">
     <div class="detail-head">
       <div>
         <h4>{{ t('Run details') }}</h4>
@@ -134,13 +136,13 @@ function period(run: any) {
             <th class="sortable" @click="toggleSort('source_version')">{{ t('Version') }} {{ sortMark('source_version') }}</th>
             <th>{{ t('Name') }}</th>
             <th v-for="key in paramKeys || []" :key="key" class="num">{{ shortKey(key) }}</th>
-            <th class="sortable" @click="toggleSort('period')">{{ t('Period') }} {{ sortMark('period') }}</th>
+            <th v-if="!compact" class="sortable" @click="toggleSort('period')">{{ t('Period') }} {{ sortMark('period') }}</th>
             <th class="num sortable" @click="toggleSort('total_return')">{{ t('Return') }} {{ sortMark('total_return') }}</th>
             <th class="num sortable" @click="toggleSort('sharpe')">{{ t('Sharpe') }} {{ sortMark('sharpe') }}</th>
             <th class="num sortable" @click="toggleSort('max_drawdown')">{{ t('Max DD') }} {{ sortMark('max_drawdown') }}</th>
-            <th class="num sortable" @click="toggleSort('calmar')">{{ t('Calmar') }} {{ sortMark('calmar') }}</th>
-            <th class="num sortable" @click="toggleSort('trade_count')">{{ t('trade_count') }} {{ sortMark('trade_count') }}</th>
-            <th class="num sortable" @click="toggleSort('win_rate')">{{ t('win_rate') }} {{ sortMark('win_rate') }}</th>
+            <th v-if="!compact" class="num sortable" @click="toggleSort('calmar')">{{ t('Calmar') }} {{ sortMark('calmar') }}</th>
+            <th v-if="!compact" class="num sortable" @click="toggleSort('trade_count')">{{ t('trade_count') }} {{ sortMark('trade_count') }}</th>
+            <th v-if="!compact" class="num sortable" @click="toggleSort('win_rate')">{{ t('win_rate') }} {{ sortMark('win_rate') }}</th>
             <th>{{ t('Status') }}</th>
           </tr>
         </thead>
@@ -164,13 +166,13 @@ function period(run: any) {
             </td>
             <td class="run-name">{{ run.name || run.run_id }}</td>
             <td v-for="key in paramKeys || []" :key="key" class="num mono">{{ paramValue(run, key) }}</td>
-            <td class="mono period">{{ period(run) }}</td>
+            <td v-if="!compact" class="mono period">{{ period(run) }}</td>
             <td class="num" :class="(run.metrics?.total_return ?? 0) >= 0 ? 'pos' : 'neg'">{{ pct(run.metrics?.total_return) }}</td>
             <td class="num">{{ num(run.metrics?.sharpe) }}</td>
             <td class="num" :class="(run.metrics?.max_drawdown ?? 0) < 0 ? 'neg' : ''">{{ pct(run.metrics?.max_drawdown) }}</td>
-            <td class="num">{{ num(run.metrics?.calmar) }}</td>
-            <td class="num">{{ count(run.metrics?.trade_count) }}</td>
-            <td class="num">{{ pct(run.metrics?.win_rate) }}</td>
+            <td v-if="!compact" class="num">{{ num(run.metrics?.calmar) }}</td>
+            <td v-if="!compact" class="num">{{ count(run.metrics?.trade_count) }}</td>
+            <td v-if="!compact" class="num">{{ pct(run.metrics?.win_rate) }}</td>
             <td>
               <span
                 class="badge"
@@ -179,7 +181,7 @@ function period(run: any) {
             </td>
           </tr>
           <tr v-if="!rows.length">
-            <td :colspan="11 + (paramKeys?.length || 0)" class="empty">{{ t('No backtests yet.') }}</td>
+            <td :colspan="(compact ? 7 : 11) + (paramKeys?.length || 0)" class="empty">{{ t('No backtests yet.') }}</td>
           </tr>
         </tbody>
       </table>
@@ -188,11 +190,12 @@ function period(run: any) {
 </template>
 
 <style scoped>
-.run-table-card { padding: 12px; }
+.run-table-card { padding: 0; min-width: 0; }
 .run-table-card h4 { margin: 0; font-size: 13px; }
 .run-table-scope { display: flex; align-items: center; gap: 8px; }
-.run-table-scroll { margin-top: 8px; max-height: 380px; overflow: auto; }
+.run-table-scroll { margin-top: 6px; max-height: 380px; overflow: auto; }
 .run-table th, .run-table td { padding: 6px 5px; }
+.run-table { max-width: 820px; }
 .run-table th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 .run-table th.sortable:hover { color: var(--text); }
 .run-table tbody tr.selectable { cursor: pointer; }
