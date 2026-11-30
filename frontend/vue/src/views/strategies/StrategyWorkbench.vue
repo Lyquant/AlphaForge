@@ -1430,73 +1430,42 @@ defineExpose({
   min-height: 0;
   flex: 1;
 }
-/* The title bar is the tab strip: full-height, square pages, one per view. */
+/* The title bar is a flat strip of view labels, the way the DeepSeek harness
+   does it: no boxes, no rules — the open view is the bold accent label. */
 .artifact-head {
   flex-wrap: nowrap;
   align-items: stretch;
   gap: 0;
-  padding: 0;
-  position: relative;
-}
-/* The tab strip is the bar's surface, edge to edge; the active tab is the
-   page. The pseudo-element runs under the top-right cluster's reserved
-   padding so the strip has no seam. */
-.artifact-head::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: -104px;
-  background: #f2f2f2;
-  z-index: 0;
+  padding: 0 0 0 8px;
 }
 .head-tabs {
-  position: relative;
-  z-index: 1;
   display: flex;
   align-items: stretch;
-  gap: 0;
+  gap: 2px;
   min-width: 0;
   flex: 0 1 auto;
   height: 100%;
   overflow: hidden;
 }
 .head-tab {
-  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex: 0 1 152px;
-  min-width: 104px;
-  max-width: 260px;
+  gap: 7px;
+  flex: 0 1 auto;
+  min-width: 84px;
+  max-width: 240px;
   height: 100%;
-  padding: 0 10px 0 16px;
+  padding: 0 12px;
   border: none;
-  border-right: 1px solid #e2e2e2;
   border-radius: 0;
-  background: #e9e9e9;
+  background: transparent;
   color: var(--text2);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
-.head-tab:hover { background: #e2e2e2; color: var(--text); }
-.head-tab.active {
-  background: var(--card);
-  color: var(--text);
-  font-weight: 600;
-}
-/* The active tab is the page: no rule under it. */
-.head-tab.active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: var(--card);
-}
+.head-tab:hover { color: var(--text); }
+.head-tab.active { color: var(--primary); font-weight: 650; }
 .head-tab-label {
   min-width: 0;
   overflow: hidden;
@@ -1512,12 +1481,12 @@ defineExpose({
   font-size: 12px;
   line-height: 1;
   color: inherit;
-  opacity: 0.4;
+  opacity: 0;
 }
 .head-tab:hover .head-tab-close,
-.head-tab.active .head-tab-close { opacity: 1; }
-.head-tab-close:hover { background: rgba(0, 0, 0, 0.08); }
-.head-add { position: relative; z-index: 1; flex: none; display: flex; align-items: center; padding: 0 4px; }
+.head-tab.active .head-tab-close { opacity: 0.5; }
+.head-tab-close:hover { opacity: 1; background: var(--hover); }
+.head-add { position: relative; flex: none; display: flex; align-items: center; padding: 0 4px; }
 .head-add-btn {
   width: 26px;
   height: 26px;
@@ -1560,7 +1529,7 @@ defineExpose({
 }
 .head-add-menu button:hover { background: var(--hover); }
 .head-add-menu button.current { color: var(--primary); }
-.artifact-job { position: relative; z-index: 1; margin-left: auto; align-self: center; padding-right: 6px; }
+.artifact-job { position: relative; margin-left: auto; align-self: center; padding-right: 6px; }
 /* The artifact header itself (.artifact-*) is a shell primitive; only the
    in-head job strip is specific to a strategy. */
 @media (max-width: 900px) {
