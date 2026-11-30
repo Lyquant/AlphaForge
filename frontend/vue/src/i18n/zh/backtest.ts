@@ -30,6 +30,13 @@ export const zh: Record<string, string> = {
   'rebalance': '调仓',
   'back-adjusted prices; paper trading uses raw prices': '前复权价格；模拟盘使用不复权价格',
   'Deploy to paper': '部署模拟盘',
+  'Deploy this run to paper without editing the strategy': '把这次回测部署到模拟盘，不改策略',
+  'Select a completed run': '先选择一次已完成回测',
+  'Only a completed run can be deployed': '只能部署已完成的回测',
+  'Deployed and started: {name}': '已部署并启动：{name}',
+  'Deployed: {name}. Bind a paper account in Deployments to run it.':
+    '已部署：{name}。到「部署」里绑定模拟账户即可启动。',
+  'Could not deploy this run': '无法部署这次回测',
   "Daily simulation · lot size, price limits and costs follow the strategy's market":
     '每日模拟 · 手数、涨跌停与成本遵循策略所在市场',
   Start: '开始',
@@ -220,6 +227,14 @@ Object.assign(zh, {
   'Shift-click a run or a version row to add it to the comparison':
     'Shift+点击回测或版本行即可加入对比',
   'Configuration, holdings and activity': '配置、持仓与动态',
+  'Finished': '完成时间',
+  'Best Sharpe': '最佳夏普',
+  'Median return': '收益中位',
+  'Compare in overview': '在概览中对比',
+  'Select all': '全选',
+  'Clear': '清空',
+  'No runs match these filters.': '没有符合筛选条件的回测。',
+  '{n} selected': '已选 {n}',
   'Range': '区间',
   'Each version uses its median run for the chosen metric; the range is worst–best (in-sample).':
     '每个版本取所选指标的中位数回测；区间为最差–最好（样本内）。',

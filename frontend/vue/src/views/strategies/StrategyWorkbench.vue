@@ -1098,6 +1098,39 @@ async function createInstance() {
   }
 }
 
+async function deployRun(runId: string) {
+  const run = backtestRuns.value.find((item: any) => item.run_id === runId)
+  if (!run || run.status !== 'completed') {
+    addToast(t('Only a completed run can be deployed'), 'error')
+    return
+  }
+  if (!accounts.value.length) await loadAccounts()
+  const account = accounts.value.find(
+    item => item.mode === 'paper' && item.status === 'active' && !item.instance_id,
+  )
+  const autoStart = Boolean(account) && String(run.interval || '1d') === '1d'
+  try {
+    const res: any = await backtestApi.deploy(runId, {
+      name: `${run.name || run.run_id} (paper)`,
+      account_id: account?.account_id || '',
+      status: autoStart ? 'running' : 'stopped',
+    })
+    const instance = res?.instance || {}
+    addToast(
+      autoStart
+        ? t('Deployed and started: {name}', { name: instance.name || runId })
+        : t('Deployed: {name}. Bind a paper account in Deployments to run it.', {
+            name: instance.name || runId,
+          }),
+      'success',
+    )
+    await loadInstances()
+    openTab('instances')
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not deploy this run'), 'error')
+  }
+}
+
 async function setInstanceAccount(instance: StrategyInstance, event: Event) {
   const target = event.target as HTMLSelectElement | null
   const accountId = target?.value || ''
@@ -1389,6 +1422,8 @@ defineExpose({
           @sweep="openSweep(row.strategy_id)"
           @cancel-job="cancelBacktestJob"
           @select-run="selectRun"
+          @compare="compareTopRuns"
+          @deploy="deployRun"
         />
 
         <template v-if="showContract && contractDoc">
