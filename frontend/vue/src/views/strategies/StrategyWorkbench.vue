@@ -461,10 +461,13 @@ watch(
 function marketCost(key: string) {
   const defaults = marketsStore.costDefaults(key)
   return {
-    commission_bps: defaults.commission_bps ?? A_SHARE_COSTS.commission_bps,
-    min_commission: defaults.min_commission ?? A_SHARE_COSTS.min_commission,
-    stamp_duty_bps: defaults.stamp_duty_bps ?? A_SHARE_COSTS.stamp_duty_bps,
-    slippage_bps: defaults.slippage_bps ?? A_SHARE_COSTS.slippage_bps,
+    commission_bps: Number(defaults.commission_bps ?? A_SHARE_COSTS.commission_bps),
+    min_commission: Number(defaults.min_commission ?? A_SHARE_COSTS.min_commission),
+    stamp_duty_bps: Number(defaults.stamp_duty_bps ?? A_SHARE_COSTS.stamp_duty_bps),
+    slippage_bps: Number(defaults.slippage_bps ?? A_SHARE_COSTS.slippage_bps),
+    borrow_bps: Number(defaults.borrow_bps ?? 0),
+    financing_bps: Number(defaults.financing_bps ?? 0),
+    stamp_duty_both_sides: Boolean(defaults.stamp_duty_both_sides ?? false),
   }
 }
 
@@ -1391,6 +1394,7 @@ defineExpose({
         <StrategySourceTab
           v-else-if="detailTab === 'code'"
           :strategy="row"
+          :runs="backtestRuns"
           :versions="versionsList"
           :viewing-version="viewingVersion"
           @view="viewVersion"

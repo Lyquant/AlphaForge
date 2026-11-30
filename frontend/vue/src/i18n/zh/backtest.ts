@@ -235,6 +235,15 @@ Object.assign(zh, {
   'Clear': '清空',
   'No runs match these filters.': '没有符合筛选条件的回测。',
   '{n} selected': '已选 {n}',
+  'Changes': '变更',
+  'Specification': '规格',
+  'No note.': '无说明',
+  'median Sharpe {value}': '夏普中位 {value}',
+  'The first version of this strategy has nothing to diff against.':
+    '这是第一个版本，没有可对比的基线。',
+  'The code is identical to the previous version.': '代码与上一版完全一致。',
+  'Configuration changes': '配置变更',
+  'Code · v{before} → v{after}': '代码 · v{before} → v{after}',
   'Range': '区间',
   'Each version uses its median run for the chosen metric; the range is worst–best (in-sample).':
     '每个版本取所选指标的中位数回测；区间为最差–最好（样本内）。',
