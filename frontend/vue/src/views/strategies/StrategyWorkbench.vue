@@ -1491,10 +1491,10 @@ defineExpose({
   align-items: center;
   gap: 7px;
   flex: 0 1 auto;
-  min-width: 84px;
+  min-width: 0;
   max-width: 240px;
   height: 100%;
-  padding: 0 12px;
+  padding: 0 14px;
   border: none;
   border-radius: 0;
   background: transparent;
