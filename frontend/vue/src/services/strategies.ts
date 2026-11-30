@@ -22,6 +22,9 @@ export interface StrategyCostModel {
   min_commission: number
   stamp_duty_bps: number
   slippage_bps: number
+  borrow_bps?: number
+  financing_bps?: number
+  stamp_duty_both_sides?: boolean
 }
 
 export interface StrategyBody {

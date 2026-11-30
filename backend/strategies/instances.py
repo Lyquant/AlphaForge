@@ -284,26 +284,23 @@ def resolve_spec(instance_id: str) -> tuple[StrategySpec, int]:
             )
             version = latest
             version_no = int(latest["version"])
-    spec = strategy_service.row_to_spec(source)
     if version:
-        version_spec = version.get("spec") or {}
-        spec.code = version.get("code") or ""
-        if spec.engine == "expression":
-            spec.expression = version.get("code") or ""
-        spec.code_hash = version.get("code_hash") or ""
-        spec.manifest = dict(version.get("manifest") or {})
-        spec.params = dict(version.get("params") or {})
-        spec.factor_pool_id = str(version_spec.get("factor_pool_id") or spec.factor_pool_id)
-        spec.factor_pool_version = int(
-            version_spec.get("factor_pool_version") or spec.factor_pool_version or 0
-        )
+        spec = versions.spec_from_row(instance["source_id"], version)
     else:
         logger.warning("source %s has no versions; using its current row", source["strategy_id"])
+        spec = strategy_service.row_to_spec(source)
         version_no = 0
     spec.market = instance["market"]
     spec.universe = instance["universe"]
     spec.interval = instance["interval"]
+    spec.params = {**dict(spec.params or {}), **dict(instance.get("params") or {})}
+    # A deployment records the sweep/parameter overrides that produced its
+    # backtest; applying them here reproduces that run without editing the
+    # strategy or appending a source version.
+    overrides = (instance.get("config") or {}).get("overrides") or {}
     try:
+        if overrides:
+            spec = spec.with_overrides(overrides)
         spec.validate()
     except StrategyError as exc:
         raise InstanceError(str(exc)) from exc

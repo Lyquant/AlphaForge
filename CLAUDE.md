@@ -85,7 +85,7 @@ build order).
 | Data | UI: Settings → Data management; legacy `/data` redirects | implemented | `backend/datafeed/` |
 | Strategies | **Strategy sessions** (`?id=`, one full workbench per open strategy, listed in the sidebar; `+` opens a browse session listing every strategy, `×` closes); the **drawer is the session's own research assistant**; per-strategy Overview / Backtests (runs and parameter sweeps) / Source & versions / Deployments / Activity; All backtests / Portfolios / Python strategies live in the browse session's footer | implemented | `backend/strategies/`, `backend/backtest/`, `backend/runtime/`, `backend/agent/assistant.py` |
 | Trading | Operations (portfolio/fleet dashboard), Instances (per-instance equity curve + daily P&L chart, Overview / Plans / Orders / Positions / Activity, with plan approve/execute), Accounts; cross-instance Orders/Plans/Activity ledgers remain hidden deep links; broker connections live in Settings | implemented (paper only) | `backend/trading/` |
-| Settings | **General** (interface language), Factor defaults, Data (incl. **Data quality** and **Instrument coverage**), Connections, **Jobs**, System & Health | implemented | `backend/system/`, `backend/datafeed/`, `backend/markets/`, `backend/core/` |
+| Settings | **General** (interface language), Factor defaults, Data (incl. **Data quality** and **Instrument coverage**), Connections, **Market rules** (per-market/per-instrument overrides), **Jobs**, System & Health | implemented | `backend/system/`, `backend/datafeed/`, `backend/markets/`, `backend/core/` |
 | Backtest | UI now Strategies → Results / Parameter sweeps (`/strategies/results`); legacy `/backtest` redirects | implemented | `backend/backtest/` |
 
 Strategies, Backtest and Trading follow QuantDinger's functional split
@@ -119,7 +119,8 @@ PostgreSQL-only scale:
 | Mining runs | `factor_registry.batch_id/source/mined_by`, `factors/routes_mining.py` | Read-only batches pushed by Qlib/AlphaGPT/AlphaGen; `/api/factor/mining/runs`. |
 | Screener | `factors/routes_screen.py`, `/api/factor/screen` | Rank one expression/factor over the latest cross-section. |
 | Strategy portfolios | `strategy_portfolios`/`strategy_portfolio_members`, `strategies/portfolios.py` | Weighted combinations of completed backtest equity curves; `/api/strategy/portfolios`. |
-| Strategy instances | `strategy_instances`, `strategies/instances.py` | A source version deployed to a market/account/mode; backtest and paper trading pin it. |
+| Strategy instances | `strategy_instances`, `strategies/instances.py` | A source version deployed to a market/account/mode; backtest and paper trading pin it. `resolve_spec` rebuilds the pinned version's full spec and applies an instance's `config.overrides`, so a deployment reproduces the run it came from. |
+| Run deployment | `POST /api/backtest/runs/{id}/deploy`, `backtest/routes.py` | One-click paper deployment of a completed run: pins its `source_version`, carries its sweep overrides, creates the instance (and binds a paper account when one is supplied) without editing the strategy source. |
 | Order lifecycle | `trade_order_intents`, `trade_orders`, `trade_fills`, `strategy_positions` | intent → pending → partial/filled/cancelled; account and strategy positions are separate. |
 | Paper matching | `trading/matcher.py`, `/api/trading/accounts/{id}/match` | Pending orders fill on the next bar's open, with limits, participation caps, reservations and expiry. |
 | Plan modes | `notify_only / paper / paper_pending` | `paper_pending` submits orders for the matcher instead of filling inside the request. |
@@ -469,6 +470,15 @@ share one definition.
   not need a `market_instruments` row). `resolve(market, symbol)` /
   `resolve_many(market, symbols)` return `TradingRules`/`RuleSet`; the
   backtest stays pure and receives a `RuleSet`, paper trading resolves per step.
+  The code defaults live in `MarketSpec`; overrides are edited in **Settings →
+  Market rules** (`GET/PUT/DELETE /api/markets/{market}/instrument-rules` and
+  `GET /api/markets/{market}/rules`). `seed_defaults()` inserts the exchange
+  facts for the continuous futures contracts (`GC00Y` …), never replacing an
+  operator row. `round_adjusted_qty`/`floor_adjusted_qty` round a backtest
+  quantity in **raw-share** space so a lot of 100 stays a real lot when
+  `factor != 1`; Hong Kong's price-banded tick table and `tick_size` defaults
+  are applied in raw space too. `stamp_duty_both_sides` makes HK charge stamp
+  duty on buys as well as sells.
 - `accounting.py` — the one portfolio model shared by backtest and paper:
   signed positions, `notional = qty × price × multiplier`, cash vs margin
   instruments, `equity = cash + Σ cash market value + Σ margin unrealized`,
@@ -476,18 +486,28 @@ share one definition.
   on a sign flip, realized PnL, cash delta). `affordable_quantity()` lives
   here; the engine keeps a legacy shim.
 - `instruments.py` — `market_instruments`; `instrument_id = "market:SYMBOL"`
-  (e.g. `us:AAPL`, `forex:EURUSD`). Upsert, search, per-market counts.
+  (e.g. `us:AAPL`, `forex:EURUSD`). Upsert, search, per-market counts, and
+  `delist_date` (the data layer fills it; `bars.delist_dates` reads it for
+  every non-A market so a delisted holding is closed instead of carried at a
+  stale price forever).
 - `bars.py` — `load_frame` (COPY from either source into a long frame),
   `wide_panel` (float32 `date × symbol` panels), `raw_bars` (unadjusted prices
   plus tradability flags for execution), `coverage`, `latest_bar_date`. A
   cache keyed by (market, interval) holds the latest date; clear it after a
-  backfill in the same process.
+  backfill in the same process. `spec.panel_fields(market, interval)` keeps the
+  A-share limit/suspension flags visible on an intraday panel; the panel loader
+  merges them from `daily_bar` by date, so intraday execution uses the venue's
+  real limit prices instead of a generic percentage.
 - `store.py` — the only writer for `market_bars` (`upsert_bars`,
   `write_frame`, `apply_retention`). `factor` defaults to 1.0, and intraday
   intervals expire per `RETENTION_DAYS`; daily bars are kept forever.
 - `universes.py` — `market_universes` / `universe_membership`; `resolve`
   returns the symbol list for (market, universe, interval, window). `all`
   means "every symbol with bars in the window" and is never stored.
+  `point_in_time_mask()` turns an index/custom membership into a
+  `date × symbol` mask, so a name added mid-window is not selectable before
+  its `in_date` (the resolved list alone is a union over the window and would
+  introduce survivorship/look-ahead bias).
 - `quotes.py` — realtime quote feeds, deliberately separate from broker
   connections. `quote_feeds` stores market/provider/interval/endpoint,
   `credential_env` (the variable name, never the value), enable flag and last
@@ -1134,9 +1154,12 @@ of work, not a configuration flag.
   `trade_fills` and `strategy_positions` updated alongside `trade_positions`.
   The whole step runs in one transaction with the account row locked. For code
   strategies the runner builds a `PortfolioState` from the account's cash and
-  positions, so `get_position` sees the real book; `g` and child state do not
-  persist between steps. Fills use `COALESCE(raw_close, close)` — a broker
-  quotes raw prices, the adjusted series is research-only. Guardrails: paper
+  positions and then projects it into the panel's adjusted units
+  (`strategies/service.research_state`) before the decision, so
+  `get_position` and `data.current()` share one price universe and match the
+  backtest; execution still uses raw prices. `g` and child state do not persist
+  between steps. Fills use `COALESCE(raw_close, close)` — a broker quotes raw
+  prices, the adjusted series is research-only. Guardrails: paper
   mode only, account must be `active`, `max_order_value` per order,
   `max_positions`, T+1 sell locks (same-day buys are not sellable), and every
   decision (fill or skip, with reason) goes to `trade_audit`.

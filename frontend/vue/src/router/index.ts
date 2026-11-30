@@ -11,6 +11,7 @@ const StrategyPortfolios = () => import('../views/StrategyPortfolios.vue')
 const Trading = () => import('../views/Trading.vue')
 const Tasks = () => import('../views/Tasks.vue')
 const Accounts = () => import('../views/Accounts.vue')
+const MarketRules = () => import('../views/MarketRules.vue')
 const NotFound = () => import('../views/NotFound.vue')
 
 const routes = [
@@ -54,6 +55,7 @@ const routes = [
   { path: '/settings/data', name: 'Data', component: Data },
   { path: '/settings/assistant', name: 'Assistant', component: AssistantSettings },
   { path: '/settings/connections', name: 'Connections', component: Accounts },
+  { path: '/settings/market-rules', name: 'MarketRules', component: MarketRules },
   { path: '/settings/jobs', name: 'Jobs', component: Tasks },
   { path: '/trading/brokers', redirect: (to) => ({ path: '/settings/connections', query: to.query }) },
   { path: '/data', redirect: (to) => ({ path: '/settings/data', query: to.query }) },

@@ -193,19 +193,24 @@ def target_weights(
     limit_up: pd.DataFrame | None = None,
     volatility: pd.DataFrame | None = None,
     sectors: dict[str, str] | None = None,
+    eligible: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Target weights per date (rows) and instrument (columns).
 
     ``values`` is the raw factor panel; ``liquidity`` is an average turnover
     panel used by the liquidity filter; ``limit_up`` marks names that cannot
     be bought (limit-up at the signal date); ``volatility`` feeds the
-    ``inverse_vol`` weighting.
+    ``inverse_vol`` weighting; ``eligible`` is a point-in-time membership mask
+    (a name outside the index on that date cannot be selected).
     """
     if values.empty:
         return values.copy()
 
     signal = oriented_signal(spec, values)
     valid = signal.notna() & np.isfinite(signal)
+
+    if eligible is not None:
+        valid &= eligible.reindex(index=valid.index, columns=valid.columns).fillna(False)
 
     if liquidity is not None and spec.constraints.min_amount > 0:
         valid &= liquidity.notna() & (liquidity >= spec.constraints.min_amount)

@@ -119,8 +119,17 @@ def _load(
     start: date,
     end: date,
     fields: tuple[str, ...],
+    daily_fields: tuple[str, ...] = (),
 ) -> tuple[pd.DatetimeIndex, dict[str, pd.DataFrame]]:
     index, panels = bars.wide_panel(market, symbols, interval, start, end, fields)
+    if daily_fields:
+        try:
+            _daily_index, daily = bars.wide_panel(market, symbols, "1d", start, end, daily_fields)
+        except MarketDataError:
+            daily = {}
+        day_keys = pd.DatetimeIndex(index).normalize()
+        for name, frame in daily.items():
+            panels[name] = frame.reindex(day_keys).set_axis(index)
 
     non_empty = panels["close"].notna().any(axis=0)
     if not bool(non_empty.all()):
@@ -149,7 +158,7 @@ def load_panel(
         years = int(os.getenv("COMPUTE_LOOKBACK_YEARS", "2"))
     start, end = _normalise_window(market_spec.key, interval, start, end, years)
 
-    available = set(spec.available_fields(market_spec.key, interval))
+    available = set(spec.panel_fields(market_spec.key, interval))
     requested = set(fields or {"close"})
     requested.add("close")
     unknown = requested - available
@@ -159,6 +168,10 @@ def load_panel(
             f"available: {sorted(available)}"
         )
     ordered_fields = tuple(f for f in market_spec.fields if f in requested)
+    daily_fields = tuple(
+        field for field in spec.daily_only_fields(market_spec.key, interval) if field in requested
+    )
+    bar_fields = tuple(field for field in ordered_fields if field not in daily_fields)
 
     load_start = bars.shift_start(market_spec.key, interval, start, lookback)
     load_end = bars.shift_end(market_spec.key, interval, end, max(forward, 0) + 2)
@@ -185,7 +198,13 @@ def load_panel(
 
     with _LOADERS:
         index, panels = _load(
-            market_spec.key, symbols, interval, load_start, load_end, ordered_fields
+            market_spec.key,
+            symbols,
+            interval,
+            load_start,
+            load_end,
+            bar_fields,
+            daily_fields=daily_fields,
         )
     columns = [str(col) for col in panels["close"].columns]
     panel = Panel(

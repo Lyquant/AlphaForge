@@ -227,8 +227,13 @@ def affordable_quantity(
     price: float,
     rules: TradingRules,
     cost_model,
+    factor: float = 1.0,
 ) -> float:
-    """Largest quantity whose capital plus commission fits ``available``."""
+    """Largest quantity whose capital plus commission fits ``available``.
+
+    ``price`` may be adjusted; ``factor`` converts the lot check to raw shares
+    so the returned quantity is a valid real-world order size.
+    """
     if available <= 0 or price <= 0:
         return 0.0
     ratio = rules.margin_rate if rules.is_margin else 1.0
@@ -240,7 +245,7 @@ def affordable_quantity(
         cap = budget - min_commission
     if cap <= 0:
         return 0.0
-    return rules.floor_qty(cap / (float(price) * rules.multiplier))
+    return rules.floor_adjusted_qty(cap / (float(price) * rules.multiplier), factor)
 
 
 __all__ = [

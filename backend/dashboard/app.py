@@ -148,6 +148,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("Forex extras seed skipped: %s", e)
 
+    if os.getenv("SEED_INSTRUMENT_RULES", "true").strip().lower() not in ("0", "false", "no", "off"):
+        try:
+            from backend.markets.rules import seed_defaults as seed_instrument_rules
+
+            seeded = seed_instrument_rules()
+            if seeded:
+                logger.info("Seeded %s instrument rule rows", seeded)
+        except Exception as e:
+            logger.warning("Instrument rule seed skipped: %s", e)
+
     try:
         from backend.datafeed.scheduler import SCHEDULER
 

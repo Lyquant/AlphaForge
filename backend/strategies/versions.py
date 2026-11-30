@@ -7,9 +7,14 @@ too (their source is the expression), which keeps the history uniform.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from psycopg.types.json import Jsonb
 
 from backend.core.db import execute_one, execute_returning, query
+
+if TYPE_CHECKING:
+    from backend.strategies.spec import StrategySpec
 
 
 def save_version(
@@ -66,22 +71,23 @@ def get_version(strategy_id: str, version: int) -> dict | None:
 
 def latest_version(strategy_id: str) -> dict | None:
     return execute_one(
-        "SELECT * FROM strategy_source_versions WHERE strategy_id=%s "
-        "ORDER BY version DESC LIMIT 1",
+        "SELECT * FROM strategy_source_versions WHERE strategy_id=%s ORDER BY version DESC LIMIT 1",
         (strategy_id,),
     )
 
 
-def restore_version(strategy_id: str, version: int) -> dict | None:
-    row = get_version(strategy_id, version)
-    if not row:
-        return None
+def spec_from_row(strategy_id: str, row: dict) -> StrategySpec:
+    """Rebuild the exact spec a version row was saved with.
+
+    A deployment pins a source version; using today's strategy row instead
+    would silently run a different selection/constraints/cost model.
+    """
     from backend.strategies import service
     from backend.strategies.spec import Constraints, CostModel, Selection, StrategySpec
 
     saved = row.get("spec") or {}
     if saved:
-        spec = StrategySpec(
+        return StrategySpec(
             name=saved.get("name") or "",
             expression=saved.get("expression") or "",
             description=saved.get("description") or "",
@@ -97,21 +103,28 @@ def restore_version(strategy_id: str, version: int) -> dict | None:
             constraints=Constraints(**(saved.get("constraints") or {})),
             cost_model=CostModel(**(saved.get("cost_model") or {})),
             engine=saved.get("engine") or "expression",
-            code=row["code"],
+            code=row.get("code") or "",
             code_hash=row.get("code_hash") or "",
             manifest=dict(row.get("manifest") or {}),
             params=dict(row.get("params") or {}),
             factor_pool_id=str(saved.get("factor_pool_id") or ""),
             factor_pool_version=int(saved.get("factor_pool_version") or 0),
         )
-    else:
-        spec = service.load_spec(strategy_id)
-        spec.code = row["code"]
-        spec.params = dict(row["params"] or {})
-        spec.expression = row["code"] if spec.engine == "expression" else spec.expression
-    return service.update_strategy(
-        strategy_id, spec, version_note=f"restored from v{version}"
-    )
+    spec = service.load_spec(strategy_id)
+    spec.code = row.get("code") or ""
+    spec.params = dict(row.get("params") or {})
+    spec.expression = spec.code if spec.engine == "expression" else spec.expression
+    return spec
+
+
+def restore_version(strategy_id: str, version: int) -> dict | None:
+    row = get_version(strategy_id, version)
+    if not row:
+        return None
+    from backend.strategies import service
+
+    spec = spec_from_row(strategy_id, row)
+    return service.update_strategy(strategy_id, spec, version_note=f"restored from v{version}")
 
 
 __all__ = [
@@ -120,4 +133,5 @@ __all__ = [
     "list_versions",
     "restore_version",
     "save_version",
+    "spec_from_row",
 ]

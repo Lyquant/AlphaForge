@@ -483,12 +483,14 @@ CREATE TABLE IF NOT EXISTS market_instruments (
     market_type   TEXT NOT NULL DEFAULT 'spot',
     currency      TEXT NOT NULL DEFAULT '',
     tradable      BOOLEAN NOT NULL DEFAULT TRUE,
+    delist_date   DATE,
     source        TEXT NOT NULL DEFAULT '',
     meta          JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (market, symbol, exchange_id, market_type)
 );
+ALTER TABLE market_instruments ADD COLUMN IF NOT EXISTS delist_date DATE;
 
 -- Per-instrument execution rules. Sparse: a missing column inherits the
 -- market default (MarketSpec); a row with symbol='*' overrides a whole market.
@@ -718,7 +720,14 @@ ALTER TABLE compute_jobs           ADD COLUMN IF NOT EXISTS interval TEXT NOT NU
 ALTER TABLE strategies             ADD COLUMN IF NOT EXISTS universe TEXT NOT NULL DEFAULT 'stocks';
 ALTER TABLE strategies             ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
 ALTER TABLE strategies             ADD COLUMN IF NOT EXISTS benchmark TEXT NOT NULL DEFAULT '';
-ALTER TABLE indicator_alerts       ADD COLUMN IF NOT EXISTS universe TEXT NOT NULL DEFAULT '';
+-- indicator_alerts is created later in this file; a fresh database must skip
+-- the additive column until the table exists.
+DO $$
+BEGIN
+    IF to_regclass('public.indicator_alerts') IS NOT NULL THEN
+        ALTER TABLE indicator_alerts ADD COLUMN IF NOT EXISTS universe TEXT NOT NULL DEFAULT '';
+    END IF;
+END $$;
 ALTER TABLE strategies             ADD COLUMN IF NOT EXISTS engine TEXT NOT NULL DEFAULT 'expression';
 ALTER TABLE strategies             ADD COLUMN IF NOT EXISTS code TEXT NOT NULL DEFAULT '';
 ALTER TABLE strategies             ADD COLUMN IF NOT EXISTS code_hash TEXT NOT NULL DEFAULT '';
@@ -1941,3 +1950,117 @@ ALTER TABLE backtest_runs            ADD COLUMN IF NOT EXISTS actor  TEXT NOT NU
 CREATE INDEX IF NOT EXISTS idx_strategies_origin ON strategies (origin);
 CREATE INDEX IF NOT EXISTS idx_backtest_runs_version
     ON backtest_runs (strategy_id, source_version, created_at DESC);
+
+-- ── Account mode is derived from the connected venue ───────────────────────
+-- `trade_accounts.mode` used to be a second, independently maintained truth.
+-- A connection now carries one immutable `environment` (paper/demo/live); the
+-- account's paper/live mode is projected from it. Execution history snapshots
+-- the environment so a later connection change cannot relabel old orders.
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS environment TEXT NOT NULL DEFAULT 'paper';
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS adapter_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS external_account_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS environment_source TEXT NOT NULL DEFAULT 'declared';
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS environment_verified_at TIMESTAMPTZ;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_check_at TIMESTAMPTZ;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_check_ok BOOLEAN;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
+
+-- Existing rows: paper broker → internal paper; a real broker in paper mode
+-- was a broker simulation (demo); live stays live.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'broker_accounts'
+          AND column_name = 'mode'
+    ) THEN
+        EXECUTE $sql$
+            UPDATE broker_accounts
+               SET environment = CASE
+                     WHEN broker = 'paper' THEN 'paper'
+                     WHEN mode = 'paper' THEN 'demo'
+                     WHEN mode = 'live' THEN 'live'
+                     ELSE 'paper'
+                   END
+        $sql$;
+    END IF;
+END $$;
+ALTER TABLE broker_accounts DROP COLUMN IF EXISTS mode;
+UPDATE broker_accounts SET adapter_key = broker WHERE adapter_key = '';
+ALTER TABLE broker_accounts DROP CONSTRAINT IF EXISTS broker_accounts_environment_check;
+ALTER TABLE broker_accounts ADD CONSTRAINT broker_accounts_environment_check
+    CHECK (environment IN ('paper', 'demo', 'live'));
+
+-- One canonical internal-paper connection so every account has a connection
+-- to point at; an account never stores its own paper/live flag.
+INSERT INTO broker_accounts
+    (broker_id, name, broker, market, environment, adapter_key, status, note)
+SELECT 'paper', 'Paper', 'paper', 'cn_a', 'paper', 'paper', 'active', 'Internal paper fills'
+WHERE NOT EXISTS (
+    SELECT 1 FROM broker_accounts WHERE broker = 'paper' AND environment = 'paper'
+)
+AND NOT EXISTS (SELECT 1 FROM broker_accounts WHERE broker_id = 'paper');
+
+UPDATE trade_accounts
+   SET broker_id = (
+       SELECT b.broker_id FROM broker_accounts b
+        WHERE b.broker = 'paper' AND b.environment = 'paper'
+        ORDER BY b.created_at LIMIT 1
+   )
+ WHERE broker_id = ''
+    OR NOT EXISTS (SELECT 1 FROM broker_accounts b WHERE b.broker_id = trade_accounts.broker_id);
+
+ALTER TABLE trade_accounts DROP COLUMN IF EXISTS mode;
+ALTER TABLE trade_accounts DROP COLUMN IF EXISTS broker;
+
+ALTER TABLE trade_accounts DROP CONSTRAINT IF EXISTS trade_accounts_broker_id_fkey;
+ALTER TABLE trade_accounts ADD CONSTRAINT trade_accounts_broker_id_fkey
+    FOREIGN KEY (broker_id) REFERENCES broker_accounts (broker_id) ON DELETE RESTRICT;
+
+-- Execution snapshots: the mode in force when an order/plan was created.
+ALTER TABLE rebalance_plans ADD COLUMN IF NOT EXISTS connection_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE rebalance_plans ADD COLUMN IF NOT EXISTS execution_environment TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS connection_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS execution_environment TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS connection_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS execution_environment TEXT NOT NULL DEFAULT '';
+
+DROP VIEW IF EXISTS trade_accounts_view;
+CREATE VIEW trade_accounts_view AS
+SELECT a.account_id,
+       a.name,
+       a.market,
+       a.initial_cash,
+       a.cash,
+       a.status,
+       a.strategy_id,
+       a.max_order_value,
+       a.max_positions,
+       a.created_at,
+       a.updated_at,
+       a.broker_id,
+       a.broker_id AS connection_id,
+       a.quote_feed_id,
+       a.instance_id,
+       a.version,
+       CASE WHEN c.environment IN ('paper', 'demo') THEN 'paper' ELSE 'live' END AS mode,
+       c.environment,
+       c.adapter_key,
+       c.broker,
+       c.credential_env,
+       c.environment_source,
+       c.external_account_ref,
+       c.name AS connection_name,
+       c.status AS connection_status,
+       CASE WHEN c.environment = 'paper' THEN 'local' ELSE 'broker' END AS ledger_source,
+       (c.status = 'active' AND c.adapter_key <> '') AS executable
+  FROM trade_accounts a
+  JOIN broker_accounts c ON c.broker_id = a.broker_id;
+
+-- Backfill plan snapshots from the account's current connection.
+UPDATE rebalance_plans p
+   SET connection_id = a.broker_id,
+       execution_environment = v.environment
+  FROM trade_accounts a
+  JOIN trade_accounts_view v ON v.account_id = a.account_id
+ WHERE p.account_id = a.account_id AND p.connection_id = '';

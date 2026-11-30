@@ -116,6 +116,11 @@ class CostModel:
     min_commission: float = 5.0
     stamp_duty_bps: float = 5.0
     slippage_bps: float = 10.0
+    # Annualised carry, charged per bar in the backtest.
+    borrow_bps: float = 0.0
+    financing_bps: float = 0.0
+    # Hong Kong charges stamp duty on both sides; A-shares and US do not.
+    stamp_duty_both_sides: bool = False
 
     def validate(self) -> None:
         for name in (
@@ -123,12 +128,17 @@ class CostModel:
             "min_commission",
             "stamp_duty_bps",
             "slippage_bps",
+            "borrow_bps",
+            "financing_bps",
         ):
             if float(getattr(self, name)) < 0:
                 raise StrategyError(f"cost_model.{name} must not be negative")
 
     def buy_cost(self, amount: float) -> float:
-        return max(self.min_commission, amount * self.commission_bps / 10_000.0)
+        cost = max(self.min_commission, amount * self.commission_bps / 10_000.0)
+        if self.stamp_duty_both_sides:
+            cost += amount * self.stamp_duty_bps / 10_000.0
+        return cost
 
     def sell_cost(self, amount: float) -> float:
         return max(self.min_commission, amount * self.commission_bps / 10_000.0) + (
@@ -333,6 +343,13 @@ class StrategySpec:
                 min_commission=_float_or(cost_model.get("min_commission"), costs["min_commission"]),
                 stamp_duty_bps=_float_or(cost_model.get("stamp_duty_bps"), costs["stamp_duty_bps"]),
                 slippage_bps=_float_or(cost_model.get("slippage_bps"), costs["slippage_bps"]),
+                borrow_bps=_float_or(cost_model.get("borrow_bps"), 0.0),
+                financing_bps=_float_or(cost_model.get("financing_bps"), 0.0),
+                stamp_duty_both_sides=bool(
+                    cost_model.get(
+                        "stamp_duty_both_sides", costs.get("stamp_duty_both_sides", False)
+                    )
+                ),
             ),
             engine=str(payload.get("engine") or "expression"),
             code=str(payload.get("code") or ""),

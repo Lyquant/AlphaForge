@@ -21,11 +21,18 @@ def test_every_market_is_complete():
         assert market.default_universe in market.universes
         assert market.bars_per_year > 0
         assert market.lot_size > 0
-        assert set(market.default_cost_model) == {
+        assert {
             "commission_bps",
             "min_commission",
             "stamp_duty_bps",
             "slippage_bps",
+        } <= set(market.default_cost_model)
+        assert set(market.default_cost_model) <= {
+            "commission_bps",
+            "min_commission",
+            "stamp_duty_bps",
+            "slippage_bps",
+            "stamp_duty_both_sides",
         }
         assert market.fields
         assert market.session_minutes > 0
@@ -38,6 +45,21 @@ def test_intraday_fields_match_the_store_that_serves_them():
     assert {"is_limit_up", "is_suspended", "limit_up_price"} <= daily
     assert not ({"is_limit_up", "is_suspended", "limit_up_price"} & intraday)
     assert {"open", "close", "volume", "amount", "factor"} <= intraday
+
+
+def test_intraday_panels_still_expose_daily_limit_flags():
+    assert "is_limit_up" in spec.panel_fields("cn_a", "1H")
+    assert "is_limit_up" not in spec.available_fields("cn_a", "1H")
+    assert spec.daily_only_fields("cn_a", "1H") == (
+        "turn",
+        "is_limit_up",
+        "is_limit_down",
+        "is_suspended",
+        "limit_up_price",
+        "limit_down_price",
+    )
+    assert spec.daily_only_fields("cn_a", "1d") == ()
+    assert spec.daily_only_fields("us", "1H") == ()
 
 
 def test_periods_per_year_follow_the_bar_interval():

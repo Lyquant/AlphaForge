@@ -35,6 +35,7 @@ def upsert_instruments(rows: list[dict]) -> int:
                 str(row.get("market_type") or "spot"),
                 str(row.get("currency") or ""),
                 bool(row.get("tradable", True)),
+                row.get("delist_date"),
                 str(row.get("source") or ""),
                 Jsonb(row.get("meta") or {}),
             )
@@ -44,10 +45,11 @@ def upsert_instruments(rows: list[dict]) -> int:
     execute_values(
         None,
         "INSERT INTO market_instruments (instrument_id, market, symbol, name, exchange_id, "
-        "market_type, currency, tradable, source, meta) VALUES %s "
+        "market_type, currency, tradable, delist_date, source, meta) VALUES %s "
         "ON CONFLICT (instrument_id) DO UPDATE SET name=EXCLUDED.name, "
         "exchange_id=EXCLUDED.exchange_id, market_type=EXCLUDED.market_type, "
         "currency=EXCLUDED.currency, tradable=EXCLUDED.tradable, "
+        "delist_date=COALESCE(EXCLUDED.delist_date, market_instruments.delist_date), "
         "source=EXCLUDED.source, meta=EXCLUDED.meta, updated_at=NOW()",
         payload,
     )

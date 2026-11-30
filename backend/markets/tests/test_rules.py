@@ -38,6 +38,22 @@ def test_tick_rounding_happens_in_raw_price_space():
     assert r.round_price(5.003, factor=0.5) == pytest.approx(5.005)
 
 
+def test_adjusted_lot_rounding_keeps_a_real_raw_lot():
+    r = rules.TradingRules(market="cn_a", symbol="600000.SH", lot_size=100)
+    rounded = r.round_adjusted_qty(155, 1.5)
+    floored = r.floor_adjusted_qty(155, 1.5)
+    assert (rounded * 1.5) % 100 == pytest.approx(0)
+    assert (floored * 1.5) % 100 == pytest.approx(0)
+    assert floored * 1.5 <= 155 * 1.5
+
+
+def test_hong_kong_uses_price_banded_ticks():
+    r = rules.TradingRules(market="hk", symbol="00700.HK", lot_size=100)
+    assert r.tick_for(0.3) == pytest.approx(0.005)
+    assert r.round_price(10.004) == pytest.approx(10.0)
+    assert r.round_price(0.303) == pytest.approx(0.305)
+
+
 def test_derived_limits_scale_with_the_adjustment_factor():
     r = rules.TradingRules(market="cn_a", symbol="600000.SH", tick_size=0.01, price_limit_pct=0.10)
     up, down = r.limit_prices(10.0, factor=1.0)

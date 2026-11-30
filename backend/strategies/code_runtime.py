@@ -1384,7 +1384,7 @@ def manifest_warnings(manifest: dict, market: str, interval: str = "1d") -> list
     from backend.markets import spec as market_spec
 
     warnings: list[str] = []
-    available = set(market_spec.available_fields(market, interval))
+    available = set(market_spec.panel_fields(market, interval))
     benchmark = str(manifest.get("benchmark") or "")
     if not benchmark:
         warnings.append("no benchmark declared; the equal-weight universe is used")

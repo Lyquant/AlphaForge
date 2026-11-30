@@ -280,6 +280,18 @@ const maxWeightLabel = computed(() => {
             <label>{{ t('Slippage') }}</label>
             <input v-model.number="form.cost_model!.slippage_bps" class="param-input" type="number" step="0.5" />
           </div>
+          <div class="field">
+            <label>{{ t('Borrow cost (bps/yr)') }}</label>
+            <input v-model.number="form.cost_model!.borrow_bps" class="param-input" type="number" step="0.5" min="0" />
+          </div>
+          <div class="field">
+            <label>{{ t('Financing cost (bps/yr)') }}</label>
+            <input v-model.number="form.cost_model!.financing_bps" class="param-input" type="number" step="0.5" min="0" />
+          </div>
+          <div class="field">
+            <label>{{ t('Stamp duty on buys too') }}</label>
+            <input v-model="form.cost_model!.stamp_duty_both_sides" type="checkbox" />
+          </div>
         </div>
       </template>
 
@@ -445,6 +457,9 @@ const maxWeightLabel = computed(() => {
           <div class="field"><label>{{ t('Min commission') }}</label><input v-model.number="form.cost_model!.min_commission" class="param-input" type="number" step="1" /></div>
           <div class="field"><label>{{ t('Stamp duty') }}</label><input v-model.number="form.cost_model!.stamp_duty_bps" class="param-input" type="number" step="0.5" /></div>
           <div class="field"><label>{{ t('Slippage') }}</label><input v-model.number="form.cost_model!.slippage_bps" class="param-input" type="number" step="0.5" /></div>
+          <div class="field"><label>{{ t('Borrow cost (bps/yr)') }}</label><input v-model.number="form.cost_model!.borrow_bps" class="param-input" type="number" step="0.5" min="0" /></div>
+          <div class="field"><label>{{ t('Financing cost (bps/yr)') }}</label><input v-model.number="form.cost_model!.financing_bps" class="param-input" type="number" step="0.5" min="0" /></div>
+          <div class="field"><label>{{ t('Stamp duty on buys too') }}</label><input v-model="form.cost_model!.stamp_duty_both_sides" type="checkbox" /></div>
         </div>
       </template>
     </div>

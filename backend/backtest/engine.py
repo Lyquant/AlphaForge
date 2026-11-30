@@ -182,10 +182,10 @@ def simulate(
     # PENDING_DAYS is expressed in trading days; on an intraday panel one day
     # is several bars, so an order keeps retrying for the same wall-clock span.
     daily_bars = max(1, market_spec.periods_per_year(panel.market, "1d"))
+    periods_per_year = market_spec.periods_per_year(panel.market, panel.interval)
     pending_limit = max(
         1,
-        PENDING_DAYS
-        * max(1, round(market_spec.periods_per_year(panel.market, panel.interval) / daily_bars)),
+        PENDING_DAYS * max(1, round(periods_per_year / daily_bars)),
     )
     rebalance = (
         signals.rebalance_dates(
@@ -349,6 +349,7 @@ def simulate(
                     ruleset=ruleset,
                     allow_short=allow_short,
                     delisted=delisted,
+                    factor=factor,
                 )
                 pending_reasons = reasons or {}
                 pending_bars = 0
@@ -407,6 +408,22 @@ def simulate(
                 f"{code} delisted on {delist_date.date()}; the position was closed "
                 f"at its last close {price:.4f}"
             )
+
+        if spec.cost_model.borrow_bps or spec.cost_model.financing_bps:
+            short_notional = 0.0
+            for code, quantity in holdings.items():
+                if quantity >= 0:
+                    continue
+                price = _at(marks, stamp, code)
+                if _finite(price):
+                    short_notional += (
+                        -quantity * float(price) * ruleset.for_symbol(code).multiplier
+                    )
+            summary_pre = summary_at(stamp)
+            cash -= (
+                short_notional * spec.cost_model.borrow_bps
+                + summary_pre.margin_used * spec.cost_model.financing_bps
+            ) / 10_000.0 / max(periods_per_year, 1)
 
         summary = summary_at(stamp)
         rows.append(
@@ -545,6 +562,7 @@ def _plan_targets(
     ruleset: RuleSet,
     allow_short: bool,
     delisted: set[str],
+    factor: pd.DataFrame | None = None,
 ) -> dict[str, float]:
     """Signed target quantities for the next open, fixed until the next decision.
 
@@ -581,7 +599,10 @@ def _plan_targets(
         if not _finite(price) or float(price) <= 0:
             trades.append(_trade(stamp, code, side, 0, np.nan, 0.0, "skipped", "no price"))
             continue
-        quantity = rules.round_qty(value * equity / (float(price) * rules.multiplier))
+        quantity = rules.round_adjusted_qty(
+            value * equity / (float(price) * rules.multiplier),
+            _factor_at(factor, stamp, code),
+        )
         if abs(quantity) < accounting.EPS:
             trades.append(_trade(stamp, code, side, 0, price, 0.0, "skipped", "below one lot"))
             continue
@@ -718,18 +739,18 @@ def _execute(
         if _flag(suspended, stamp, code):
             trades.append(_trade(stamp, code, side, quantity, price, 0.0, "skipped", "suspended"))
             return 0.0
+        factor_value = _factor_at(factor, stamp, code)
         if delta < 0 and rules.t_plus_one:
             locked = float(bought_today.get(code, 0.0))
             if locked > 0:
                 sellable = max(0.0, float(holdings.get(code, 0.0)) - locked)
-                quantity = min(quantity, rules.floor_qty(sellable))
+                quantity = min(quantity, rules.floor_adjusted_qty(sellable, factor_value))
                 if quantity <= 0:
                     trades.append(
                         _trade(stamp, code, side, abs(delta), price, 0.0, "skipped", "t+1 lock")
                     )
                     return 0.0
 
-        factor_value = _factor_at(factor, stamp, code)
         up_limit = _adjusted_limit(limit_up_px, factor, stamp, code)
         down_limit = _adjusted_limit(limit_down_px, factor, stamp, code)
         # Derive the band only when the venue supplied neither a limit price
@@ -771,7 +792,7 @@ def _execute(
             available = _at(volume, stamp, code)
             if _finite(available) and available * PARTICIPATION_RATE > 0:
                 cap = available * PARTICIPATION_RATE / factor_value
-                quantity = min(quantity, rules.floor_qty(cap))
+                quantity = min(quantity, rules.floor_adjusted_qty(cap, factor_value))
                 if quantity <= 0:
                     trades.append(
                         _trade(stamp, code, side, 0, price, 0.0, "skipped", "no liquidity")
@@ -779,7 +800,7 @@ def _execute(
                     return 0.0
 
         if scale < 1.0:
-            quantity = rules.floor_qty(quantity * scale)
+            quantity = rules.floor_adjusted_qty(quantity * scale, factor_value)
             if quantity <= 0:
                 why = "insufficient margin" if rules.is_margin else "no cash"
                 trades.append(_trade(stamp, code, side, 0, price, 0.0, "skipped", why))
@@ -792,8 +813,9 @@ def _execute(
         if not increasing and delta > 0 and not rules.is_margin:
             current_qty = float(holdings.get(code, 0.0))
             if current_qty < -accounting.EPS:
-                cover_cap = rules.floor_qty(
-                    max(cash, 0.0) / (execution_price * max(rules.multiplier, accounting.EPS))
+                cover_cap = rules.floor_adjusted_qty(
+                    max(cash, 0.0) / (execution_price * max(rules.multiplier, accounting.EPS)),
+                    factor_value,
                 )
                 quantity = min(quantity, cover_cap)
                 if quantity <= 0:
@@ -832,7 +854,7 @@ def _execute(
                     summary.equity - summary.margin_used if rules.is_margin else summary.free_cash
                 )
                 affordable = accounting.affordable_quantity(
-                    capital, execution_price, rules, spec.cost_model
+                    capital, execution_price, rules, spec.cost_model, factor=factor_value
                 )
                 quantity = min(quantity, affordable)
                 if quantity <= 0:

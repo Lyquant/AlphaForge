@@ -515,7 +515,9 @@ def compute_pool_frames(
         wanted |= set(fields(ast))
         max_lookback = max(max_lookback, lookback(ast))
         compiled.append((member, ast))
-    available = set(market_spec.available_fields(snapshot["market"])) | {"close"}
+    available = set(
+        market_spec.panel_fields(snapshot["market"], snapshot.get("interval") or "1d")
+    ) | {"close"}
     wanted &= available
     panel = load_panel(
         snapshot["market"],

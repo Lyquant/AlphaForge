@@ -574,7 +574,7 @@ def _code_inputs(spec: StrategySpec) -> CodeInputs:
             inputs.fields |= set(fields(ast))
             inputs.lookback = max(inputs.lookback, lookback(ast))
         inputs.pools.append({"id": pool_id, "version": version, "snapshot": snapshot})
-    inputs.fields &= set(market_spec.available_fields(spec.market, spec.interval)) | {"close"}
+    inputs.fields &= set(market_spec.panel_fields(spec.market, spec.interval)) | {"close"}
     return inputs
 
 
@@ -634,7 +634,7 @@ def load_code_panel(
 
     manifest = spec.manifest or {}
     symbols = [str(s) for s in manifest.get("universe") or [] if s]
-    available = set(market_spec.available_fields(spec.market, spec.interval))
+    available = set(market_spec.panel_fields(spec.market, spec.interval))
     wanted = (set(manifest.get("fields") or ["close"]) | _CODE_FIELDS) & available
     wanted.add("close")
     if inputs is not None:
@@ -699,6 +699,56 @@ def validate_strategy_code(
     }
 
 
+def _positive_number(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number > 0 else None
+
+
+def research_state(state, panel: Panel):
+    """Express an execution-price account book in the panel's research units.
+
+    Paper and live accounts hold raw shares at raw prices; a code strategy in
+    a backtest sees adjusted shares at adjusted prices. Converting the book
+    with the bar's factor keeps ``get_position()`` and ``data.current()`` in
+    one price universe, so the same strategy behaves identically in both
+    modes. Cash and equity are unchanged by the conversion.
+    """
+    from dataclasses import replace
+
+    if state is None or state.signal_date not in panel.index:
+        return state
+    row = panel.close().loc[state.signal_date]
+    holdings: dict[str, float] = {}
+    avg_cost: dict[str, float] = {}
+    prices: dict[str, float] = {}
+    for symbol, shares in state.holdings.items():
+        adj = _positive_number(row.get(symbol) if symbol in row.index else None)
+        raw = _positive_number(state.prices.get(symbol))
+        if adj is not None and raw is not None:
+            ratio = adj / raw
+            holdings[symbol] = float(shares) / ratio
+            avg_cost[symbol] = float(state.avg_cost.get(symbol, 0.0)) * ratio
+            prices[symbol] = adj
+        else:
+            holdings[symbol] = float(shares)
+            avg_cost[symbol] = float(state.avg_cost.get(symbol, 0.0))
+            if raw is not None:
+                prices[symbol] = raw
+    for symbol, raw_price in state.prices.items():
+        if symbol in prices:
+            continue
+        adj = _positive_number(row.get(symbol) if symbol in row.index else None)
+        raw = _positive_number(raw_price)
+        if adj is not None:
+            prices[symbol] = adj
+        elif raw is not None:
+            prices[symbol] = raw
+    return replace(state, holdings=holdings, avg_cost=avg_cost, prices=prices)
+
+
 def _compute_code_signal(spec: StrategySpec, *, start=None, end=None, state=None) -> SignalResult:
     from backend.backtest.engine import simulate
 
@@ -733,6 +783,7 @@ def _compute_code_signal(spec: StrategySpec, *, start=None, end=None, state=None
                 pos = len(panel.index) - 1
                 state = replace(state, signal_date=panel.index[pos])
             state = replace(state, pos=pos)
+            state = research_state(state, panel)
             callbacks = decisions.get(state.signal_date, [])
             decision = runtime.decide(state, callbacks)
             frame = pd.DataFrame([decision.weights], index=[state.signal_date])
@@ -821,7 +872,7 @@ def compute_signal(
 
         from backend.markets import spec as market_spec
 
-        available = set(market_spec.available_fields(spec.market, spec.interval))
+        available = set(market_spec.panel_fields(spec.market, spec.interval))
         wanted = (set(fields_needed or TRADING_FIELDS) | set(fields(ast))) & available
         wanted.add("close")
         panel = load_panel(
@@ -844,7 +895,11 @@ def compute_signal(
     if spec.weighting == "inverse_vol":
         volatility = signals.inverse_volatility(panel.close())
     from backend.markets import sectors as sector_data
+    from backend.markets import universes as market_universes
 
+    eligible = market_universes.point_in_time_mask(
+        spec.market, spec.universe, panel.index, panel.columns
+    )
     weights = signals.target_weights(
         spec,
         values,
@@ -852,6 +907,7 @@ def compute_signal(
         limit_up=limit_up,
         volatility=volatility,
         sectors=sector_data.industry_map(spec.market),
+        eligible=eligible,
     )
     return SignalResult(panel=panel, values=values, weights=weights)
 

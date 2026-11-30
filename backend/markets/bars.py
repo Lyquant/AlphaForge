@@ -439,14 +439,19 @@ def delist_dates(market: str, symbols: list[str]) -> dict[str, pd.Timestamp]:
     if not symbols:
         return {}
     key = spec.get_market(market).key
-    if not _is_daily_bar(key, "1d"):
-        return {}
-    rows = market_query(
-        "SELECT ts_code, delist_date FROM public.stock_basic "
-        "WHERE ts_code = ANY(%s) AND delist_date IS NOT NULL",
-        (list(symbols),),
+    if _is_daily_bar(key, "1d"):
+        rows = market_query(
+            "SELECT ts_code, delist_date FROM public.stock_basic "
+            "WHERE ts_code = ANY(%s) AND delist_date IS NOT NULL",
+            (list(symbols),),
+        )
+        return {str(row["ts_code"]): pd.Timestamp(row["delist_date"]) for row in rows}
+    rows = app_db.query(
+        "SELECT symbol, delist_date FROM market_instruments "
+        "WHERE market=%s AND symbol = ANY(%s) AND delist_date IS NOT NULL",
+        (key, Array([str(symbol) for symbol in symbols])),
     )
-    return {str(row["ts_code"]): pd.Timestamp(row["delist_date"]) for row in rows}
+    return {str(row["symbol"]): pd.Timestamp(row["delist_date"]) for row in rows}
 
 
 def index_close(

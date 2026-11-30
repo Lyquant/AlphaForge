@@ -18,6 +18,8 @@ import threading
 import time
 from datetime import date
 
+import pandas as pd
+
 from backend.core.db import Array, execute, query
 from backend.core.market_db import market_query
 from backend.markets import spec
@@ -180,6 +182,45 @@ def _resolve_bars(
     return [r["symbol"] for r in rows]
 
 
+def point_in_time_mask(market: str, universe: str, index, symbols) -> pd.DataFrame | None:
+    """Per-date membership for an index/custom universe.
+
+    Resolving a universe returns every symbol that belonged to it at some point
+    in the window; that union would let a name added mid-window be selected
+    before it joined (survivorship/look-ahead). This mask restores the
+    point-in-time constraint. Static and ``all`` universes need no mask.
+    """
+    key = spec.get_market(market).key
+    name = (universe or spec.get_market(key).default_universe).strip()
+    if name == "all":
+        return None
+    rows = query(
+        "SELECT kind FROM market_universes WHERE market=%s AND universe=%s", (key, name)
+    )
+    if not rows:
+        return None
+    if str(rows[0].get("kind") or "") in ("all", "static", "symbols"):
+        return None
+    members = query(
+        "SELECT symbol, in_date, out_date FROM universe_membership "
+        "WHERE market=%s AND universe=%s",
+        (key, name),
+    )
+    if not members:
+        return None
+    frame = pd.DataFrame(False, index=pd.DatetimeIndex(index), columns=list(symbols))
+    dates = frame.index.normalize()
+    for row in members:
+        symbol = str(row["symbol"])
+        if symbol not in frame.columns:
+            continue
+        mask = dates >= pd.Timestamp(row["in_date"]).normalize()
+        if row.get("out_date") is not None:
+            mask &= dates <= pd.Timestamp(row["out_date"]).normalize()
+        frame.loc[mask, symbol] = True
+    return frame
+
+
 def is_valid(market: str, universe: str) -> bool:
     try:
         key = spec.get_market(market).key
@@ -233,6 +274,7 @@ __all__ = [
     "is_valid",
     "list_universes",
     "membership",
+    "point_in_time_mask",
     "register_universe",
     "replace_membership",
     "resolve",

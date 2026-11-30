@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from backend.auth_tokens import (
     SCOPE_BACKTEST_RUN,
     SCOPE_READ,
+    SCOPE_STRATEGY_WRITE,
     request_identity,
     require_scope,
 )
@@ -34,6 +35,13 @@ class RunRequest(BaseModel):
 
 class CancelRequest(BaseModel):
     job_id: str = ""
+
+
+class DeployRequest(BaseModel):
+    name: str = ""
+    execution_mode: str = "paper"
+    account_id: str = ""
+    status: str = "stopped"
 
 
 class BatchRequest(RunRequest):
@@ -100,9 +108,7 @@ def start_run(body: RunRequest, request: Request):
     stored_key = f"{body.instance_id or body.strategy_id}:{key}" if key else ""
     digest = idempotency.request_hash(body.model_dump())
     try:
-        claimed, prior = idempotency.claim(
-            project, "backtest.run", stored_key, request_hash=digest
-        )
+        claimed, prior = idempotency.claim(project, "backtest.run", stored_key, request_hash=digest)
     except idempotency.IdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not claimed:
@@ -172,9 +178,7 @@ def get_batch(batch_id: str, limit: int = Query(2000, ge=1, le=5000)):
         raise HTTPException(status_code=404, detail=f"unknown batch '{batch_id}'")
     runs = runner.list_batch_runs(batch_id, limit)
     batch["runs"] = runs
-    batch["param_keys"] = sorted(
-        {str(key) for run in runs for key in (run.get("params") or {})}
-    )
+    batch["param_keys"] = sorted({str(key) for run in runs for key in (run.get("params") or {})})
     return batch
 
 
@@ -245,12 +249,71 @@ def get_run(
     if include_equity:
         payload["equity"] = runner.run_equity(run_id, points=points)
     if include_trades:
-        payload["trades"] = runner.run_trades(
-            run_id, limit=trade_limit, offset=trade_offset
-        )
+        payload["trades"] = runner.run_trades(run_id, limit=trade_limit, offset=trade_offset)
         payload["trades_total"] = runner.count_trades(run_id)
         payload["trades_counts"] = runner.count_trades_by_status(run_id)
     return payload
+
+
+@router.post("/runs/{run_id}/deploy", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+def deploy_run(run_id: str, body: DeployRequest):
+    """Create a paper/live deployment from a completed run.
+
+    The instance pins the run's source version and carries the run's sweep
+    overrides in ``config.overrides``; ``instances.resolve_spec`` applies them,
+    so the deployment reproduces the backtest without editing the strategy or
+    appending a source version.
+    """
+    run = runner.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail=f"unknown run '{run_id}'")
+    if str(run.get("status") or "") != "completed":
+        raise HTTPException(status_code=409, detail=f"run '{run_id}' is not completed")
+    source_id = str(run.get("strategy_id") or run.get("source_id") or "")
+    if not source_id:
+        raise HTTPException(status_code=400, detail="the run has no strategy source")
+    source_version = int(run.get("source_version") or 0)
+    if not source_version:
+        raise HTTPException(status_code=400, detail="the run has no pinned source version")
+
+    from backend.core.db import query
+
+    existing = query(
+        "SELECT * FROM strategy_instances WHERE source_id=%s "
+        "AND config->>'deployed_from_run' = %s ORDER BY created_at DESC LIMIT 1",
+        (source_id, run_id),
+    )
+    if existing:
+        return {"instance": existing[0], "run_id": run_id, "existing": True}
+
+    spec = run.get("spec") or {}
+    interval = str(spec.get("interval") or run.get("interval") or "1d")
+    # Paper auto-trading is still scheduled on daily bars.
+    status = body.status if interval == "1d" else "stopped"
+    overrides = dict(run.get("params") or {})
+
+    from backend.strategies import instances as instance_service
+
+    try:
+        instance = instance_service.create(
+            source_id,
+            body.name or f"{run.get('name') or run_id} (paper)",
+            market=str(spec.get("market") or run.get("market") or "cn_a"),
+            universe=str(spec.get("universe") or run.get("universe") or "stocks"),
+            interval=interval,
+            execution_mode=body.execution_mode,
+            account_id=body.account_id,
+            config={"deployed_from_run": run_id, "overrides": overrides},
+            source_version=source_version,
+            status=status,
+        )
+    except instance_service.InstanceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "instance": instance,
+        "run_id": run_id,
+        "auto_started": status == "running",
+    }
 
 
 @router.get("/runs/{run_id}/overlay", dependencies=[Depends(require_scope(SCOPE_READ))])

@@ -42,6 +42,21 @@ _FIELDS = (
 _CN_GROWTH_BOARDS = ("300", "301", "688", "689")
 _CN_BEIJING_BOARDS = ("4", "8")
 
+# Hong Kong's tick table is price-banded; a single tick_size would be wrong.
+_HK_TICK_BANDS = (
+    (0.25, 0.001),
+    (0.5, 0.005),
+    (10.0, 0.01),
+    (20.0, 0.02),
+    (100.0, 0.05),
+    (200.0, 0.1),
+    (500.0, 0.2),
+    (1000.0, 0.5),
+    (2000.0, 1.0),
+    (5000.0, 2.0),
+    (float("inf"), 5.0),
+)
+
 
 def _float(value: Any) -> float | None:
     if value is None:
@@ -128,15 +143,39 @@ class TradingRules:
         lot = max(float(self.lot_size), 1e-9)
         return int(float(raw) / lot) * lot
 
+    def round_adjusted_qty(self, quantity: float, factor: float = 1.0) -> float:
+        """Round an adjusted-share quantity to whole raw lots.
+
+        The backtest holds adjusted shares (price = raw × factor), but the
+        venue's lot applies to raw shares. Converting first keeps the order a
+        valid real-world size.
+        """
+        scale = float(factor) if factor and factor > 0 else 1.0
+        return self.round_qty(float(quantity) * scale) / scale
+
+    def floor_adjusted_qty(self, quantity: float, factor: float = 1.0) -> float:
+        scale = float(factor) if factor and factor > 0 else 1.0
+        return self.floor_qty(float(quantity) * scale) / scale
+
+    def tick_for(self, raw_price: float) -> float | None:
+        """Tick in raw price space; Hong Kong uses price-banded ticks."""
+        if self.tick_size and self.tick_size > 0:
+            return float(self.tick_size)
+        if self.market == "hk":
+            price = abs(float(raw_price))
+            for upper, tick in _HK_TICK_BANDS:
+                if price < upper:
+                    return tick
+        return None
+
     def round_price(self, price: float, factor: float = 1.0) -> float:
         """Round an adjusted price to the instrument's tick, in raw space."""
-        tick = self.tick_size
-        if not tick or tick <= 0:
-            return float(price)
         scale = float(factor) if factor and factor > 0 else 1.0
         raw = float(price) / scale
-        rounded = round(raw / tick) * tick
-        return rounded * scale
+        tick = self.tick_for(raw)
+        if not tick:
+            return float(price)
+        return round(raw / tick) * tick * scale
 
     def limit_prices(
         self, pre_close: float, factor: float = 1.0
@@ -147,7 +186,7 @@ class TradingRules:
             return None, None
         scale = float(factor) if factor and factor > 0 else 1.0
         raw_pre = float(pre_close) / scale
-        tick = self.tick_size if self.tick_size and self.tick_size > 0 else 1e-6
+        tick = self.tick_for(raw_pre) or 1e-6
         up = round(raw_pre * (1.0 + pct) / tick) * tick
         down = round(raw_pre * (1.0 - pct) / tick) * tick
         return up * scale, down * scale
@@ -319,6 +358,76 @@ def _clean_values(values: Mapping[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+# Exchange-level facts for the continuous contracts the data module ingests.
+# Margin is a conservative default the operator can override per symbol.
+DEFAULT_RULES = (
+    ("futures", "GC00Y", {"tick_size": 0.1, "multiplier": 100, "margin_rate": 0.10}),
+    ("futures", "SI00Y", {"tick_size": 0.005, "multiplier": 5000, "margin_rate": 0.12}),
+    ("futures", "CL00Y", {"tick_size": 0.01, "multiplier": 1000, "margin_rate": 0.12}),
+    ("futures", "NG00Y", {"tick_size": 0.001, "multiplier": 10000, "margin_rate": 0.15}),
+    ("futures", "HG00Y", {"tick_size": 0.0005, "multiplier": 25000, "margin_rate": 0.12}),
+)
+
+
+def seed_defaults() -> int:
+    """Insert known contract rules once; an operator override is never replaced."""
+    written = 0
+    for market, symbol, values in DEFAULT_RULES:
+        try:
+            existing = db.query(
+                "SELECT 1 FROM instrument_rules WHERE market=%s AND symbol=%s",
+                (market, symbol),
+            )
+        except Exception:  # noqa: BLE001 - table may not exist before migrate
+            return written
+        if existing:
+            continue
+        try:
+            upsert_rules(market, symbol, values)
+            written += 1
+        except ValueError:
+            continue
+    return written
+
+
+def list_rules(market: str, q: str = "", limit: int = 100, offset: int = 0) -> dict:
+    """Stored overrides for one market, newest market-wide row first."""
+    key = market_spec.get_market(market).key
+    clauses = ["market=%s"]
+    params: list[Any] = [key]
+    text = str(q or "").strip()
+    if text:
+        clauses.append("symbol ILIKE %s")
+        params.append(f"%{text}%")
+    where = " AND ".join(clauses)
+    rows = db.query(
+        f"SELECT * FROM instrument_rules WHERE {where} "
+        "ORDER BY (symbol = '*') DESC, symbol LIMIT %s OFFSET %s",
+        (*params, max(1, min(500, int(limit))), max(0, int(offset))),
+    )
+    total = db.query(f"SELECT count(*) AS n FROM instrument_rules WHERE {where}", tuple(params))
+    return {
+        "market": key,
+        "rows": rows,
+        "total": int(total[0]["n"]) if total else 0,
+        "defaults": market_defaults(key).as_dict(),
+    }
+
+
+def delete_rules(market: str, symbol: str) -> bool:
+    key = market_spec.get_market(market).key
+    symbol = str(symbol or "").strip()
+    if not symbol:
+        raise ValueError("symbol is required")
+    if symbol != "*":
+        symbol = market_spec.normalize_symbol(key, symbol)
+    deleted = db.execute(
+        "DELETE FROM instrument_rules WHERE market=%s AND symbol=%s", (key, symbol)
+    )
+    clear_cache(key)
+    return bool(deleted)
+
+
 def upsert_rules(market: str, symbol: str, values: Mapping[str, Any]) -> TradingRules:
     key = market_spec.get_market(market).key
     symbol = str(symbol or "").strip()
@@ -374,9 +483,12 @@ __all__ = [
     "RuleSet",
     "TradingRules",
     "clear_cache",
+    "delete_rules",
+    "list_rules",
     "market_defaults",
     "pure_ruleset",
     "resolve",
     "resolve_many",
+    "seed_defaults",
     "upsert_rules",
 ]

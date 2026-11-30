@@ -150,6 +150,74 @@ def test_intraday_rebalance_uses_the_venue_day_not_the_utc_day():
     assert sorted(daily) == [index[0]]
 
 
+def test_target_weights_respect_a_point_in_time_membership_mask():
+    index = pd.date_range("2026-01-05", periods=2, freq="B")
+    values = pd.DataFrame({"A": [1.0, 1.0], "B": [2.0, 2.0]}, index=index)
+    eligible = pd.DataFrame({"A": [True, True], "B": [False, True]}, index=index)
+    weights = signals.target_weights(make_spec(), values, eligible=eligible)
+    assert weights.loc[index[0], "B"] == 0
+    assert weights.loc[index[0], "A"] == pytest.approx(1.0)
+    assert weights.loc[index[1], "A"] == pytest.approx(0.5)
+
+
+def test_hong_kong_stamp_duty_applies_to_buys_as_well():
+    spec = make_spec(
+        market="hk",
+        cost_model={
+            "commission_bps": 0,
+            "min_commission": 0,
+            "stamp_duty_bps": 10,
+            "slippage_bps": 0,
+        },
+    )
+    assert spec.cost_model.stamp_duty_both_sides is True
+    assert spec.cost_model.buy_cost(10_000) == pytest.approx(10.0)
+    assert spec.cost_model.sell_cost(10_000) == pytest.approx(10.0)
+
+
+def test_adjusted_lot_rounding_uses_raw_shares():
+    from backend.markets.rules import TradingRules
+
+    rules = TradingRules(market="cn_a", symbol="600000.SH", lot_size=100)
+    for method in (rules.round_adjusted_qty, rules.floor_adjusted_qty):
+        quantity = method(155.0, 1.5)
+        assert (quantity * 1.5) % 100 == pytest.approx(0)
+        assert (quantity * 1.5) <= 232.5
+
+
+def test_research_state_projects_a_raw_book_into_adjusted_units():
+    from backend.backtest.engine import PortfolioState
+    from backend.factors.engine.panel import Panel
+    from backend.strategies import service
+
+    index = pd.DatetimeIndex(["2026-01-05"])
+    close = pd.DataFrame({"A": [10.0]}, index=index)
+    panel = Panel(
+        market="cn_a",
+        fields={"close": close},
+        index=index,
+        columns=["A"],
+        analysis_start=index[0],
+        analysis_end=index[-1],
+    )
+    state = PortfolioState(
+        signal_date=index[0],
+        pos=0,
+        cash=1000.0,
+        holdings={"A": 100.0},
+        avg_cost={"A": 4.0},
+        prices={"A": 5.0},
+        portfolio_value=1500.0,
+    )
+    converted = service.research_state(state, panel)
+    assert converted.holdings["A"] == pytest.approx(50.0)
+    assert converted.avg_cost["A"] == pytest.approx(8.0)
+    assert converted.prices["A"] == pytest.approx(10.0)
+    assert converted.cash == 1000.0
+    # The economic value is unchanged: raw 100 × 5 == research 50 × 10.
+    assert converted.holdings["A"] * converted.prices["A"] == pytest.approx(500.0)
+
+
 def test_scheduled_daily_callback_fires_once_per_intraday_day():
     from backend.strategies import code_runtime
 

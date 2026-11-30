@@ -159,6 +159,12 @@ export const modules: Module[] = [
         ],
       },
       { key: 'Connections', label: 'Connections', path: '/settings/connections', icon: 'accounts' },
+      {
+        key: 'MarketRules',
+        label: 'Market rules',
+        path: '/settings/market-rules',
+        icon: 'config',
+      },
       { key: 'Assistant', label: 'Assistant', path: '/settings/assistant', icon: 'pulse' },
       {
         key: 'Jobs',

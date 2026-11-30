@@ -216,6 +216,35 @@ def write_instrument_rules(market: str, body: RulesBody, symbol: str = Query(...
     return {"rules": row.as_dict()}
 
 
+@router.delete(
+    "/{market}/instrument-rules", dependencies=[Depends(require_scope(SCOPE_DATA))]
+)
+def delete_instrument_rules(market: str, symbol: str = Query(..., min_length=1)):
+    market_spec = _market(market)
+    try:
+        deleted = trading_rules.delete_rules(market_spec.key, symbol)
+    except (ValueError, spec.MarketError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"no override for '{symbol}'")
+    return {"deleted": True, "rules": trading_rules.resolve(market_spec.key, symbol).as_dict()}
+
+
+@router.get("/{market}/rules", dependencies=[Depends(require_scope(SCOPE_READ))])
+def list_market_rules(
+    market: str,
+    q: str = "",
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """Stored overrides (``*`` is the market-wide row) plus the code defaults."""
+    market_spec = _market(market)
+    try:
+        return trading_rules.list_rules(market_spec.key, q=q, limit=limit, offset=offset)
+    except spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/{market}/ticks", dependencies=[Depends(require_scope(SCOPE_READ))])
 def market_ticks(
     market: str,

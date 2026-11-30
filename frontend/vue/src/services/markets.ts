@@ -41,7 +41,7 @@ export interface MarketSpec {
   bars_per_year: number
   universes: string[]
   default_universe: string
-  default_cost_model: Record<string, number>
+  default_cost_model: Record<string, number | boolean>
   providers: string[]
   note: string
   instruments: number
@@ -143,4 +143,16 @@ export const marketsApi = {
   checkFeed: (id: string) => api.post(`/markets/feeds/${encodeURIComponent(id)}/check`, null, { timeout: 30000 }),
   quote: (market: string, symbols: string[]) =>
     api.get('/markets/quote', { params: { market, symbols: symbols.join(',') }, timeout: 20000 }),
+  rules: (market: string, q = '', limit = 200, offset = 0) =>
+    api.get(`/markets/${encodeURIComponent(market)}/rules`, { params: { q, limit, offset } }),
+  instrumentRules: (market: string, symbol: string) =>
+    api.get(`/markets/${encodeURIComponent(market)}/instrument-rules`, { params: { symbol } }),
+  saveInstrumentRules: (market: string, symbol: string, body: Record<string, unknown>) =>
+    api.put(`/markets/${encodeURIComponent(market)}/instrument-rules`, body, {
+      params: { symbol },
+    }),
+  deleteInstrumentRules: (market: string, symbol: string) =>
+    api.delete(`/markets/${encodeURIComponent(market)}/instrument-rules`, {
+      params: { symbol },
+    }),
 }

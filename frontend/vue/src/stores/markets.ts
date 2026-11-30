@@ -58,7 +58,7 @@ export const useMarketsStore = defineStore('markets', () => {
     return market(key)?.default_universe || 'all'
   }
 
-  function costDefaults(key: string): Record<string, number> {
+  function costDefaults(key: string): Record<string, number | boolean> {
     return market(key)?.default_cost_model || {}
   }
 

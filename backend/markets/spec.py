@@ -198,6 +198,7 @@ REGISTRY: dict[str, MarketSpec] = {
         symbol_regex=r"^[0-9]{6}\.(SH|SZ|BJ)$",
         symbol_example="600000.SH",
         lot_size=100,
+        tick_size=0.01,
         price_limits=True,
         t_plus_one=True,
         bars_per_year=252,
@@ -232,6 +233,7 @@ REGISTRY: dict[str, MarketSpec] = {
         symbol_regex=r"^[A-Z0-9][A-Z0-9.\-]{0,9}$",
         symbol_example="AAPL",
         lot_size=1,
+        tick_size=0.01,
         bars_per_year=252,
         session_minutes=390,
         universes=("all",),
@@ -264,6 +266,7 @@ REGISTRY: dict[str, MarketSpec] = {
             "commission_bps": 2.5,
             "min_commission": 0.0,
             "stamp_duty_bps": 10.0,
+            "stamp_duty_both_sides": True,
             "slippage_bps": 10.0,
         },
         providers=provider_registry.history_for("hk"),
@@ -425,6 +428,27 @@ def available_fields(market: str, interval: str | None = None) -> tuple[str, ...
     return market_spec.fields
 
 
+def panel_fields(market: str, interval: str | None = None) -> tuple[str, ...]:
+    """Fields a research panel can expose for this market and interval.
+
+    A-share intraday panels still expose the venue's daily limit/suspension
+    flags: the panel loader merges them from the ``daily_bar`` store, so the
+    engine can use real limit prices instead of a generic percentage.
+    """
+    market_spec = get_market(market)
+    if interval and interval != "1d" and market_spec.data_source == SOURCE_DAILY_BAR:
+        return market_spec.fields
+    return available_fields(market, interval)
+
+
+def daily_only_fields(market: str, interval: str | None = None) -> tuple[str, ...]:
+    """Fields that come from the daily store on an intraday panel."""
+    market_spec = get_market(market)
+    if interval and interval != "1d" and market_spec.data_source == SOURCE_DAILY_BAR:
+        return tuple(field for field in market_spec.fields if field not in BARS_FIELDS)
+    return ()
+
+
 def bars_per_year(market: str) -> int:
     return get_market(market).bars_per_year
 
@@ -468,12 +492,14 @@ __all__ = [
     "SOURCE_DAILY_BAR",
     "available_fields",
     "bars_per_year",
+    "daily_only_fields",
     "check_interval",
     "get_market",
     "instrument_id",
     "is_intraday",
     "market_keys",
     "normalize_symbol",
+    "panel_fields",
     "parse_instrument_id",
     "periods_per_year",
 ]
