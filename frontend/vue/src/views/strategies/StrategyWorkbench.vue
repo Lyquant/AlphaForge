@@ -1486,7 +1486,6 @@ defineExpose({
   background: var(--card);
   color: var(--text);
   font-weight: 600;
-  box-shadow: inset 0 2px 0 var(--primary);
 }
 /* The active tab is the page: no rule under it. */
 .head-tab.active::after {
