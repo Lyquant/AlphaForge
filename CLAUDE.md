@@ -658,10 +658,10 @@ selected page.
 - **One header per column.** A *session* page (a chart, a strategy) has no
   shell bar: the artifact supplies the content column's only header. The shell
   renders the bar and the `#af-artifact-head` target (`MainLayout`), and the
-  page teleports its name, views and actions into it: the strategy put its
-  Overview / Backtests / Source / Deployments / Activity views there plus one
-  primary action and a `⋯` menu, the chart its toolbar (market/interval/symbol,
-  live quote, replay/alerts/indicators). The bar also carries the drawer toggle
+  page teleports its name, views and actions into it: the strategy keeps the
+  header to its name, one primary action and a `⋯` menu (its views are tabs of
+  the canvas, opened from the overview), the chart its toolbar
+  (market/interval/symbol, live quote, replay/alerts/indicators). The bar also carries the drawer toggle
   and, at ≤900px, the session switcher. Identity is not repeated: the sidebar
   row and the assistant header already name the session.
 - `components/ModuleBar.vue` is the **content header for page modules only**
@@ -704,8 +704,11 @@ selected page.
   so "what changed" and "the code that changed" sit together. **Deployments are
   status-first** (running/total, instance rows, the create form behind
   `+ New deployment`). **Activity** is a collapsible at the bottom of the
-  Overview rather than a peer tab; the header keeps `Overview | Backtests |
-  Source & versions | Deployments`.
+  Overview. `Overview / Backtests / Source & versions / Deployments` are
+  **tabs of the canvas**, not of the header: the overview carries the entry
+  points (`All backtests` on the run table, the source and deployment rows in
+  the side column), opening one adds a closable tab above the canvas, and
+  closing the last one returns to the overview.
 - The content below the header is the canvas (`WorkbenchLayout.vue`), with an
   optional `#toolbar` row above it (Trading's paper/live switch). Factors =
   IC / Overview / Health / Activity canvas for the factor picked in the drawer;

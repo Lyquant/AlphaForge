@@ -26,6 +26,7 @@ const props = defineProps<{
   selectedBatchId: string
   batchDetail: any | null
   batchLoading: boolean
+  instances?: any[]
 }>()
 
 const emit = defineEmits<{
@@ -175,6 +176,11 @@ const tableRuns = computed(() =>
       : versionRuns.value,
 )
 const tableParamKeys = computed<string[]>(() => props.batchDetail?.param_keys || [])
+const instanceList = computed<any[]>(() => props.instances || [])
+const runningInstances = computed(
+  () => instanceList.value.filter((item: any) => item.status === 'running').length,
+)
+
 const tableScope = computed(() =>
   props.batchDetail
     ? props.batchDetail.label || props.batchDetail.batch_id
@@ -319,6 +325,27 @@ function inputsLabel(manifest: any): string {
         @compare-top="emit('compareRuns', $event)"
         @sweep="emit('sweep')"
       />
+
+      <div class="pane entry-pane">
+        <button class="entry" @click="emit('tab', 'code')">
+          <span class="entry-label">{{ t('Source & versions') }}</span>
+          <span class="entry-meta sub">
+            <template v-if="versions.length">v{{ versions[0].version }}</template>
+            <template v-else>{{ t('No versions yet.') }}</template>
+          </span>
+          <span class="entry-go">›</span>
+        </button>
+        <button class="entry" @click="emit('tab', 'instances')">
+          <span class="entry-label">{{ t('Deployments') }}</span>
+          <span class="entry-meta sub">
+            {{ t('{running} running / {total} total', {
+              running: runningInstances,
+              total: instanceList.length,
+            }) }}
+          </span>
+          <span class="entry-go">›</span>
+        </button>
+      </div>
 
       <details class="pane more-pane">
         <summary class="side-more-summary">
@@ -545,6 +572,24 @@ function inputsLabel(manifest: any): string {
 .research-pane :deep(.research-select) { max-width: 108px; height: 23px; font-size: 10.5px; }
 .research-pane :deep(.research-controls) { gap: 4px; }
 .more-pane { flex: none; }
+.entry-pane { display: flex; flex-direction: column; gap: 2px; flex: none; }
+.entry {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.entry:hover .entry-label { color: var(--primary); }
+.entry-label { font-weight: 600; }
+.entry-meta { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entry-go { color: var(--text2); font-size: 13px; }
 .side-more-summary {
   display: flex;
   align-items: baseline;

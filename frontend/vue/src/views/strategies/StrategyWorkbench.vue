@@ -114,7 +114,7 @@ watch(
       void ensureRunDetail(runId)
       return
     }
-    if (detailTab.value !== 'backtest') detailTab.value = 'backtest'
+    openTab('backtest')
     focusRun.value = ''
     nextTick(() => {
       focusRun.value = runId
@@ -135,6 +135,33 @@ function tabFromRoute(): DetailTab {
 }
 
 const detailTab = ref<DetailTab>(tabFromRoute())
+/** Views opened from the overview; the overview tab is always present. */
+const openTabs = ref<DetailTab[]>([
+  'overview',
+  ...(detailTab.value === 'overview' ? [] : [detailTab.value]),
+])
+
+const TAB_LABELS: Record<DetailTab, string> = {
+  overview: 'Overview',
+  backtest: 'Backtests',
+  code: 'Source & versions',
+  instances: 'Deployments',
+}
+
+function openTab(tab: DetailTab) {
+  if (!openTabs.value.includes(tab)) openTabs.value.push(tab)
+  detailTab.value = tab
+}
+
+function closeTab(tab: DetailTab) {
+  if (tab === 'overview') return
+  const index = openTabs.value.indexOf(tab)
+  if (index < 0) return
+  openTabs.value.splice(index, 1)
+  if (detailTab.value === tab) {
+    detailTab.value = openTabs.value[Math.max(0, index - 1)] || 'overview'
+  }
+}
 
 const showForm = ref(false)
 const editing = ref<string | null>(null)
@@ -422,7 +449,7 @@ watch(
     const raw = String(value || '')
     if (!row.value) return
     const tab = (raw === 'versions' ? 'code' : DETAIL_TABS.includes(raw as DetailTab) ? raw : 'overview') as DetailTab
-    if (tab !== detailTab.value) detailTab.value = tab
+    if (tab !== detailTab.value) openTab(tab)
   },
 )
 
@@ -784,10 +811,10 @@ async function load() {
     if (!alive.value) return
     const version = Number(route.query.version || 0)
     if (version) {
-      detailTab.value = 'code'
+      openTab('code')
       await loadVersion(version, false)
     } else if (route.query.instance) {
-      detailTab.value = 'instances'
+      openTab('instances')
     }
   } catch (e: any) {
     loadError.value = e?.response?.data?.detail || t('Failed to load strategies')
@@ -861,7 +888,7 @@ async function loadInstances() {
   try {
     const [res] = await Promise.all([strategiesApi.instances(row.value.strategy_id), loadAccounts()])
     instanceRows.value = (res as any).instances || []
-    detailTab.value = 'instances'
+    openTab('instances')
   } catch (e: any) {
     addToast(e?.response?.data?.detail || t('Could not load instances'), 'error')
   }
@@ -875,7 +902,7 @@ async function loadVersions() {
     if (!instanceForm.value.source_version && versionsList.value.length) {
       instanceForm.value.source_version = versionsList.value[0].version
     }
-    detailTab.value = 'code'
+    openTab('code')
   } catch (e: any) {
     addToast(e?.response?.data?.detail || t('Could not load versions'), 'error')
   }
@@ -1206,6 +1233,24 @@ defineExpose({
 <template>
   <div class="strategy-workbench">
     <div class="sw-main">
+      <div v-if="openTabs.length > 1 && row && !showForm" class="sw-tabs">
+        <button
+          v-for="tab in openTabs"
+          :key="tab"
+          class="sw-tab"
+          :class="{ active: detailTab === tab }"
+          @click="detailTab = tab"
+        >
+          {{ t(TAB_LABELS[tab]) }}
+          <span
+            v-if="tab !== 'overview'"
+            class="sw-tab-close"
+            role="button"
+            :aria-label="t('Close')"
+            @click.stop="closeTab(tab)"
+          >×</span>
+        </button>
+      </div>
       <div v-if="loadError" class="card strategy-canvas-empty">
         <h3>{{ loadError }}</h3>
         <p class="sub">{{ t('Pick a strategy from the browser to see its overview, backtests, source and deployments without leaving the list.') }}</p>
@@ -1247,28 +1292,6 @@ defineExpose({
             <span v-if="row.origin === 'agent'" class="badge purple artifact-badge">
               {{ t('Agent') }}
             </span>
-            <div class="artifact-tabs">
-              <button
-                class="artifact-tab"
-                :class="{ active: detailTab === 'overview' }"
-                @click="detailTab = 'overview'"
-              >{{ t('Overview') }}</button>
-              <button
-                class="artifact-tab"
-                :class="{ active: detailTab === 'backtest' }"
-                @click="detailTab = 'backtest'"
-              >{{ t('Backtests') }}</button>
-              <button
-                class="artifact-tab"
-                :class="{ active: detailTab === 'code' }"
-                @click="detailTab = 'code'"
-              >{{ t('Source & versions') }}</button>
-              <button
-                class="artifact-tab"
-                :class="{ active: detailTab === 'instances' }"
-                @click="detailTab = 'instances'"
-              >{{ t('Deployments') }}</button>
-            </div>
             <div class="artifact-actions">
               <button class="btn btn-xs btn-primary" :disabled="backtestBusy" @click="runBacktest(row.strategy_id)">
                 {{ backtestBusy ? t('Queueing…') : t('Run backtest') }}
@@ -1283,6 +1306,15 @@ defineExpose({
               >⋯</button>
               <div v-if="headMenu" class="artifact-menu-backdrop" @click="headMenu = false"></div>
               <div v-if="headMenu" class="artifact-menu">
+                <button @click="headMenu = false; openTab('backtest')">
+                  {{ t('Backtests') }}
+                </button>
+                <button @click="headMenu = false; openTab('code')">
+                  {{ t('Source & versions') }}
+                </button>
+                <button @click="headMenu = false; openTab('instances')">
+                  {{ t('Deployments') }}
+                </button>
                 <button :disabled="previewing" @click="headMenu = false; runPreview()">
                   {{ previewing ? t('Evaluating…') : t('Preview holdings') }}
                 </button>
@@ -1299,7 +1331,7 @@ defineExpose({
                 <div :style="{ width: `${backtestJobs[0].progress || 0}%` }"></div>
               </div>
               <span class="sub">{{ backtestJobs[0].progress || 0 }}%</span>
-              <button class="btn btn-xs" @click="detailTab = 'backtest'">{{ t('View') }}</button>
+              <button class="btn btn-xs" @click="openTab('backtest')">{{ t('View') }}</button>
             </div>
           </div>
         </Teleport>
@@ -1321,7 +1353,8 @@ defineExpose({
           @edit="startEdit(row)"
           @delete="remove(row)"
           @preview="runPreview"
-          @tab="detailTab = $event as any"
+          @tab="openTab($event as DetailTab)"
+          :instances="instanceRows"
           :batches="versionBatches"
           :version="selectedVersion"
           :latest-version="latestVersion"
@@ -1411,6 +1444,59 @@ defineExpose({
   min-height: 0;
   flex: 1;
 }
+/* Views opened from the overview are tabs of the canvas, not of the header:
+   the strip only exists while one of them is open. */
+.sw-tabs {
+  position: sticky;
+  top: -12px;
+  z-index: 6;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin: -12px -12px 0;
+  /* The canvas pads its content; the strip pins over that padding so scrolled
+     rows cannot peek through above it. */
+  padding: 12px 12px 0;
+  background: var(--card);
+  border-bottom: 1px dashed var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+}
+.sw-tabs::-webkit-scrollbar { display: none; }
+.sw-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sw-tab:hover { color: var(--text); }
+.sw-tab.active {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--primary);
+}
+.sw-tab-close {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text2);
+  opacity: 0.45;
+}
+.sw-tab:hover .sw-tab-close,
+.sw-tab.active .sw-tab-close { opacity: 1; }
+.sw-tab-close:hover { background: var(--hover); color: var(--text); }
 /* The artifact header itself (.artifact-*) is a shell primitive; only the
    in-head job strip is specific to a strategy. */
 @media (max-width: 900px) {
