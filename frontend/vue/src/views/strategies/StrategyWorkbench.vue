@@ -1430,49 +1430,73 @@ defineExpose({
   min-height: 0;
   flex: 1;
 }
-/* The title bar is a browser-style tab strip: each view is a page tab that
-   merges with the canvas below; page actions live in the page, not here. */
+/* The title bar is the tab strip: full-height, square pages, one per view. */
 .artifact-head {
   flex-wrap: nowrap;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 0;
-  padding: 0 0 0 6px;
+  padding: 0;
+  position: relative;
+}
+/* The tab strip is the bar's surface, edge to edge; the active tab is the
+   page. The pseudo-element runs under the top-right cluster's reserved
+   padding so the strip has no seam. */
+.artifact-head::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: -104px;
+  background: #f2f2f2;
+  z-index: 0;
 }
 .head-tabs {
+  position: relative;
+  z-index: 1;
   display: flex;
-  align-items: flex-end;
-  gap: 2px;
+  align-items: stretch;
+  gap: 0;
   min-width: 0;
   flex: 0 1 auto;
-  padding-top: 7px;
+  height: 100%;
+  overflow: hidden;
 }
 .head-tab {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  flex: 0 1 auto;
-  min-width: 44px;
-  height: 29px;
-  padding: 0 8px 0 11px;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 9px 9px 0 0;
-  background: var(--hover);
+  gap: 8px;
+  flex: 0 1 152px;
+  min-width: 104px;
+  max-width: 260px;
+  height: 100%;
+  padding: 0 10px 0 16px;
+  border: none;
+  border-right: 1px solid #e2e2e2;
+  border-radius: 0;
+  background: #e9e9e9;
   color: var(--text2);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
-.head-tab:hover { background: #e9e9e9; color: var(--text); }
+.head-tab:hover { background: #e2e2e2; color: var(--text); }
 .head-tab.active {
   background: var(--card);
-  border-color: var(--border);
   color: var(--text);
   font-weight: 600;
-  /* Overlap the bar's rule so the tab joins the page. */
-  margin-bottom: -1px;
-  padding-bottom: 1px;
+  box-shadow: inset 0 2px 0 var(--primary);
+}
+/* The active tab is the page: no rule under it. */
+.head-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--card);
 }
 .head-tab-label {
   min-width: 0;
@@ -1482,9 +1506,10 @@ defineExpose({
 .head-tab-close {
   display: inline-grid;
   place-items: center;
-  width: 13px;
-  height: 13px;
-  border-radius: 4px;
+  width: 15px;
+  height: 15px;
+  margin-left: auto;
+  border-radius: 3px;
   font-size: 12px;
   line-height: 1;
   color: inherit;
@@ -1492,19 +1517,18 @@ defineExpose({
 }
 .head-tab:hover .head-tab-close,
 .head-tab.active .head-tab-close { opacity: 1; }
-.head-tab-close:hover { background: var(--hover); }
-.head-add { position: relative; flex: none; display: flex; align-items: flex-end; }
+.head-tab-close:hover { background: rgba(0, 0, 0, 0.08); }
+.head-add { position: relative; z-index: 1; flex: none; display: flex; align-items: center; padding: 0 4px; }
 .head-add-btn {
-  width: 24px;
-  height: 24px;
-  margin: 0 4px 3px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   border: none;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text2);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
 }
@@ -1515,7 +1539,7 @@ defineExpose({
   top: calc(100% + 2px);
   left: 0;
   z-index: 31;
-  min-width: 132px;
+  min-width: 140px;
   padding: 4px;
   background: var(--card);
   border: 1px solid var(--border);
@@ -1537,7 +1561,7 @@ defineExpose({
 }
 .head-add-menu button:hover { background: var(--hover); }
 .head-add-menu button.current { color: var(--primary); }
-.artifact-job { margin-left: auto; align-self: center; padding-right: 6px; }
+.artifact-job { position: relative; z-index: 1; margin-left: auto; align-self: center; padding-right: 6px; }
 /* The artifact header itself (.artifact-*) is a shell primitive; only the
    in-head job strip is specific to a strategy. */
 @media (max-width: 900px) {
