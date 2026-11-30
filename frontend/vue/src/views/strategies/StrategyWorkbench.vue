@@ -1233,24 +1233,6 @@ defineExpose({
 <template>
   <div class="strategy-workbench">
     <div class="sw-main">
-      <div v-if="openTabs.length > 1 && row && !showForm" class="sw-tabs">
-        <button
-          v-for="tab in openTabs"
-          :key="tab"
-          class="sw-tab"
-          :class="{ active: detailTab === tab }"
-          @click="detailTab = tab"
-        >
-          {{ t(TAB_LABELS[tab]) }}
-          <span
-            v-if="tab !== 'overview'"
-            class="sw-tab-close"
-            role="button"
-            :aria-label="t('Close')"
-            @click.stop="closeTab(tab)"
-          >×</span>
-        </button>
-      </div>
       <div v-if="loadError" class="card strategy-canvas-empty">
         <h3>{{ loadError }}</h3>
         <p class="sub">{{ t('Pick a strategy from the browser to see its overview, backtests, source and deployments without leaving the list.') }}</p>
@@ -1285,13 +1267,31 @@ defineExpose({
 
       <template v-else-if="row">
         <Teleport to="#af-artifact-head">
-          <div class="artifact-head">
+          <div class="artifact-head" :class="{ 'has-tabs': openTabs.length > 1 }">
             <span class="artifact-name" :title="row.description || row.strategy_name">
               {{ row.strategy_name }}
             </span>
             <span v-if="row.origin === 'agent'" class="badge purple artifact-badge">
               {{ t('Agent') }}
             </span>
+            <div v-if="openTabs.length > 1" class="head-tabs">
+              <button
+                v-for="tab in openTabs"
+                :key="tab"
+                class="head-tab"
+                :class="{ active: detailTab === tab }"
+                @click="detailTab = tab"
+              >
+                {{ t(TAB_LABELS[tab]) }}
+                <span
+                  v-if="tab !== 'overview'"
+                  class="head-tab-close"
+                  role="button"
+                  :aria-label="t('Close')"
+                  @click.stop="closeTab(tab)"
+                >×</span>
+              </button>
+            </div>
             <div class="artifact-actions">
               <button class="btn btn-xs btn-primary" :disabled="backtestBusy" @click="runBacktest(row.strategy_id)">
                 {{ backtestBusy ? t('Queueing…') : t('Run backtest') }}
@@ -1444,59 +1444,57 @@ defineExpose({
   min-height: 0;
   flex: 1;
 }
-/* Views opened from the overview are tabs of the canvas, not of the header:
-   the strip only exists while one of them is open. */
-.sw-tabs {
-  position: sticky;
-  top: -12px;
-  z-index: 6;
+/* The views opened from the overview are tabs of the canvas window: they live
+   in its title bar, next to the session name. The bar stays one row — the name
+   shrinks and the tabs scroll rather than the bar wrapping. */
+.artifact-head { flex-wrap: nowrap; }
+/* With views open the bar is the tab bar; the session is named by the sidebar
+   row and the assistant header, so the title is not repeated here. */
+.artifact-head.has-tabs .artifact-name,
+.artifact-head.has-tabs .artifact-badge { display: none; }
+.head-tabs { min-width: 0; }
+.head-tabs {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 2px;
-  margin: -12px -12px 0;
-  /* The canvas pads its content; the strip pins over that padding so scrolled
-     rows cannot peek through above it. */
-  padding: 12px 12px 0;
-  background: var(--card);
-  border-bottom: 1px dashed var(--border);
+  flex: 1 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
-  flex: none;
 }
-.sw-tabs::-webkit-scrollbar { display: none; }
-.sw-tab {
+.head-tabs::-webkit-scrollbar { display: none; }
+.head-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 8px 6px;
+  gap: 5px;
+  padding: 4px 9px;
   border: none;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--text2);
   font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
 }
-.sw-tab:hover { color: var(--text); }
-.sw-tab.active {
-  color: var(--text);
+.head-tab:hover { background: var(--hover); color: var(--text); }
+.head-tab.active {
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--primary);
   font-weight: 600;
-  border-bottom-color: var(--primary);
 }
-.sw-tab-close {
+.head-tab-close {
   display: inline-grid;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 4px;
   font-size: 12px;
   line-height: 1;
-  color: var(--text2);
+  color: inherit;
   opacity: 0.45;
 }
-.sw-tab:hover .sw-tab-close,
-.sw-tab.active .sw-tab-close { opacity: 1; }
-.sw-tab-close:hover { background: var(--hover); color: var(--text); }
+.head-tab:hover .head-tab-close,
+.head-tab.active .head-tab-close { opacity: 1; }
+.head-tab-close:hover { background: var(--hover); }
 /* The artifact header itself (.artifact-*) is a shell primitive; only the
    in-head job strip is specific to a strategy. */
 @media (max-width: 900px) {
