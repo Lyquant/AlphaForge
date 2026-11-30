@@ -148,6 +148,9 @@ const TAB_LABELS: Record<DetailTab, string> = {
   instances: 'Deployments',
 }
 
+const ADDABLE_VIEWS: DetailTab[] = ['backtest', 'code', 'instances']
+const addMenu = ref(false)
+
 function openTab(tab: DetailTab) {
   if (!openTabs.value.includes(tab)) openTabs.value.push(tab)
   detailTab.value = tab
@@ -594,7 +597,7 @@ function onMarketChange(event: Event) {
   form.value.cost_model = marketCost(market)
   const intervals = marketsStore.intervalsFor(market)
   if (!intervals.includes(form.value.interval || '')) {
-    form.value.interval = intervals[0] || '1d'
+    form.value.interval = intervals.includes('1d') ? '1d' : intervals[0] || '1d'
   }
   if (form.value.engine === 'code') {
     validation.value = null
@@ -1251,6 +1254,7 @@ defineExpose({
           :form-currency="formCurrency"
           :markets="marketsStore.markets"
           :universes="marketsStore.universesFor(form.market)"
+          :intervals="marketsStore.intervalsFor(form.market)"
           :set-engine="setEngine"
           :on-market-change="onMarketChange"
           :apply-template="applyTemplate"
@@ -1267,19 +1271,14 @@ defineExpose({
 
       <template v-else-if="row">
         <Teleport to="#af-artifact-head">
-          <div class="artifact-head" :class="{ 'has-tabs': openTabs.length > 1 }">
-            <span class="artifact-name" :title="row.description || row.strategy_name">
-              {{ row.strategy_name }}
-            </span>
-            <span v-if="row.origin === 'agent'" class="badge purple artifact-badge">
-              {{ t('Agent') }}
-            </span>
-            <div v-if="openTabs.length > 1" class="head-tabs">
+          <div class="artifact-head">
+            <div class="head-tabs">
               <button
                 v-for="tab in openTabs"
                 :key="tab"
                 class="head-tab"
                 :class="{ active: detailTab === tab }"
+                :title="tab === 'overview' ? row.strategy_name : undefined"
                 @click="detailTab = tab"
               >
                 {{ t(TAB_LABELS[tab]) }}
@@ -1291,6 +1290,24 @@ defineExpose({
                   @click.stop="closeTab(tab)"
                 >×</span>
               </button>
+            </div>
+            <div class="head-add">
+              <button
+                class="head-add-btn"
+                :title="t('Add a view')"
+                :aria-label="t('Add a view')"
+                :aria-expanded="addMenu"
+                @click="addMenu = !addMenu"
+              >+</button>
+              <div v-if="addMenu" class="head-add-backdrop" @click="addMenu = false"></div>
+              <div v-if="addMenu" class="head-add-menu">
+                <button
+                  v-for="view in ADDABLE_VIEWS"
+                  :key="view"
+                  :class="{ current: openTabs.includes(view) }"
+                  @click="addMenu = false; openTab(view)"
+                >{{ t(TAB_LABELS[view]) }}</button>
+              </div>
             </div>
             <div class="artifact-actions">
               <button class="btn btn-xs btn-primary" :disabled="backtestBusy" @click="runBacktest(row.strategy_id)">
@@ -1448,11 +1465,50 @@ defineExpose({
    in its title bar, next to the session name. The bar stays one row — the name
    shrinks and the tabs scroll rather than the bar wrapping. */
 .artifact-head { flex-wrap: nowrap; }
-/* With views open the bar is the tab bar; the session is named by the sidebar
-   row and the assistant header, so the title is not repeated here. */
-.artifact-head.has-tabs .artifact-name,
-.artifact-head.has-tabs .artifact-badge { display: none; }
 .head-tabs { min-width: 0; }
+.head-add { position: relative; flex: none; display: flex; align-items: center; }
+.head-add-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.head-add-btn:hover { background: var(--hover); color: var(--text); }
+.head-add-backdrop { position: fixed; inset: 0; z-index: 30; }
+.head-add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 31;
+  min-width: 132px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.head-add-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.head-add-menu button:hover { background: var(--hover); }
+.head-add-menu button.current { color: var(--primary); }
 .head-tabs {
   display: flex;
   align-items: center;
@@ -1466,6 +1522,7 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex: none;
   padding: 4px 9px;
   border: none;
   border-radius: 6px;
