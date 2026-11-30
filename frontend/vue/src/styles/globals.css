@@ -480,50 +480,6 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
   margin-left: auto;
   position: relative;
 }
-.artifact-more {
-  width: 26px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text2);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-}
-.artifact-more:hover, .artifact-more.active { background: var(--hover); color: var(--text); }
-.artifact-menu-backdrop { position: fixed; inset: 0; z-index: 60; }
-.artifact-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 61;
-  min-width: 168px;
-  padding: 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
-}
-.artifact-menu button {
-  text-align: left;
-  padding: 6px 9px;
-  font-size: 11.5px;
-  color: var(--text);
-  background: transparent;
-  border: none;
-  border-radius: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.artifact-menu button:hover { background: var(--hover); }
-.artifact-menu button.danger { color: var(--red); }
-.artifact-menu button:disabled { opacity: 0.5; cursor: default; }
 /* A running job is artifact state, so it stays in the header, on its own line. */
 .artifact-job {
   flex: 1 1 100%;

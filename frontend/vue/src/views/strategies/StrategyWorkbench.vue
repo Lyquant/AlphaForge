@@ -83,7 +83,6 @@ const preview = ref<any>(null)
 const previewing = ref(false)
 // The header keeps one primary action; everything else is behind the overflow
 // menu, so the artifact bar stays a single row at a narrow column width.
-const headMenu = ref(false)
 const viewingVersion = ref<any>(null)
 
 // The drawer's assistant links to a run with ?tab=backtest&run=<id>.
@@ -1281,7 +1280,7 @@ defineExpose({
                 :title="tab === 'overview' ? row.strategy_name : undefined"
                 @click="detailTab = tab"
               >
-                {{ t(TAB_LABELS[tab]) }}
+                <span class="head-tab-label">{{ t(TAB_LABELS[tab]) }}</span>
                 <span
                   v-if="tab !== 'overview'"
                   class="head-tab-close"
@@ -1309,30 +1308,6 @@ defineExpose({
                 >{{ t(TAB_LABELS[view]) }}</button>
               </div>
             </div>
-            <div class="artifact-actions">
-              <button class="btn btn-xs btn-primary" :disabled="backtestBusy" @click="runBacktest(row.strategy_id)">
-                {{ backtestBusy ? t('Queueing…') : t('Run backtest') }}
-              </button>
-              <button
-                class="artifact-more"
-                :class="{ active: headMenu }"
-                :title="t('More')"
-                :aria-label="t('More')"
-                :aria-expanded="headMenu"
-                @click="headMenu = !headMenu"
-              >⋯</button>
-              <div v-if="headMenu" class="artifact-menu-backdrop" @click="headMenu = false"></div>
-              <div v-if="headMenu" class="artifact-menu">
-                <button :disabled="previewing" @click="headMenu = false; runPreview()">
-                  {{ previewing ? t('Evaluating…') : t('Preview holdings') }}
-                </button>
-                <button @click="headMenu = false; openSweep(row.strategy_id)">
-                  {{ t('Parameter sweep') }}
-                </button>
-                <button @click="headMenu = false; startEdit(row)">{{ t('Edit') }}</button>
-                <button class="danger" @click="headMenu = false; remove(row)">{{ t('Delete') }}</button>
-              </div>
-            </div>
             <div v-if="backtestJobs.length" class="artifact-job">
               <span class="badge blue">{{ t(backtestJobs[0].status) }}</span>
               <div class="artifact-job-bar">
@@ -1358,6 +1333,9 @@ defineExpose({
           :logs="logsList"
           :runs="backtestRuns"
           :preview="preview"
+          :previewing="previewing"
+          :backtest-busy="backtestBusy"
+          @run="runBacktest(row.strategy_id)"
           @edit="startEdit(row)"
           @delete="remove(row)"
           @preview="runPreview"
@@ -1452,15 +1430,74 @@ defineExpose({
   min-height: 0;
   flex: 1;
 }
-/* The views opened from the overview are tabs of the canvas window: they live
-   in its title bar, next to the session name. The bar stays one row — the name
-   shrinks and the tabs scroll rather than the bar wrapping. */
-.artifact-head { flex-wrap: nowrap; }
-.head-tabs { min-width: 0; }
-.head-add { position: relative; flex: none; display: flex; align-items: center; }
+/* The title bar is a browser-style tab strip: each view is a page tab that
+   merges with the canvas below; page actions live in the page, not here. */
+.artifact-head {
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 0;
+  padding: 0 0 0 6px;
+}
+.head-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding-top: 7px;
+}
+.head-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 44px;
+  height: 29px;
+  padding: 0 8px 0 11px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 9px 9px 0 0;
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.head-tab:hover { background: #e9e9e9; color: var(--text); }
+.head-tab.active {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+  /* Overlap the bar's rule so the tab joins the page. */
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+.head-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.head-tab-close {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.4;
+}
+.head-tab:hover .head-tab-close,
+.head-tab.active .head-tab-close { opacity: 1; }
+.head-tab-close:hover { background: var(--hover); }
+.head-add { position: relative; flex: none; display: flex; align-items: flex-end; }
 .head-add-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  margin: 0 4px 3px;
   display: grid;
   place-items: center;
   border: none;
@@ -1475,7 +1512,7 @@ defineExpose({
 .head-add-backdrop { position: fixed; inset: 0; z-index: 30; }
 .head-add-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 2px);
   left: 0;
   z-index: 31;
   min-width: 132px;
@@ -1500,49 +1537,7 @@ defineExpose({
 }
 .head-add-menu button:hover { background: var(--hover); }
 .head-add-menu button.current { color: var(--primary); }
-.head-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 1 1 auto;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.head-tabs::-webkit-scrollbar { display: none; }
-.head-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 4px 9px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text2);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.head-tab:hover { background: var(--hover); color: var(--text); }
-.head-tab.active {
-  background: rgba(59, 130, 246, 0.12);
-  color: var(--primary);
-  font-weight: 600;
-}
-.head-tab-close {
-  display: inline-grid;
-  place-items: center;
-  width: 13px;
-  height: 13px;
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 1;
-  color: inherit;
-  opacity: 0.45;
-}
-.head-tab:hover .head-tab-close,
-.head-tab.active .head-tab-close { opacity: 1; }
-.head-tab-close:hover { background: var(--hover); }
+.artifact-job { margin-left: auto; align-self: center; padding-right: 6px; }
 /* The artifact header itself (.artifact-*) is a shell primitive; only the
    in-head job strip is specific to a strategy. */
 @media (max-width: 900px) {

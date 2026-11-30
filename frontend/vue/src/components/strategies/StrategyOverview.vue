@@ -27,9 +27,12 @@ const props = defineProps<{
   batchDetail: any | null
   batchLoading: boolean
   instances?: any[]
+  previewing?: boolean
+  backtestBusy?: boolean
 }>()
 
 const emit = defineEmits<{
+  run: []
   edit: []
   delete: []
   preview: []
@@ -238,7 +241,12 @@ function inputsLabel(manifest: any): string {
               {{ t('Shift-click a run or a version row to add it to the comparison') }}
             </span>
           </div>
-          <button class="btn btn-xs" @click="emit('tab', 'backtest')">{{ t('All backtests') }}</button>
+          <div class="compare-actions">
+            <button class="btn btn-xs" @click="emit('tab', 'backtest')">{{ t('All backtests') }}</button>
+            <button class="btn btn-xs btn-primary" :disabled="backtestBusy" @click="emit('run')">
+              {{ backtestBusy ? t('Queueing…') : t('Run backtest') }}
+            </button>
+          </div>
         </div>
 
         <template v-if="selectedRun">
@@ -358,7 +366,10 @@ function inputsLabel(manifest: any): string {
               {{ t('Current configuration') }}
               <span v-if="versions.length" class="badge gray">v{{ versions[0].version }}</span>
             </h5>
-            <button class="btn btn-xs" @click="emit('edit')">{{ t('Edit') }}</button>
+            <div class="config-buttons">
+              <button class="btn btn-xs" @click="emit('edit')">{{ t('Edit') }}</button>
+              <button class="btn btn-xs config-delete" @click="emit('delete')">{{ t('Delete') }}</button>
+            </div>
           </div>
           <dl class="spec-grid compact">
             <div v-if="strategy.engine === 'code'">
@@ -391,6 +402,12 @@ function inputsLabel(manifest: any): string {
             <div><dt>{{ t('Slippage') }}</dt><dd>{{ strategy.cost_model?.slippage_bps }} bps</dd></div>
             <div><dt>{{ t('Stamp duty') }}</dt><dd>{{ strategy.cost_model?.stamp_duty_bps }} bps</dd></div>
           </dl>
+          <div class="config-actions">
+            <button class="link-btn" :disabled="previewing" @click="emit('preview')">
+              {{ previewing ? t('Evaluating…') : t('Preview holdings') }}
+            </button>
+            <button class="link-btn" @click="emit('sweep')">{{ t('Parameter sweep') }}</button>
+          </div>
 
           <div v-if="preview" id="preview-holdings" class="side-section">
             <div class="side-section-head">
@@ -503,7 +520,7 @@ function inputsLabel(manifest: any): string {
 .runs-pane :deep(.run-table-scroll) { max-height: none; flex: 1; min-height: 0; }
 .research-pane { flex: none; min-height: 0; overflow: auto; }
 .compare-head { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 2px; }
-.compare-head > .btn { margin-left: auto; }
+.compare-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .compare-pickers { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .compare-hint { font-size: 10px; }
 .compare-meta {
@@ -611,6 +628,18 @@ function inputsLabel(manifest: any): string {
 .side-more-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 .side-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .side-section-head h5 { margin: 0; font-size: 11px; font-weight: 600; }
+.config-buttons { display: flex; align-items: center; gap: 4px; }
+.config-delete:hover { color: var(--red); border-color: var(--red); }
+.config-actions { display: flex; align-items: center; gap: 12px; }
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.link-btn:hover { color: var(--primary); }
 .side-section { display: flex; flex-direction: column; gap: 4px; }
 .side-table { max-height: 220px; overflow: auto; }
 .spec-grid { display: grid; gap: 6px 14px; }
