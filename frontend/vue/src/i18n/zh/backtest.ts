@@ -236,6 +236,10 @@ Object.assign(zh, {
   'No runs match these filters.': '没有符合筛选条件的回测。',
   '{n} selected': '已选 {n}',
   'Changes': '变更',
+  'Paused': '已暂停',
+  'Stopped': '已停止',
+  'An instance pins one source version to a market and an account.':
+    '实例把某个源码版本固定到一个市场和账户上。',
   'Specification': '规格',
   'No note.': '无说明',
   'median Sharpe {value}': '夏普中位 {value}',

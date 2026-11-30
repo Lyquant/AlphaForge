@@ -25,6 +25,8 @@ const props = defineProps<{
 // action. It opens by itself only when there is nothing deployed yet.
 const showForm = ref(false)
 const running = computed(() => props.instances.filter(inst => inst.status === 'running').length)
+const paused = computed(() => props.instances.filter(inst => inst.status === 'paused').length)
+const stopped = computed(() => props.instances.filter(inst => inst.status === 'stopped').length)
 const canCreate = computed(
   () =>
     Boolean(props.instanceForm.name.trim())
@@ -32,28 +34,64 @@ const canCreate = computed(
     && (props.instanceForm.execution_mode !== 'paper' || Boolean(props.instanceForm.account_id)),
 )
 
-function accountName(accountId: string) {
+const nextRun = computed(() => {
+  const times = props.instances
+    .filter(inst => inst.status === 'running' && inst.next_run_at)
+    .map(inst => new Date(inst.next_run_at as string).getTime())
+    .filter(value => Number.isFinite(value))
+  return times.length ? when(new Date(Math.min(...times)).toISOString()) : null
+})
+
+function accountName(accountId?: string) {
+  if (!accountId) return ''
   return props.accounts.find(account => account.account_id === accountId)?.name || accountId
+}
+
+function when(value?: string | null) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value).slice(0, 16).replace('T', ' ')
+  return date.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function statusTone(status: string) {
+  if (status === 'running') return 'green'
+  if (status === 'paused') return 'amber'
+  return 'gray'
 }
 </script>
 
 <template>
-  <div class="deployments-card">
-    <div class="detail-head">
-      <div>
-        <h4>{{ t('Deployments') }}</h4>
-        <span class="sub">
-          {{ t('{running} running / {total} total', { running, total: instances.length }) }}
-        </span>
+  <div class="dep-page">
+    <div class="dep-stats">
+      <div class="dep-stat">
+        <span class="dep-k">{{ t('Running') }}</span>
+        <span class="dep-v">{{ running }}<span class="dep-sub">/ {{ instances.length }}</span></span>
       </div>
-      <div class="row-actions">
-        <button class="btn btn-xs btn-primary" @click="showForm = !showForm">
-          {{ showForm ? t('Cancel') : `+ ${t('New deployment')}` }}
-        </button>
+      <div class="dep-stat">
+        <span class="dep-k">{{ t('Paused') }}</span>
+        <span class="dep-v">{{ paused }}</span>
+      </div>
+      <div class="dep-stat">
+        <span class="dep-k">{{ t('Stopped') }}</span>
+        <span class="dep-v">{{ stopped }}</span>
+      </div>
+      <div class="dep-stat">
+        <span class="dep-k">{{ t('Next run') }}</span>
+        <span class="dep-v dep-time">{{ nextRun || '—' }}</span>
       </div>
     </div>
 
-    <div v-if="showForm" class="instance-form">
+    <div class="dep-toolbar">
+      <span class="sub">
+        {{ t('An instance pins one source version to a market and an account.') }}
+      </span>
+      <button class="btn btn-xs btn-primary" @click="showForm = !showForm">
+        {{ showForm ? t('Cancel') : `+ ${t('New deployment')}` }}
+      </button>
+    </div>
+
+    <div v-if="showForm" class="dep-form">
       <label class="inst-field">
         <span>{{ t('Name') }}</span>
         <input v-model="instanceForm.name" class="param-input" :placeholder="t('instance name')" />
@@ -96,33 +134,51 @@ function accountName(accountId: string) {
       {{ t('Create an account in the Trading module first.') }}
     </div>
 
-    <div v-if="instances.length" class="instance-list">
-      <div
+    <div v-if="instances.length" class="dep-grid">
+      <article
         v-for="inst in instances"
         :key="inst.instance_id"
-        class="instance-row"
-        :class="{ 'instance-highlight': focusInstance === inst.instance_id }"
+        class="dep-card"
+        :class="{ 'dep-focus': focusInstance === inst.instance_id }"
       >
-        <div class="instance-main">
-          <div class="instance-meta">
-            <span class="instance-name">{{ inst.name }}</span>
-            <span class="badge" :class="inst.status === 'running' ? 'green' : inst.status === 'paused' ? 'amber' : 'gray'">{{ t(inst.status) }}</span>
-            <span class="badge gray">v{{ inst.source_version }}</span>
-            <span class="badge blue">{{ t(inst.execution_mode) }}</span>
-            <span v-if="inst.account_id" class="sub">{{ accountName(inst.account_id) }}</span>
-            <span v-else class="badge amber">{{ t('No account') }}</span>
+        <header class="dep-head">
+          <span class="dep-dot" :class="inst.status"></span>
+          <span class="dep-name" :title="inst.name">{{ inst.name }}</span>
+          <span class="badge" :class="statusTone(inst.status)">{{ t(inst.status) }}</span>
+          <span class="badge blue">{{ t(inst.execution_mode) }}</span>
+          <span class="badge gray">v{{ inst.source_version }}</span>
+        </header>
+
+        <dl class="dep-meta">
+          <div>
+            <dt>{{ t('Market') }}</dt>
+            <dd class="mono">{{ inst.market }} · {{ inst.universe }} · {{ inst.interval }}</dd>
           </div>
-          <div class="sub instance-next">
-            {{ t('next {when}', { when: inst.next_run_at || '—' }) }}
+          <div>
+            <dt>{{ t('Account') }}</dt>
+            <dd :class="{ muted: !inst.account_id }">{{ inst.account_id ? accountName(inst.account_id) : t('No account') }}</dd>
           </div>
-        </div>
-        <div class="row-actions inst-actions">
+          <div>
+            <dt>{{ t('Next run') }}</dt>
+            <dd class="mono">{{ when(inst.next_run_at) }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('Last run') }}</dt>
+            <dd class="mono">{{ when(inst.last_run_at) }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('Created') }}</dt>
+            <dd class="mono">{{ when(inst.created_at) }}</dd>
+          </div>
+        </dl>
+
+        <footer class="dep-actions">
           <button class="btn btn-xs" @click="openTrading(inst)">{{ t('Open in Trading') }}</button>
           <button class="btn btn-xs" @click="backtest(inst)">{{ t('Backtest') }}</button>
-        </div>
-      </div>
+        </footer>
+      </article>
     </div>
-    <div v-else-if="!showForm" class="empty-state">
+    <div v-else-if="!showForm" class="dep-empty">
       <p>{{ t('No deployments yet. An instance pins one version to a market and account.') }}</p>
       <button class="btn btn-sm" @click="showForm = true">+ {{ t('New deployment') }}</button>
     </div>
@@ -130,19 +186,78 @@ function accountName(accountId: string) {
 </template>
 
 <style scoped>
-.deployments-card { padding: 0; min-width: 0; }
-.deployments-card h4 { margin: 0; font-size: 13px; }
-.instance-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-.instance-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
-.instance-row.instance-highlight { border-color: var(--primary); }
-.instance-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.instance-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.instance-name { font-size: 12px; font-weight: 500; }
-.instance-next { font-size: 10px; color: var(--text2); }
-.instance-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.dep-page { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; min-width: 0; overflow: auto; }
+.dep-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+}
+.dep-stat { display: flex; flex-direction: column; gap: 1px; }
+.dep-k {
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text2);
+}
+.dep-v { font-size: 16px; font-weight: 600; color: var(--text); }
+.dep-sub { margin-left: 3px; font-size: 11px; font-weight: 400; color: var(--text2); }
+.dep-time { font-size: 13px; font-weight: 500; }
+.dep-toolbar { display: flex; align-items: center; gap: 10px; }
+.dep-toolbar .sub { font-size: 10.5px; }
+.dep-toolbar .btn { margin-left: auto; }
+.dep-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+.dep-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  min-width: 0;
+}
+.dep-card.dep-focus { border-color: var(--primary); }
+.dep-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.dep-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text2); flex: none; }
+.dep-dot.running { background: var(--green); }
+.dep-dot.paused { background: var(--amber); }
+.dep-dot.stopped { background: var(--text2); }
+.dep-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dep-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px 14px;
+  margin: 0;
+}
+.dep-meta dt { font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text2); }
+.dep-meta dd { margin: 1px 0 0; font-size: 11px; overflow-wrap: anywhere; }
+.dep-meta dd.muted { color: var(--text2); }
+.dep-actions { display: flex; gap: 6px; margin-top: auto; }
+.instance-form, .dep-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
 .inst-field { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text2); }
 .inst-field .param-input, .inst-field .select-sm { min-width: 120px; }
-.inst-help { margin-top: 6px; }
-.empty-state { padding: 26px 12px; text-align: center; color: var(--text2); font-size: 12px; }
-.empty-state p { margin-bottom: 8px; }
+.inst-help { margin-top: -4px; }
+.dep-empty { padding: 26px 12px; text-align: center; color: var(--text2); font-size: 12px; }
+.dep-empty p { margin-bottom: 8px; }
 </style>
