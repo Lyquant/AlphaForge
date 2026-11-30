@@ -28,6 +28,28 @@ def test_every_market_is_complete():
             "slippage_bps",
         }
         assert market.fields
+        assert market.session_minutes > 0
+        assert market.trading_days_per_week > 0
+
+
+def test_intraday_fields_match_the_store_that_serves_them():
+    daily = set(spec.available_fields("cn_a"))
+    intraday = set(spec.available_fields("cn_a", "1H"))
+    assert {"is_limit_up", "is_suspended", "limit_up_price"} <= daily
+    assert not ({"is_limit_up", "is_suspended", "limit_up_price"} & intraday)
+    assert {"open", "close", "volume", "amount", "factor"} <= intraday
+
+
+def test_periods_per_year_follow_the_bar_interval():
+    assert spec.periods_per_year("cn_a", "1d") == 252
+    assert spec.periods_per_year("cn_a", "1H") == 252 * 4
+    assert spec.periods_per_year("us", "30m") == 252 * 13
+    assert spec.periods_per_year("crypto", "4H") == 365 * 6
+    assert spec.periods_per_year("crypto", "1d") == 365
+    assert spec.periods_per_year("cn_a", "1w") == 50
+    assert spec.periods_per_year("crypto", "1w") == 52
+    # Unknown intervals keep the daily count instead of inventing one.
+    assert spec.periods_per_year("cn_a", "3d") == 252
 
 
 def test_cn_a_keeps_its_rules():
@@ -154,7 +176,9 @@ def test_universe_symbols_kind():
     instruments.upsert_instruments(
         [{"market": "us", "symbol": "AAPL"}, {"market": "us", "symbol": "MSFT"}]
     )
-    universes.register_universe("us", "test_basket", kind="symbols", definition={"symbols": ["AAPL"]})
+    universes.register_universe(
+        "us", "test_basket", kind="symbols", definition={"symbols": ["AAPL"]}
+    )
     resolved = universes.resolve("us", "test_basket", "1d", date(2026, 1, 1), date(2026, 1, 31))
     assert resolved == ["AAPL"]
 
@@ -165,8 +189,20 @@ def test_universe_all_kind_uses_bars_in_window():
     )
     store.upsert_bars(
         [
-            {"market": "us", "symbol": "AAPL", "interval": "1d", "ts": date(2026, 1, 5), "close": 1.0},
-            {"market": "us", "symbol": "MSFT", "interval": "1d", "ts": date(2026, 3, 5), "close": 1.0},
+            {
+                "market": "us",
+                "symbol": "AAPL",
+                "interval": "1d",
+                "ts": date(2026, 1, 5),
+                "close": 1.0,
+            },
+            {
+                "market": "us",
+                "symbol": "MSFT",
+                "interval": "1d",
+                "ts": date(2026, 3, 5),
+                "close": 1.0,
+            },
         ]
     )
     resolved = universes.resolve("us", "all", "1d", date(2026, 1, 1), date(2026, 1, 31))
@@ -217,9 +253,7 @@ def test_eastmoney_builds_raw_and_adjusted_prices(monkeypatch):
 def test_eastmoney_fetch_intraday_converts_beijing_time(monkeypatch):
     payload = _payload(["2026-11-24 23:25,100.0,101.0,102.0,99.0,1000,101000"])
     monkeypatch.setattr(eastmoney, "_get", lambda url, params: payload)
-    frame = eastmoney.fetch_intraday(
-        "105.AAPL", date(2026, 11, 1), date(2026, 11, 30), "1H", "us"
-    )
+    frame = eastmoney.fetch_intraday("105.AAPL", date(2026, 11, 1), date(2026, 11, 30), "1H", "us")
     assert list(frame.index) == [pd.Timestamp("2026-11-24 15:25")]
     assert frame["trade_date"].iloc[0] == date(2026, 11, 24)
     assert frame["close"].iloc[0] == pytest.approx(101.0)

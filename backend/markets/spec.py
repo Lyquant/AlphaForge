@@ -31,10 +31,32 @@ from backend.markets.providers import registry as provider_registry
 INTERVALS = ("1m", "5m", "15m", "30m", "1H", "4H", "1d", "1w")
 EASTMONEY_INTERVALS = ("1m", "5m", "15m", "30m", "1H", "1d")
 
+# Minutes per bar for the intraday intervals. Daily and weekly are calendar
+# units, handled from the market's session count instead.
+INTERVAL_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1H": 60, "4H": 240}
+
 MARKET_TYPES = ("spot", "swap", "future")
 
 SOURCE_DAILY_BAR = "daily_bar"  # 17-field back-adjusted store (A-share daily)
 SOURCE_BARS = "market_bars"  # AlphaForge's own multi-asset store
+
+# Fields the multi-asset / intraday store actually carries. A-share daily bars
+# additionally have venue tradability flags; intraday bars do not, so a
+# consumer must ask for the fields of the interval it is loading.
+BARS_FIELDS = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "pre_close",
+    "volume",
+    "amount",
+    "vwap",
+    "pct_chg",
+    "factor",
+    "raw_open",
+    "raw_close",
+)
 
 LIVE = "live"  # data flows today
 INGESTIBLE = "ingestible"  # a provider on this machine can fill it
@@ -73,6 +95,11 @@ class MarketSpec:
     tick_size: float | None = None
     t_plus_one: bool = False
     bars_per_year: int = 252
+    # Minutes the venue is open on a normal trading day, used to turn an
+    # intraday bar interval into bars-per-year. 1440 means a 24-hour market.
+    session_minutes: int = 1440
+    # Days the venue trades per week; 7 for crypto, 5 for everything else.
+    trading_days_per_week: int = 5
     universes: tuple[str, ...] = ("all",)
     default_universe: str = "all"
     default_cost_model: dict = field(
@@ -109,6 +136,8 @@ class MarketSpec:
             "price_limits": self.price_limits,
             "t_plus_one": self.t_plus_one,
             "bars_per_year": self.bars_per_year,
+            "session_minutes": self.session_minutes,
+            "trading_days_per_week": self.trading_days_per_week,
             "universes": list(self.universes),
             "default_universe": self.default_universe,
             "default_cost_model": dict(self.default_cost_model),
@@ -145,8 +174,9 @@ _EQUITY_FIELDS = (
     "amount",
     "vwap",
     "pct_chg",
+    "factor",
 )
-_PRICE_FIELDS = ("open", "high", "low", "close")
+_PRICE_FIELDS = ("open", "high", "low", "close", "factor")
 
 REGISTRY: dict[str, MarketSpec] = {
     "cn_a": MarketSpec(
@@ -171,6 +201,7 @@ REGISTRY: dict[str, MarketSpec] = {
         price_limits=True,
         t_plus_one=True,
         bars_per_year=252,
+        session_minutes=240,
         universes=("all", "stocks", "csi300"),
         default_universe="all",
         default_cost_model={
@@ -202,6 +233,7 @@ REGISTRY: dict[str, MarketSpec] = {
         symbol_example="AAPL",
         lot_size=1,
         bars_per_year=252,
+        session_minutes=390,
         universes=("all",),
         default_cost_model={
             "commission_bps": 0.5,
@@ -227,6 +259,7 @@ REGISTRY: dict[str, MarketSpec] = {
         symbol_example="00700.HK",
         lot_size=1,
         bars_per_year=247,
+        session_minutes=330,
         default_cost_model={
             "commission_bps": 2.5,
             "min_commission": 0.0,
@@ -248,12 +281,13 @@ REGISTRY: dict[str, MarketSpec] = {
         intervals=INTERVALS,
         available_intervals=INTERVALS,
         market_types=("spot", "swap"),
-        fields=("open", "high", "low", "close", "volume", "amount"),
+        fields=("open", "high", "low", "close", "volume", "amount", "factor"),
         symbol_regex=r"^[A-Z0-9]{2,10}/[A-Z0-9]{2,10}$",
         symbol_example="BTC/USDT",
         lot_size=0.00000001,
         fractional=True,
         bars_per_year=365,
+        trading_days_per_week=7,
         default_cost_model={
             "commission_bps": 10.0,
             "min_commission": 0.0,
@@ -305,12 +339,13 @@ REGISTRY: dict[str, MarketSpec] = {
         intervals=INTERVALS,
         available_intervals=EASTMONEY_INTERVALS,
         market_types=("future",),
-        fields=("open", "high", "low", "close", "volume", "amount"),
+        fields=("open", "high", "low", "close", "volume", "amount", "factor"),
         symbol_regex=r"^[A-Z0-9]{2,12}$",
         symbol_example="GC00Y",
         lot_size=1,
         fractional=True,
         bars_per_year=252,
+        session_minutes=1380,
         default_cost_model={
             "commission_bps": 1.0,
             "min_commission": 0.0,
@@ -377,16 +412,44 @@ def normalize_symbol(market: str, symbol: str) -> str:
     return text
 
 
-def available_fields(market: str) -> tuple[str, ...]:
-    return get_market(market).fields
+def available_fields(market: str, interval: str | None = None) -> tuple[str, ...]:
+    """Fields a bar read can return for this market and interval.
+
+    ``interval=None`` keeps the market's full field list (daily semantics).
+    A-share intraday lives in ``market_bars``, which has no limit/suspension
+    flags; the engine derives the price band from the trading rules instead.
+    """
+    market_spec = get_market(market)
+    if interval and interval != "1d" and market_spec.data_source == SOURCE_DAILY_BAR:
+        return tuple(field for field in market_spec.fields if field in BARS_FIELDS)
+    return market_spec.fields
 
 
 def bars_per_year(market: str) -> int:
     return get_market(market).bars_per_year
 
 
+def periods_per_year(market: str, interval: str = "1d") -> int:
+    """Observations per year for annualising a series sampled at ``interval``.
+
+    One definition for every consumer (backtest metrics, portfolio combining),
+    so a 1H run on the A-share session (240 minutes) annualises with
+    252 × 4 = 1008 bars, not the daily 252.
+    """
+    spec = get_market(market)
+    if interval == "1d":
+        return spec.bars_per_year
+    if interval == "1w":
+        return max(1, round(spec.bars_per_year / spec.trading_days_per_week))
+    minutes = INTERVAL_MINUTES.get(interval)
+    if not minutes:
+        return spec.bars_per_year
+    bars_per_session = spec.session_minutes / minutes
+    return max(1, round(spec.bars_per_year * bars_per_session))
+
+
 def is_intraday(interval: str) -> bool:
-    return interval != "1d"
+    return interval not in ("1d", "1w")
 
 
 __all__ = [
@@ -412,4 +475,5 @@ __all__ = [
     "market_keys",
     "normalize_symbol",
     "parse_instrument_id",
+    "periods_per_year",
 ]

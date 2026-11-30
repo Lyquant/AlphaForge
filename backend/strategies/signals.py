@@ -12,6 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from backend.markets.calendar import session_index
 from backend.strategies.spec import StrategySpec
 
 TRADING_DAYS_PER_YEAR = 252
@@ -21,44 +22,47 @@ def rebalance_dates(
     index: pd.DatetimeIndex,
     frequency: str,
     start: pd.Timestamp | None = None,
+    *,
+    market: str = "cn_a",
+    interval: str = "1d",
 ) -> set[pd.Timestamp]:
-    """The dates on which the portfolio is re-formed.
+    """The bars on which the portfolio is re-formed.
 
-    Anchors are calendar-based (first trading day of each ISO week / month),
+    Anchors are calendar-based (first bar of each day / ISO week / month),
     never "every fifth bar from the first loaded bar": the panel usually starts
     before the analysis window to provide expression lookback, and anchoring on
     that prefix silently shifts every rebalance date with the lookback length.
+    On an intraday panel ``daily`` means the first bar of each trading day, so
+    the same strategy trades once per day at every interval.
     ``start`` (the analysis window start) is always included so a backtest that
     begins mid-week or mid-month deploys instead of sitting in cash.
     """
     if len(index) == 0:
         return set()
-    if frequency == "daily":
-        return set(index)
-    window_start = start if start is not None else index[0]
-    window = index[index >= window_start]
-    if len(window) == 0:
+    first = int(index.searchsorted(pd.Timestamp(start), side="left")) if start is not None else 0
+    if first >= len(index):
         return set()
-    if frequency == "weekly":
-        seen: set[tuple[int, int]] = set()
-        dates: set[pd.Timestamp] = {window[0]}
-        for stamp in window:
+    if frequency not in ("daily", "weekly", "monthly"):
+        return set(index)
+    local = session_index(index, market, interval)
+
+    def key(position: int):
+        stamp = local[position]
+        if frequency == "daily":
+            return stamp.date()
+        if frequency == "weekly":
             iso = stamp.isocalendar()
-            key = (int(iso.year), int(iso.week))
-            if key not in seen:
-                seen.add(key)
-                dates.add(stamp)
-        return dates
-    if frequency == "monthly":
-        seen = set()
-        dates = {window[0]}
-        for stamp in window:
-            key = (stamp.year, stamp.month)
-            if key not in seen:
-                seen.add(key)
-                dates.add(stamp)
-        return dates
-    return set(index)
+            return (int(iso.year), int(iso.week))
+        return (stamp.year, stamp.month)
+
+    seen: set = set()
+    dates: set[pd.Timestamp] = set()
+    for position in range(first, len(index)):
+        marker = key(position)
+        if marker not in seen:
+            seen.add(marker)
+            dates.add(index[position])
+    return dates
 
 
 def oriented_signal(spec: StrategySpec, values: pd.DataFrame) -> pd.DataFrame:
@@ -73,9 +77,7 @@ def _rank_desc(values: pd.DataFrame) -> pd.DataFrame:
     return values.rank(axis=1, ascending=False, method="first")
 
 
-def _selection_mask(
-    spec: StrategySpec, ranks: pd.DataFrame, valid: pd.DataFrame
-) -> pd.DataFrame:
+def _selection_mask(spec: StrategySpec, ranks: pd.DataFrame, valid: pd.DataFrame) -> pd.DataFrame:
     """Names to hold on each date, given the selection rule."""
     if spec.selection.mode == "top_n":
         keep = ranks <= spec.selection.count
@@ -174,9 +176,7 @@ def _apply_sector_cap(
     return pd.DataFrame(values, index=weights.index, columns=weights.columns)
 
 
-def cap_weights(
-    weights: pd.Series, sectors: dict[str, str] | None, cap: float
-) -> pd.Series:
+def cap_weights(weights: pd.Series, sectors: dict[str, str] | None, cap: float) -> pd.Series:
     """Sector cap for a single target-weight row (code strategies)."""
     if not sectors or cap >= 1 or weights.empty:
         return weights
@@ -239,16 +239,12 @@ def target_weights(
         weights = keep.astype(float).div(counts.replace(0, np.nan), axis=0).fillna(0.0)
 
     weights = _apply_cap(weights, float(spec.constraints.max_weight))
-    weights = _apply_sector_cap(
-        weights, sectors, float(spec.constraints.max_sector_weight)
-    )
+    weights = _apply_sector_cap(weights, sectors, float(spec.constraints.max_sector_weight))
     weights = weights.where(keep, 0.0)
     return weights
 
 
-def inverse_volatility(
-    close: pd.DataFrame, window: int = 20
-) -> pd.DataFrame:
+def inverse_volatility(close: pd.DataFrame, window: int = 20) -> pd.DataFrame:
     """Annualised volatility per date and instrument."""
     returns = close.pct_change()
     vol = returns.rolling(window, min_periods=max(2, window // 2)).std()

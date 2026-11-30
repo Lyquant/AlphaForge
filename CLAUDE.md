@@ -34,8 +34,9 @@ It does **not** depend on pyqlib. It can evaluate factor expressions itself with
 6. **`market` is the asset class, `universe` is the stock pool.** `market` ∈
    `cn_a / us / hk / crypto / forex / futures`; `universe` ∈ `all / stocks /
    csi300 / us_large_cap / …`. The pair plus `interval` identifies every panel:
-   strategies and backtests run on `1d`, while the chart also serves `1m`–`1H`
-   (crypto: `4H`/`1w`). Trading rules (T+1, lot size, price
+   strategies and backtests run on any interval the market advertises
+   (`1m`–`1H`, crypto also `4H`/`1w`); factor IC evaluation stays daily and
+   paper auto-trading is still scheduled on daily bars. Trading rules (T+1, lot size, price
    limits, costs, bars per year) come from `MarketSpec`, never from hardcoded
    constants: A-share is T+1 with lot 100 and ±10% limits, US has lot 1 and no
    limits, crypto is fractional and 24/7.
@@ -319,7 +320,7 @@ backend/
 │   ├── contracts.py       # authoring contract
 │   ├── activity.py        # logs + notifications
 │   └── routes.py          # /api/strategy/*
-├── backtest/              # Backtest module: daily simulation
+├── backtest/              # Backtest module: bar simulation (any interval)
 │   ├── engine.py          # execution loop (T+1, lots, limits, costs)
 │   ├── metrics.py         # returns, Sharpe, drawdown, alpha/beta
 │   ├── runner.py          # job, persistence (runs/equity/trades)
@@ -650,7 +651,12 @@ selected page.
   becomes a fixed overlay and starts closed. Its header carries the menu
   toggle: the panel is the primary surface, so that button collapses the
   **rail** (icons only), not the drawer; the content header carries the drawer
-  toggle. `stores/layout.ts` (`af.layout`) keeps the
+  toggle. The **rail** folds away completely: the top-right cluster carries a
+  panel toggle for it — the same glyph as the content toggle with the left
+  pane filled — next to the notifications bell and the content toggle, so the
+  two panes of the frame are toggled side by side. Pressing it hides the whole
+  rail (module menu and session list) and gives the canvas the full window;
+  pressing it again brings it back. `stores/layout.ts` (`af.layout`) keeps the
   rail state and a second toggle: the panel icon at the right of the top-right
   cluster (notifications / EN·中 / panel) hides the whole content column, so
   the session panel takes the window beside the rail — the chat-as-main-window
@@ -1011,7 +1017,9 @@ Code path:
   `context.run_daily/weekly/monthly`, `get_history`, `get_indicator`,
   `get_factor`, `context.pool`, `get_position`
   (amount/shares/avg_cost/market_value), `order_target_percent(symbol, pct,
-  reason)` and `print` (captured to the job log). `1d` only. Targets are
+  reason)` and `print` (captured to the job log). `get_history`/`subscribe`
+  return the strategy's own bar interval (`1d` is accepted as "the panel's
+  bars"). Targets are
   `[-max_short_exposure, 1]` with `Σ|w| ≤ max_gross_exposure`; a negative
   target needs `allow_short` and a `shortable` instrument. `get_position`
   reports `market_value` including the contract multiplier.
@@ -1045,21 +1053,26 @@ Code path:
 
 ### Backtest module — `backend/backtest/`
 
-- `engine.py` — a daily loop. The signal is read at the close of a rebalance
-  day; orders execute at the **next** day's open. Rebalance dates are calendar
-  anchored (first trading day of each ISO week/month, plus the analysis start),
-  never "every fifth loaded bar", so the expression lookback cannot shift them.
+- `engine.py` — a bar loop. The signal is read at the close of a rebalance
+  bar; orders execute at the **next** bar's open. Rebalance anchors are
+  calendar based (first bar of each trading day / ISO week / month, plus the
+  analysis start), evaluated on the venue clock for intraday panels, never
+  "every fifth loaded bar", so the expression lookback cannot shift them.
   Sells run before buys; lot size 100; suspended and limit-moved names are
   refused and recorded as `skipped` trades with a reason; quantities are capped
   by cash **including commission** and by 10% of the bar's volume
   (`BACKTEST_PARTICIPATION_RATE`, converted from raw volume to adjusted shares
   with `factor`); sells carry realized `pnl`. A fill that cannot happen stays
-  pending for `BACKTEST_PENDING_DAYS` bars instead of being dropped, buys that
-  cannot all be funded are scaled together, and a holding past its delist date
-  is closed at its last close. The limit test compares the **open** with the
-  day's limit price (scaled by `factor`), or a band derived from
+  pending for `BACKTEST_PENDING_DAYS` trading days (converted to bars on an
+  intraday panel) instead of being dropped, buys that cannot all be funded are
+  scaled together, and a holding past its delist date is closed at its last
+  close. On a T+1 venue shares bought on the current venue day cannot be sold
+  in a later bar of that same day. The limit test compares the **open** with
+  the day's limit price (scaled by `factor`), or a band derived from
   `price_limit_pct` when the venue has neither a limit price nor a flag, never
-  the close-derived `is_limit_up` flag. Per-symbol `TradingRules` drive
+  the close-derived `is_limit_up` flag. Intraday bars carry no
+  limit/suspension flags (`spec.available_fields(market, interval)`), so the
+  band is always derived there and a missing bar means the name did not trade. Per-symbol `TradingRules` drive
   lot/tick/tradability; the contract `multiplier` scales notional and PnL,
   `margin_rate` admits orders against equity and triggers a liquidation pass
   when maintenance is breached, and negative targets open shorts when

@@ -15,7 +15,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -59,21 +59,35 @@ class Panel:
         return self.field("close")
 
 
+# A default window for an intraday panel, in days. Asking for two years of 1m
+# bars silently would mean tens of millions of rows; the request has to be
+# explicit instead.
+_INTRADAY_DEFAULT_DAYS = {"1m": 3, "5m": 10, "15m": 30, "30m": 60, "1H": 180, "4H": 365}
+
+
 def _normalise_window(
     market: str, interval: str, start: date | None, end: date | None, years: int
 ) -> tuple[date, date]:
     if end is None:
         end = bars.latest_bar_date(market, interval)
     if start is None:
-        try:
-            start = end.replace(year=end.year - years)
-        except ValueError:
-            start = end.replace(year=end.year - years, day=28)
+        if interval in _INTRADAY_DEFAULT_DAYS:
+            start = end - timedelta(days=_INTRADAY_DEFAULT_DAYS[interval])
+        else:
+            try:
+                start = end.replace(year=end.year - years)
+            except ValueError:
+                start = end.replace(year=end.year - years, day=28)
     if start > end:
         raise MarketDataError(f"start_date {start} is after end_date {end}")
-    max_years = int(os.getenv("COMPUTE_MAX_YEARS", "5"))
-    if (end - start).days > max_years * 366:
-        raise MarketDataError(f"date window exceeds COMPUTE_MAX_YEARS={max_years}")
+    if interval in _INTRADAY_DEFAULT_DAYS:
+        max_days = int(os.getenv("COMPUTE_MAX_INTRADAY_DAYS", "730"))
+        if (end - start).days > max_days:
+            raise MarketDataError(f"intraday window exceeds COMPUTE_MAX_INTRADAY_DAYS={max_days}")
+    else:
+        max_years = int(os.getenv("COMPUTE_MAX_YEARS", "5"))
+        if (end - start).days > max_years * 366:
+            raise MarketDataError(f"date window exceeds COMPUTE_MAX_YEARS={max_years}")
     return start, end
 
 
@@ -135,7 +149,7 @@ def load_panel(
         years = int(os.getenv("COMPUTE_LOOKBACK_YEARS", "2"))
     start, end = _normalise_window(market_spec.key, interval, start, end, years)
 
-    available = set(market_spec.fields)
+    available = set(spec.available_fields(market_spec.key, interval))
     requested = set(fields or {"close"})
     requested.add("close")
     unknown = requested - available

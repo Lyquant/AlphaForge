@@ -18,6 +18,7 @@ from backend.core.db import Array, execute, execute_values, query
 from backend.markets import bars as market_bars
 from backend.markets import rules as trading_rules
 from backend.markets import spec as market_spec
+from backend.markets.calendar import bar_label
 from backend.strategies import service, signals
 from backend.strategies.spec import StrategyError
 
@@ -297,6 +298,8 @@ def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
                     warmup=int((spec.manifest or {}).get("warmup") or 0),
                     start=panel.analysis_start,
                     end=panel.analysis_end,
+                    market=spec.market,
+                    interval=panel.interval,
                 )
                 benchmark = service.load_benchmark(spec, panel.analysis_start, panel.analysis_end)
                 ctx.update(progress=45, current=spec.name)
@@ -674,8 +677,7 @@ def list_batch_runs(batch_id: str, limit: int = 2000) -> list[dict]:
     where, params = _run_filters("", batch_id=batch_id)
     params.append(max(1, min(5000, int(limit))))
     return query(
-        f"SELECT {_RUN_COLUMNS} FROM backtest_runs {where} "
-        "ORDER BY created_at DESC LIMIT %s",
+        f"SELECT {_RUN_COLUMNS} FROM backtest_runs {where} ORDER BY created_at DESC LIMIT %s",
         tuple(params),
     )
 
@@ -749,15 +751,20 @@ def run_equity(run_id: str, limit: int = 5000, points: int = 0) -> list[dict]:
         sampled = rows[::stride]
         if sampled[-1] is not rows[-1]:
             sampled.append(rows[-1])
-        return sampled
+        rows = sampled
+    for row in rows:
+        row["trade_date"] = bar_label(row["trade_date"])
     return rows
 
 
 def run_trades(run_id: str, limit: int = 500, offset: int = 0) -> list[dict]:
-    return query(
+    rows = query(
         "SELECT * FROM backtest_trades WHERE run_id=%s ORDER BY trade_date, id LIMIT %s OFFSET %s",
         (run_id, max(1, int(limit)), max(0, int(offset))),
     )
+    for row in rows:
+        row["trade_date"] = bar_label(row["trade_date"])
+    return rows
 
 
 def count_trades(run_id: str) -> int:
@@ -804,14 +811,12 @@ def _overlay_date(value) -> date | None:
         return None
 
 
-def _overlay_bars(
-    market: str, symbol: str, interval: str, start, end, points: int
-) -> list[dict]:
+def _overlay_bars(market: str, symbol: str, interval: str, start, end, points: int) -> list[dict]:
     """OHLC for one symbol across the run window, downsampled for a chart."""
     first, last = _overlay_date(start), _overlay_date(end)
     if not first or not last:
         return []
-    available = set(market_spec.available_fields(market))
+    available = set(market_spec.available_fields(market, interval))
     fields: list[str] = [
         field for field in ("open", "high", "low", "close", "volume") if field in available
     ]
@@ -828,7 +833,7 @@ def _overlay_bars(
         frame = frame.iloc[:: max(1, len(frame) // points)]
     rows: list[dict] = []
     for item in frame.itertuples(index=False):
-        row: dict[str, Any] = {"trade_date": str(item.trade_date)[:10]}
+        row: dict[str, Any] = {"trade_date": bar_label(item.trade_date)}
         for field in fields:
             value = getattr(item, field)
             row[field] = None if pd.isna(value) else float(value)
@@ -854,13 +859,17 @@ def chart_overlay(run_id: str, symbol: str, points: int = 800) -> dict | None:
     )
     market = str(run.get("market") or "cn_a")
     interval = str(run.get("interval") or "1d")
+    for marker in markers:
+        marker["trade_date"] = bar_label(marker["trade_date"])
     return {
         "run": {key: run.get(key) for key in OVERLAY_RUN_COLUMNS},
         "symbol": symbol,
         "equity": run_equity(run_id, points=points),
         "markers": markers,
         "counts": {str(row["side"]): int(row["n"]) for row in counts},
-        "bars": _overlay_bars(market, symbol, interval, run.get("start_date"), run.get("end_date"), points),
+        "bars": _overlay_bars(
+            market, symbol, interval, run.get("start_date"), run.get("end_date"), points
+        ),
     }
 
 

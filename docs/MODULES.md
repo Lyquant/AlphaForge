@@ -26,6 +26,9 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 关闭按钮、每组一个 `+`）。会话行只是 `stores/strategyTabs.ts` 与 `stores/charts.ts` 的视图，
 URL（`?id=` / `?chart=`）仍是唯一事实来源，切换/关闭都过 `canLeaveTab()`。≤900px 侧边栏收成
 60px 图标栏、会话列表隐藏，改由页头的会话下拉框 + `+` 承担。
+侧边栏可以**整体收起**：右上角按钮组里除了「隐藏内容区」的面板图标，还有一个同款但左边栏实心的
+图标，点击后整条侧栏（模块菜单 + 会话列表）消失，画布占满窗口，再点一次恢复；状态记在
+`stores/layout.ts` 的 `af.layout`，刷新后保留。
 
 抽屉里是当前模块的**实体列表**
 （因子列表 / 策略列表 / 账户与实例 / 因子池）：页面保留数据与渲染，`WorkbenchLayout.vue` 用
@@ -174,8 +177,9 @@ Screener 在排名表上方加信号分布条；Settings（含 Jobs）是系统�
 - 现货贵金属：`XAUUSD`（黄金/美元）、`XAGUSD`（白银/美元）登记在 `forex` 下，使用 Eastmoney 金属板块
   `122.XAU` / `122.XAG`（启动时 `seed_forex_extras()` 自动登记）；期货连续合约仍是 `futures` 的 `GC00Y` / `SI00Y`。
 - 离岸人民币：`USDCNH` 等 20 个 CNH 交叉盘同样登记在 `forex`，使用 Eastmoney 的 `m:133` 板块（`133.<SYMBOL>`）。
-- 周期：图表开放 `1m/5m/15m/30m/1H/1d`（cn_a、us、hk、forex、futures 走 Eastmoney 分钟线，
-  存入 `market_bars`；A 股日线仍来自 `daily_bar`），crypto 另有 `4H/1w`；策略与回测仍只跑 `1d`。
+- 周期：图表和回测开放 `1m/5m/15m/30m/1H/1d`（cn_a、us、hk、forex、futures 走 Eastmoney 分钟线，
+  存入 `market_bars`；A 股日线仍来自 `daily_bar`），crypto 另有 `4H/1w`。策略回测得用市场
+  `available_intervals` 里有的周期；模拟盘自动交易仍按日线调度。
   分钟线按交易日复用日线复权因子，保证 1H 与 1d 同一价格口径。
 - 交易规则集中在 `backend/markets/spec.py` 的 `MarketSpec`：手数、T+1、涨跌停、成本默认值、年化天数。策略/回测/交易只读它，不写死 A 股规则。
 - 前端所有市场/股票池/周期下拉来自 `GET /api/markets/catalog`，新增市场不需要改页面。
@@ -331,7 +335,8 @@ def handle_data(context, data):
   `custom:<key>` 用当前公式）；`get_factor(name, symbol=None)` 和
   `context.pool(pool_id, symbol=None)` 返回 Series 或 `date × symbol` 面板。
   因子/池由父进程预计算后以派生数组传入子进程，子进程仍无数据库/网络。
-- **限制**：当前只支持 `1d`、long-only，目标权重 `[0,1]` 且总和 ≤ 1；universe 上限 500 只。
+- **限制**：代码策略 long-only（除非实例开启 `allow_short`），目标权重 `[0,1]` 且总和 ≤ 1；
+  universe 上限 500 只；`get_history("1d")` 表示"跟随策略自身周期"。
 - **编译/校验**：`POST /api/strategy/validate` 返回 `{valid, manifest, errors, warnings}`（总是 200）；manifest 记录 universe、benchmark、fields、warmup、schedules、codeHash。
 - **执行隔离**：用户代码在独立子进程中运行（无数据库/网络句柄、rlimit、硬超时，父进程超时即 kill）。这是**进程隔离，不是 OS 沙箱**，只应对可信操作者开放，写操作需要 `register` scope。
 - **回测**：代码在 `simulate` 的目标权重钩子里运行，`get_position` 看到真实持仓；成交仍由引擎的 T+1/整手/涨跌停/成本规则处理。

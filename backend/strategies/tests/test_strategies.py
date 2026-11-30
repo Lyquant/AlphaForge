@@ -21,7 +21,12 @@ def make_spec(**overrides) -> StrategySpec:
         "selection": {"mode": "top_n", "top_n": 2},
         "weighting": "equal",
         "constraints": {"max_weight": 1.0, "max_holdings": 10},
-        "cost_model": {"commission_bps": 0, "min_commission": 0, "stamp_duty_bps": 0, "slippage_bps": 0},
+        "cost_model": {
+            "commission_bps": 0,
+            "min_commission": 0,
+            "stamp_duty_bps": 0,
+            "slippage_bps": 0,
+        },
     }
     payload.update(overrides)
     return StrategySpec.from_dict(payload)
@@ -108,6 +113,53 @@ def test_rebalance_dates_frequency():
     # The first trading day of each month in the window.
     assert monthly[0] == index[0]
     assert monthly[1].month == 2
+
+
+def test_intraday_intervals_are_validated_against_the_market():
+    from backend.strategies.spec import StrategyError
+
+    make_spec(interval="1H").validate()
+    with pytest.raises(StrategyError):
+        make_spec(market="cn_a", interval="4H").validate()
+
+
+def test_intraday_rebalance_anchors_once_per_trading_day():
+    index = pd.DatetimeIndex(
+        [
+            "2026-01-05 01:30",
+            "2026-01-05 02:30",
+            "2026-01-05 03:30",
+            "2026-01-06 01:30",
+            "2026-01-06 02:30",
+            "2026-01-12 01:30",
+        ]
+    )
+    daily = signals.rebalance_dates(index, "daily", market="cn_a", interval="1H")
+    assert sorted(daily) == [index[0], index[3], index[5]]
+    weekly = signals.rebalance_dates(index, "weekly", market="cn_a", interval="1H")
+    assert sorted(weekly) == [index[0], index[5]]
+    monthly = signals.rebalance_dates(index, "monthly", market="cn_a", interval="1H")
+    assert sorted(monthly) == [index[0]]
+
+
+def test_intraday_rebalance_uses_the_venue_day_not_the_utc_day():
+    # 16:30 UTC is 00:30 the next day in Shanghai; both bars belong to one
+    # trading day on the venue clock.
+    index = pd.DatetimeIndex(["2026-01-05 16:30", "2026-01-06 01:30"])
+    daily = signals.rebalance_dates(index, "daily", market="cn_a", interval="1H")
+    assert sorted(daily) == [index[0]]
+
+
+def test_scheduled_daily_callback_fires_once_per_intraday_day():
+    from backend.strategies import code_runtime
+
+    index = pd.DatetimeIndex(
+        ["2026-01-05 01:30", "2026-01-05 02:30", "2026-01-06 01:30", "2026-01-06 02:30"]
+    )
+    manifest = {"schedules": [{"kind": "daily", "callback": "rebalance"}]}
+    dates = code_runtime.scheduled_dates(index, manifest, market="cn_a", interval="1H")
+    assert sorted(dates) == [index[0], index[2]]
+    assert dates[index[0]] == ["rebalance"]
 
 
 def test_target_weights_pick_the_top_names(values):
@@ -273,9 +325,7 @@ def test_is_rebalance_day_uses_calendar_anchors_not_every_tick():
 
 def test_sector_cap_limits_each_industry_and_keeps_cash_when_needed():
     weights = pd.DataFrame([[0.5, 0.3, 0.2]], columns=["A", "B", "C"])
-    capped = signals._apply_sector_cap(
-        weights, {"A": "bank", "B": "bank", "C": "tech"}, 0.4
-    )
+    capped = signals._apply_sector_cap(weights, {"A": "bank", "B": "bank", "C": "tech"}, 0.4)
     assert float(capped[["A", "B"]].sum(axis=1).iloc[0]) <= 0.4 + 1e-9
     assert float(capped["C"].iloc[0]) <= 0.4 + 1e-9
     assert float(capped.sum(axis=1).iloc[0]) <= 1.0 + 1e-9

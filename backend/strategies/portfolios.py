@@ -47,7 +47,8 @@ def _check_members(members: list[dict]) -> list[dict]:
     run_ids = [item["run_id"] for item in members]
     placeholders = ",".join(["%s"] * len(run_ids))
     rows = query(
-        "SELECT run_id, name, strategy_id, market, status, metrics FROM backtest_runs "
+        "SELECT run_id, name, strategy_id, market, interval, status, metrics "
+        "FROM backtest_runs "
         f"WHERE run_id IN ({placeholders})",
         tuple(run_ids),
     )
@@ -66,6 +67,7 @@ def _check_members(members: list[dict]) -> list[dict]:
                 "name": row.get("name") or item["run_id"],
                 "strategy_id": row.get("strategy_id") or "",
                 "market": row.get("market") or "cn_a",
+                "interval": row.get("interval") or "1d",
                 "metrics": row.get("metrics") or {},
             }
         )
@@ -83,8 +85,7 @@ def create(name: str, description: str, members: list[dict]) -> dict:
         if query("SELECT 1 FROM strategy_portfolios WHERE name=%s", (name,)):
             raise PortfolioError(f"a portfolio named '{name}' already exists")
         execute(
-            "INSERT INTO strategy_portfolios (portfolio_id, name, description) "
-            "VALUES (%s, %s, %s)",
+            "INSERT INTO strategy_portfolios (portfolio_id, name, description) VALUES (%s, %s, %s)",
             (portfolio_id, name, description or ""),
         )
         for item in checked:
@@ -112,7 +113,8 @@ def get(portfolio_id: str) -> dict | None:
         return None
     portfolio = dict(rows[0])
     portfolio["members"] = query(
-        "SELECT m.run_id, m.weight, r.name, r.strategy_id, r.market, r.status, r.metrics "
+        "SELECT m.run_id, m.weight, r.name, r.strategy_id, r.market, r.interval, "
+        "r.status, r.metrics "
         "FROM strategy_portfolio_members m "
         "LEFT JOIN backtest_runs r ON r.run_id=m.run_id "
         "WHERE m.portfolio_id=%s ORDER BY m.weight DESC, m.run_id",
@@ -192,7 +194,9 @@ def evaluate(portfolio_id: str, *, points: int = 600) -> dict:
     weights = {str(member["run_id"]): float(member["weight"]) for member in members}
     total_weight = sum(weights.values()) or 1.0
     normalized = frame.div(frame.iloc[0])
-    combined = sum(normalized[run_id] * (weights[run_id] / total_weight) for run_id in frame.columns)
+    combined = sum(
+        normalized[run_id] * (weights[run_id] / total_weight) for run_id in frame.columns
+    )
     bench_frame = pd.concat(benchmarks, axis=1, join="inner").reindex(frame.index)
     benchmark = None
     if not bench_frame.empty and (bench_frame.abs().sum().sum() > 0):
@@ -202,8 +206,12 @@ def evaluate(portfolio_id: str, *, points: int = 600) -> dict:
         )
 
     market = members[0].get("market") or "cn_a"
+    intervals = {str(member.get("interval") or "1d") for member in members}
+    if len(intervals) > 1:
+        raise PortfolioError("portfolio members must run on the same bar interval")
+    interval = next(iter(intervals))
     try:
-        periods = market_spec.get_market(market).bars_per_year
+        periods = market_spec.periods_per_year(market, interval)
     except Exception:  # noqa: BLE001 - mixed or unknown markets
         periods = 252
     result = backtest_metrics.compute_metrics(
@@ -239,7 +247,9 @@ def evaluate(portfolio_id: str, *, points: int = 600) -> dict:
         {
             "date": str(stamp.date()),
             "equity": float(value),
-            "benchmark": float(benchmark.loc[stamp]) if benchmark is not None and stamp in benchmark.index else None,
+            "benchmark": float(benchmark.loc[stamp])
+            if benchmark is not None and stamp in benchmark.index
+            else None,
         }
         for stamp, value in sampled.items()
     ]

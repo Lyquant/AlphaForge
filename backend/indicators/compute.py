@@ -909,7 +909,7 @@ def load_bars(
     wanted: list[str] = [
         f
         for f in ("open", "high", "low", "close", "volume", "amount", "factor")
-        if f in market_spec.available_fields(key)
+        if f in market_spec.available_fields(key, interval)
     ]
     frame = market_bars.load_frame(key, [symbol], interval, start, end, wanted)
     if frame.empty:

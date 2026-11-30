@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -234,6 +236,79 @@ def test_sell_records_realized_pnl():
     assert "pnl" in sells[0]
     assert sells[0]["pnl"] > 0
     assert result.metrics["win_rate"] == pytest.approx(1.0)
+
+
+def test_intraday_a_share_sell_waits_for_the_next_trading_day():
+    index = pd.date_range("2026-01-05 01:30", periods=6, freq="1h")
+    close = pd.DataFrame({"A": 10.0}, index=index)
+    panel = Panel(
+        market="cn_a",
+        fields={"close": close, "open": close},
+        index=index,
+        columns=["A"],
+        analysis_start=index[0],
+        analysis_end=index[-1],
+        interval="1H",
+    )
+    spec = make_spec(interval="1H")
+    calls = []
+
+    def provider(state, callbacks):
+        calls.append(state.signal_date)
+        weight = 1.0 if len(calls) == 1 else 0.0
+        return SimpleNamespace(weights={"A": weight}, reasons={})
+
+    result = engine.simulate(
+        spec,
+        panel,
+        None,
+        target_provider=provider,
+        decision_dates={index[0]: [], index[2]: []},
+    )
+    fills = [t for t in result.trades if t["status"] == "filled"]
+    locked = [t for t in result.trades if t["status"] == "skipped" and t["reason"] == "t+1 lock"]
+    assert [t["side"] for t in fills] == ["buy"]
+    assert locked and all(t["side"] == "sell" for t in locked)
+
+
+def test_intraday_a_share_sell_fills_on_the_next_trading_day():
+    index = pd.DatetimeIndex(
+        [
+            "2026-01-05 01:30",
+            "2026-01-05 02:30",
+            "2026-01-05 03:30",
+            "2026-01-05 04:30",
+            "2026-01-06 01:30",
+            "2026-01-06 02:30",
+            "2026-01-06 03:30",
+            "2026-01-06 04:30",
+        ]
+    )
+    close = pd.DataFrame({"A": 10.0}, index=index)
+    panel = Panel(
+        market="cn_a",
+        fields={"close": close, "open": close},
+        index=index,
+        columns=["A"],
+        analysis_start=index[0],
+        analysis_end=index[-1],
+        interval="1H",
+    )
+    spec = make_spec(interval="1H")
+
+    def provider(state, callbacks):
+        weight = 1.0 if state.signal_date == index[0] else 0.0
+        return SimpleNamespace(weights={"A": weight}, reasons={})
+
+    result = engine.simulate(
+        spec,
+        panel,
+        None,
+        target_provider=provider,
+        decision_dates={index[0]: [], index[4]: []},
+    )
+    fills = [t for t in result.trades if t["status"] == "filled"]
+    assert [t["side"] for t in fills] == ["buy", "sell"]
 
 
 def test_metrics_annualize_with_market_bars_per_year():

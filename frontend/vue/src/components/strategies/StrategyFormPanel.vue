@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import CodeEditor from '../CodeEditor.vue'
 import type { StrategyBody } from '../../services/strategies'
@@ -17,6 +17,7 @@ const props = defineProps<{
   formCurrency: string
   markets: { market: string; label: string }[]
   universes: { value: string; label: string }[]
+  intervals: string[]
   setEngine: (engine: 'expression' | 'code' | 'pool') => void
   onMarketChange: (event: Event) => void
   applyTemplate: () => void
@@ -27,6 +28,16 @@ const props = defineProps<{
   save: () => void
   cancel: () => void
 }>()
+
+watch(
+  () => [props.form.market, props.intervals.length] as const,
+  () => {
+    if (!props.intervals.length) return
+    if (props.intervals.includes(props.form.interval)) return
+    props.form.interval = props.intervals.includes('1d') ? '1d' : props.intervals[0]
+  },
+  { immediate: true },
+)
 
 const pools = ref<any[]>([])
 const selectedPool = computed(
@@ -169,6 +180,12 @@ const maxWeightLabel = computed(() => {
             </select>
           </div>
           <div class="field">
+            <label>{{ t('Interval') }}</label>
+            <select v-model="form.interval" class="select-sm wide">
+              <option v-for="item in intervals" :key="item" :value="item">{{ item }}</option>
+            </select>
+          </div>
+          <div class="field">
             <label>{{ t('Rebalance') }}</label>
             <select v-model="form.rebalance" class="select-sm wide">
               <option value="daily">{{ t('daily') }}</option>
@@ -287,7 +304,9 @@ const maxWeightLabel = computed(() => {
           </div>
           <div class="field">
             <label>{{ t('Interval') }}</label>
-            <input v-model="form.interval" class="param-input" disabled />
+            <select v-model="form.interval" class="select-sm wide">
+              <option v-for="item in intervals" :key="item" :value="item">{{ item }}</option>
+            </select>
           </div>
           <div class="field">
             <label>{{ t('Benchmark') }}</label>

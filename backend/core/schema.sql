@@ -322,7 +322,7 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
 
 CREATE TABLE IF NOT EXISTS backtest_equity (
     run_id         TEXT NOT NULL REFERENCES backtest_runs (run_id) ON DELETE CASCADE,
-    trade_date     DATE NOT NULL,
+    trade_date     TIMESTAMP NOT NULL,
     equity         DOUBLE PRECISION NOT NULL DEFAULT 0,
     cash           DOUBLE PRECISION NOT NULL DEFAULT 0,
     position_value DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -335,6 +335,8 @@ CREATE TABLE IF NOT EXISTS backtest_equity (
 ALTER TABLE backtest_equity ADD COLUMN IF NOT EXISTS unrealized DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE backtest_equity ADD COLUMN IF NOT EXISTS margin_used DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE backtest_equity ADD COLUMN IF NOT EXISTS gross_exposure DOUBLE PRECISION NOT NULL DEFAULT 0;
+-- Intraday runs need bar-level equity rows; a DATE primary key collapsed them.
+ALTER TABLE backtest_equity ALTER COLUMN trade_date TYPE TIMESTAMP USING trade_date::timestamp;
 
 CREATE TABLE IF NOT EXISTS strategy_portfolios (
     portfolio_id TEXT PRIMARY KEY,
@@ -355,7 +357,7 @@ CREATE TABLE IF NOT EXISTS backtest_trades (
     id         BIGSERIAL PRIMARY KEY,
     run_id     TEXT NOT NULL REFERENCES backtest_runs (run_id) ON DELETE CASCADE,
     market     TEXT NOT NULL DEFAULT 'cn_a',
-    trade_date DATE NOT NULL,
+    trade_date TIMESTAMP NOT NULL,
     symbol     TEXT NOT NULL,
     side       TEXT NOT NULL,
     shares     NUMERIC(20, 8) NOT NULL DEFAULT 0,
@@ -367,6 +369,7 @@ CREATE TABLE IF NOT EXISTS backtest_trades (
 );
 ALTER TABLE backtest_trades ADD COLUMN IF NOT EXISTS multiplier DOUBLE PRECISION NOT NULL DEFAULT 1;
 ALTER TABLE backtest_trades ADD COLUMN IF NOT EXISTS position_effect TEXT NOT NULL DEFAULT '';
+ALTER TABLE backtest_trades ALTER COLUMN trade_date TYPE TIMESTAMP USING trade_date::timestamp;
 
 -- ── Trading module ──────────────────────────────────────────────────────────
 

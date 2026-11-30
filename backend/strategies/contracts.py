@@ -7,6 +7,7 @@ API without reading this repository.
 from __future__ import annotations
 
 from backend.indicators import catalog
+from backend.markets import spec as market_spec
 
 STRATEGY_CONTRACT: dict = {
     "apiVersion": 1,
@@ -47,7 +48,7 @@ STRATEGY_CONTRACT: dict = {
     },
     "globals": {"g": "per-run namespace for strategy state", "print": "captured to the run log"},
     "limits": {
-        "intervals": ["1d"],
+        "intervals": list(market_spec.INTERVALS),
         "direction": ["long_only", "long_short"],
         "max_symbols": 500,
         "max_code_bytes": 200000,

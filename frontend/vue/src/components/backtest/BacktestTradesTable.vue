@@ -54,7 +54,7 @@ function setFilter(value: 'all' | 'filled' | 'skipped') {
           </thead>
           <tbody>
             <tr v-for="(trade, i) in trades" :key="i">
-              <td class="mono">{{ String(trade.trade_date).slice(0, 10) }}</td>
+              <td class="mono">{{ String(trade.trade_date).slice(0, 16) }}</td>
               <td class="mono">{{ trade.symbol }}</td>
               <td><span class="badge" :class="trade.side === 'buy' ? 'green' : 'red'">{{ t(trade.side) }}</span></td>
               <td class="num">{{ trade.shares }}</td>

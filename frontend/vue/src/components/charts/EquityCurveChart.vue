@@ -37,7 +37,7 @@ function compact(value: number) {
   return `${Math.round(value)}`
 }
 
-const day = (point: any) => String(point.trade_date || point.date || '').slice(0, 10)
+const day = (point: any) => String(point.trade_date || point.date || '').slice(0, 16)
 const equityOf = (point: any) => Number(point.equity ?? point.value ?? 0)
 
 function render() {

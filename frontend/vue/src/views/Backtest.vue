@@ -536,7 +536,7 @@ function render(data: any) {
     observer.observe(chartEl.value)
   }
   const equity = data.equity || []
-  const dates = equity.map((r: any) => String(r.trade_date).slice(0, 10))
+  const dates = equity.map((r: any) => String(r.trade_date).slice(0, 16))
   const values = equity.map((r: any) => Number(r.equity))
   const bench = equity.map((r: any) => Number(r.benchmark))
   const drawdown = equity.map((r: any) => Number(r.drawdown) * 100)

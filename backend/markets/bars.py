@@ -152,7 +152,7 @@ def load_frame(
     if not symbols:
         return pd.DataFrame(columns=["symbol", "trade_date", *fields])
     key = spec.get_market(market).key
-    missing = set(fields) - set(spec.available_fields(key))
+    missing = set(fields) - set(spec.available_fields(key, interval))
     if missing:
         raise MarketDataError(
             f"fields {sorted(missing)} are not available for {spec.get_market(key).label}"
@@ -449,12 +449,14 @@ def delist_dates(market: str, symbols: list[str]) -> dict[str, pd.Timestamp]:
     return {str(row["ts_code"]): pd.Timestamp(row["delist_date"]) for row in rows}
 
 
-def index_close(market: str, symbol: str, start: date, end: date) -> pd.Series | None:
+def index_close(
+    market: str, symbol: str, start: date, end: date, interval: str = "1d"
+) -> pd.Series | None:
     """Close series for a benchmark index, or ``None`` when unavailable."""
     key = spec.get_market(market).key
     if not symbol:
         return None
-    if _is_daily_bar(key, "1d"):
+    if interval == "1d" and _is_daily_bar(key, "1d"):
         for code in _index_candidates(symbol):
             rows = market_query(
                 "SELECT trade_date AS ts, close FROM public.index_bar "
@@ -465,7 +467,7 @@ def index_close(market: str, symbol: str, start: date, end: date) -> pd.Series |
                 series = pd.Series({pd.Timestamp(row["ts"]): float(row["close"]) for row in rows})
                 return series.sort_index()
         return None
-    frame = load_frame(key, [symbol], "1d", start, end, ["close"])
+    frame = load_frame(key, [symbol], interval, start, end, ["close"])
     if frame.empty:
         return None
     return frame.set_index("trade_date")["close"].astype(float).sort_index()

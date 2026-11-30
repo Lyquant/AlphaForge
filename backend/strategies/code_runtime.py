@@ -9,7 +9,8 @@ The public entry points are:
   exposing ``g``, ``context``, ``get_history``, ``get_position`` and
   ``order_target_percent`` to user code.
 
-Only ``1d`` long-only strategies are supported in this version.
+Strategies run on the panel's own bar interval; long-only unless the instance
+allows shorts.
 """
 
 from __future__ import annotations
@@ -21,12 +22,14 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
 from backend.markets import rules as trading_rules
+from backend.markets.calendar import session_index
 from backend.markets.rules import RuleSet
 from backend.strategies.sandbox import CodeRuntimeError, start_worker
 
@@ -405,7 +408,7 @@ class DataView:
 
     def history(self, symbol: str, field: str = "close", n: int | None = None) -> pd.DataFrame:
         count = int(n) if n is not None else self._session._now_pos + 1
-        return self._session._history(count, "1d", field, symbol)
+        return self._session._history(count, self._session._interval, field, symbol)
 
     def indicator(self, key: str, symbol: str | None = None, params: dict | None = None):
         return self._session._indicator(key, symbol, params)
@@ -572,7 +575,7 @@ class ChildSession:
             "universe": list(self._universe),
             "universe_name": self._universe_name,
             "benchmark": self._benchmark,
-            "frequency": "1d",
+            "frequency": self._interval,
             "fields": list(self._fields) or ["close"],
             "warmup": int(self._warmup),
             "metadata": dict(self._metadata),
@@ -636,8 +639,11 @@ class ChildSession:
             self._logs.append(sep.join(str(arg) for arg in args))
 
     def _history(self, n: int, frequency: str, field, symbol: str) -> pd.DataFrame:
-        if frequency != "1d":
-            raise ValueError("only 1d history is supported")
+        frequency = str(frequency or self._interval)
+        if frequency not in ("1d", self._interval):
+            raise ValueError(
+                f"get_history() runs on the strategy's {self._interval} bars, not '{frequency}'"
+            )
         if self._dates is None:
             raise RuntimeError("get_history() is not available during initialize")
         fields = [field] if isinstance(field, str) else [str(f) for f in field]
@@ -867,8 +873,11 @@ class ChildSession:
         self._benchmark = str(symbol or "").strip()
 
     def _subscribe(self, frequency: str = "1d", fields=None) -> None:
-        if str(frequency or "1d") != "1d":
-            raise ValueError("only 1d subscriptions are supported")
+        frequency = str(frequency or self._interval)
+        if frequency not in ("1d", self._interval):
+            raise ValueError(
+                f"subscribe() runs on the strategy's {self._interval} bars, not '{frequency}'"
+            )
         wanted = [str(f) for f in (fields or ["close"])]
         for name in wanted:
             if name not in self._fields:
@@ -1206,8 +1215,10 @@ def _validate_manifest(manifest: dict, market: str, interval: str, code: str) ->
 
     market_key = market_spec.get_market(market).key
     market_def = market_spec.get_market(market_key)
-    if interval != "1d":
-        raise CodeRuntimeError("code strategies currently support 1d only", kind="validation")
+    try:
+        market_spec.check_interval(market_key, interval)
+    except market_spec.MarketError as exc:
+        raise CodeRuntimeError(str(exc), kind="validation") from exc
 
     universe = [str(s) for s in manifest.get("universe") or []]
     universe_name = str(manifest.get("universe_name") or "").strip()
@@ -1275,7 +1286,7 @@ def _validate_manifest(manifest: dict, market: str, interval: str, code: str) ->
         "universe": universe,
         "universeName": universe_name,
         "benchmark": str(manifest.get("benchmark") or ""),
-        "frequency": "1d",
+        "frequency": interval,
         "fields": fields,
         "warmup": warmup,
         "metadata": metadata,
@@ -1287,7 +1298,7 @@ def _validate_manifest(manifest: dict, market: str, interval: str, code: str) ->
         "codeHash": hash_code(code),
         "warnings": [],
     }
-    result["warnings"] = manifest_warnings(result, market)
+    result["warnings"] = manifest_warnings(result, market, interval)
     return result
 
 
@@ -1298,37 +1309,50 @@ def scheduled_dates(
     warmup: int = 0,
     start: pd.Timestamp | None = None,
     end: pd.Timestamp | None = None,
+    market: str = "cn_a",
+    interval: str = "1d",
 ) -> dict[pd.Timestamp, list[str]]:
-    """Map each decision date to the callbacks that should run on it."""
+    """Map each decision bar to the callbacks that should run on it.
+
+    ``daily`` means the first bar of each trading day, so a run_daily callback
+    fires once per day whether the panel is daily or hourly. ``handle_data``
+    is per bar by definition.
+    """
     if len(index) == 0:
         return {}
     warmup = max(0, int(warmup or 0))
     lo = int(index.searchsorted(start, side="left")) if start is not None else 0
     hi = int(index.searchsorted(end, side="right")) if end is not None else len(index)
     lo = max(lo, warmup)
-    eligible = index[lo:hi]
-    if len(eligible) == 0:
+    hi = max(hi, lo)
+    if lo >= hi:
         return {}
+    positions = list(range(lo, hi))
+    local = session_index(index, market, interval)
 
     entrypoints = manifest.get("entrypoints") or {}
     schedules = list(manifest.get("schedules") or [])
     decision: dict[pd.Timestamp, list[str]] = {}
 
-    def add(stamp: pd.Timestamp, name: str) -> None:
+    def add(position: int, name: str) -> None:
+        stamp = index[position]
         decision.setdefault(stamp, [])
         if name not in decision[stamp]:
             decision[stamp].append(name)
 
     if entrypoints.get("handle_data"):
-        for stamp in eligible:
-            add(stamp, "handle_data")
+        for position in positions:
+            add(position, "handle_data")
 
-    weekly: dict[tuple[int, int], list[pd.Timestamp]] = {}
-    monthly: dict[tuple[int, int], list[pd.Timestamp]] = {}
-    for stamp in eligible:
+    by_day: dict = {}
+    weekly: dict = {}
+    monthly: dict = {}
+    for position in positions:
+        stamp = local[position]
+        by_day.setdefault(stamp.date(), []).append(position)
         iso = stamp.isocalendar()
-        weekly.setdefault((int(iso.year), int(iso.week)), []).append(stamp)
-        monthly.setdefault((stamp.year, stamp.month), []).append(stamp)
+        weekly.setdefault((int(iso.year), int(iso.week)), []).append(position)
+        monthly.setdefault((stamp.year, stamp.month), []).append(position)
 
     for schedule in schedules:
         kind = str(schedule.get("kind") or "")
@@ -1336,31 +1360,31 @@ def scheduled_dates(
         if not name:
             continue
         if kind == "daily":
-            for stamp in eligible:
-                add(stamp, name)
+            for group in by_day.values():
+                add(group[0], name)
         elif kind == "weekly":
             weekday = int(schedule.get("weekday") or 0) % 7
-            for stamps in weekly.values():
-                target = stamps[0] - pd.Timedelta(days=int(stamps[0].weekday()))
-                target = target + pd.Timedelta(days=weekday)
-                chosen = next((s for s in stamps if s >= target), stamps[-1])
+            for group in weekly.values():
+                first = local[group[0]]
+                target = first.date() - timedelta(days=first.weekday()) + timedelta(days=weekday)
+                chosen = next((p for p in group if local[p].date() >= target), group[-1])
                 add(chosen, name)
         elif kind == "monthly":
             day = int(schedule.get("day") or 1)
-            for (year, month), stamps in monthly.items():
-                last_day = stamps[-1].day
-                target = pd.Timestamp(year=year, month=month, day=min(max(day, 1), last_day))
-                chosen = next((s for s in stamps if s >= target), stamps[-1])
+            for group in monthly.values():
+                last_day = local[group[-1]].day
+                target = min(max(day, 1), last_day)
+                chosen = next((p for p in group if local[p].day >= target), group[-1])
                 add(chosen, name)
 
     return dict(sorted(decision.items()))
 
 
-def manifest_warnings(manifest: dict, market: str) -> list[str]:
+def manifest_warnings(manifest: dict, market: str, interval: str = "1d") -> list[str]:
     from backend.markets import spec as market_spec
 
     warnings: list[str] = []
-    available = set(market_spec.available_fields(market))
+    available = set(market_spec.available_fields(market, interval))
     benchmark = str(manifest.get("benchmark") or "")
     if not benchmark:
         warnings.append("no benchmark declared; the equal-weight universe is used")

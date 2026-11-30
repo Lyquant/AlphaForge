@@ -202,8 +202,6 @@ class StrategySpec:
         from backend.markets import spec as market_spec
         from backend.markets import universes
 
-        if self.interval != "1d":
-            raise StrategyError("strategies and backtests currently run on daily bars only")
         try:
             market_spec.check_interval(market_spec.get_market(self.market).key, self.interval)
         except market_spec.MarketError as exc:

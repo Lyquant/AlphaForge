@@ -22,6 +22,7 @@ from backend.factors.engine.panel import Panel
 from backend.markets import accounting
 from backend.markets import rules as trading_rules
 from backend.markets import spec as market_spec
+from backend.markets.calendar import bar_label, session_index
 from backend.markets.rules import RuleSet, TradingRules
 from backend.strategies import signals
 from backend.strategies.spec import StrategyError, StrategySpec
@@ -178,21 +179,37 @@ def simulate(
     index = panel.index
     analysis_start = panel.analysis_start
     analysis_end = panel.analysis_end
+    # PENDING_DAYS is expressed in trading days; on an intraday panel one day
+    # is several bars, so an order keeps retrying for the same wall-clock span.
+    daily_bars = max(1, market_spec.periods_per_year(panel.market, "1d"))
+    pending_limit = max(
+        1,
+        PENDING_DAYS
+        * max(1, round(market_spec.periods_per_year(panel.market, panel.interval) / daily_bars)),
+    )
     rebalance = (
-        signals.rebalance_dates(index, spec.rebalance, start=analysis_start)
+        signals.rebalance_dates(
+            index,
+            spec.rebalance,
+            start=analysis_start,
+            market=panel.market,
+            interval=panel.interval,
+        )
         if target_provider is None
         else set()
     )
     slip = spec.cost_model.slippage_bps / 10_000.0
 
     cash = float(initial_cash)
-    market_rules = market_spec.get_market(spec.market)
     ruleset = rules or trading_rules.pure_ruleset(panel.market, list(panel.columns))
     allow_short = bool(spec.constraints.allow_short)
     holdings: dict[str, float] = {}
     avg_cost: dict[str, float] = {}
     delist_map = {str(code): pd.Timestamp(value) for code, value in (delist_dates or {}).items()}
     delisted: set[str] = set()
+    # Shares bought on the current trading day, for T+1 markets. On a daily
+    # panel this never binds; on an intraday panel it stops a same-day sell.
+    t1_state: dict = {"day": None, "qty": {}}
 
     rows: list[dict] = []
     trades: list[dict] = []
@@ -239,6 +256,9 @@ def simulate(
             mark_prices=_row(marks, previous),
             delisted=delisted,
             scope=scope,
+            market=panel.market,
+            interval=panel.interval,
+            t1_state=t1_state,
         )
         return moved
 
@@ -332,10 +352,10 @@ def simulate(
                 )
                 pending_reasons = reasons or {}
                 pending_bars = 0
-            if pending is not None and pending_bars <= PENDING_DAYS:
+            if pending is not None and pending_bars <= pending_limit:
                 turnover_today += run_orders(pending, stamp, previous)
                 pending_bars += 1
-                if pending_bars > PENDING_DAYS:
+                if pending_bars > pending_limit:
                     pending = None
 
         # A delisting is not a missing bar: the venue has said the instrument
@@ -462,7 +482,7 @@ def simulate(
         years=years,
         turnover=float(equity_frame["turnover"].sum()),
         avg_holdings=float(equity_frame["holdings"].mean()),
-        periods_per_year=market_rules.bars_per_year,
+        periods_per_year=market_spec.periods_per_year(panel.market, panel.interval),
     )
     return BacktestResult(
         equity=equity_frame,
@@ -592,6 +612,9 @@ def _execute(
     mark_prices: pd.Series | None = None,
     delisted: set[str] | None = None,
     scope: set[str] | None = None,
+    market: str = "cn_a",
+    interval: str = "1d",
+    t1_state: dict | None = None,
 ) -> tuple[float, float]:
     """Trade towards the pending signed targets at the open of ``stamp``.
 
@@ -602,6 +625,12 @@ def _execute(
     """
     reasons = reasons or {}
     delisted = delisted or set()
+    state = t1_state if t1_state is not None else {"day": None, "qty": {}}
+    session_day = session_index(pd.DatetimeIndex([stamp]), market, interval)[0].date()
+    if state.get("day") != session_day:
+        state["day"] = session_day
+        state["qty"] = {}
+    bought_today: dict[str, float] = state["qty"]
     prices = _row(open_px, stamp)
     marks = mark_prices if mark_prices is not None else prices
     summary = accounting.summarize(holdings, avg_cost, cash, marks, ruleset)
@@ -689,6 +718,16 @@ def _execute(
         if _flag(suspended, stamp, code):
             trades.append(_trade(stamp, code, side, quantity, price, 0.0, "skipped", "suspended"))
             return 0.0
+        if delta < 0 and rules.t_plus_one:
+            locked = float(bought_today.get(code, 0.0))
+            if locked > 0:
+                sellable = max(0.0, float(holdings.get(code, 0.0)) - locked)
+                quantity = min(quantity, rules.floor_qty(sellable))
+                if quantity <= 0:
+                    trades.append(
+                        _trade(stamp, code, side, abs(delta), price, 0.0, "skipped", "t+1 lock")
+                    )
+                    return 0.0
 
         factor_value = _factor_at(factor, stamp, code)
         up_limit = _adjusted_limit(limit_up_px, factor, stamp, code)
@@ -822,6 +861,8 @@ def _execute(
         else:
             holdings[code] = fill.quantity
             avg_cost[code] = fill.avg_cost
+        if delta > 0 and rules.t_plus_one and fill.position_effect in ("open", "add"):
+            bought_today[code] = bought_today.get(code, 0.0) + quantity
         turnover += notional / portfolio_value
         trades.append(
             _trade(
@@ -869,7 +910,7 @@ def _trade(
 ) -> dict:
     amount = (quantity * price) if _finite(price) else 0.0
     trade = {
-        "trade_date": stamp.strftime("%Y-%m-%d"),
+        "trade_date": bar_label(stamp),
         "symbol": code,
         "side": side,
         "shares": float(quantity),

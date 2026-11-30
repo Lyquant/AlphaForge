@@ -29,6 +29,7 @@ from backend.agent import skills as skill_store
 from backend.core import activity, db, jobs
 from backend.markets import instruments
 from backend.markets import spec as market_spec
+from backend.markets.calendar import bar_label
 from backend.strategies import service
 from backend.strategies import versions as version_store
 from backend.strategies.spec import StrategyError, StrategySpec
@@ -1710,7 +1711,7 @@ def analysis_handlers(
         returns = series.pct_change().dropna()
         if returns.empty:
             raise ToolError("not enough bars to compute returns")
-        bars_per_year = market_spec.get_market(key).bars_per_year
+        bars_per_year = market_spec.periods_per_year(key, interval)
         std = float(returns.std())
         sharpe = float(returns.mean() / std * math.sqrt(bars_per_year)) if std > 0 else None
         drawdown = series / series.cummax() - 1
@@ -1726,23 +1727,23 @@ def analysis_handlers(
             "symbol": code,
             "interval": interval,
             "window_bars": int(len(series)),
-            "first_date": series.index[0].strftime("%Y-%m-%d"),
-            "last_date": series.index[-1].strftime("%Y-%m-%d"),
+            "first_date": bar_label(series.index[0]),
+            "last_date": bar_label(series.index[-1]),
             "summary": {
                 "last_close": round(float(series.iloc[-1]), 6),
                 "total_return": round(float(series.iloc[-1] / series.iloc[0] - 1), 6),
                 "annualized_volatility": round(std * math.sqrt(bars_per_year), 6),
                 "sharpe": round(sharpe, 4) if sharpe is not None else None,
                 "max_drawdown": round(max_drawdown, 6),
-                "drawdown_peak": peak.strftime("%Y-%m-%d") if peak is not None else None,
-                "drawdown_trough": trough.strftime("%Y-%m-%d") if trough is not None else None,
+                "drawdown_peak": bar_label(peak) if peak is not None else None,
+                "drawdown_trough": bar_label(trough) if trough is not None else None,
                 "best_day": round(float(returns.max()), 6),
-                "best_day_date": returns.idxmax().strftime("%Y-%m-%d"),
+                "best_day_date": bar_label(returns.idxmax()),
                 "worst_day": round(float(returns.min()), 6),
-                "worst_day_date": returns.idxmin().strftime("%Y-%m-%d"),
+                "worst_day_date": bar_label(returns.idxmin()),
                 "return_quantiles": quantiles,
             },
-            "note": "Adjusted bars; annualization uses the market's bars_per_year.",
+            "note": "Adjusted bars; annualization uses the market's bars per year at this interval.",
         }
         compare = str(args.get("compare_symbol") or "").strip()
         if compare:

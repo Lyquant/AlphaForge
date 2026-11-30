@@ -100,12 +100,19 @@ def _validate(market: str, provider: str, interval: str, limit: int, lookback: i
         raise HistoryError(f"no historical provider for market '{market}'")
     if provider not in allowed:
         raise HistoryError(f"provider for {market} must be one of {list(allowed)}")
-    if interval != "1d":
-        raise HistoryError("historical feeds currently support 1d only")
+    try:
+        spec.check_interval(spec.get_market(market).key, interval)
+    except spec.MarketError as exc:
+        raise HistoryError(str(exc)) from exc
+    if interval != "1d" and spec.get_market(market).key == "cn_a":
+        raise HistoryError(
+            "A-share daily bars come from the Data module; intraday bars are fetched "
+            "on demand per symbol, not by a scheduled feed"
+        )
     if not 1 <= int(limit) <= MAX_SYMBOLS:
         raise HistoryError(f"symbol_limit must be between 1 and {MAX_SYMBOLS}")
-    if not 30 <= int(lookback) <= 3650:
-        raise HistoryError("lookback_days must be between 30 and 3650")
+    if not 1 <= int(lookback) <= 3650:
+        raise HistoryError("lookback_days must be between 1 and 3650")
 
 
 def create_feed(

@@ -24,6 +24,7 @@ from backend.factors.engine.processors import apply_processors
 from backend.factors.pools import PoolError, combine_pool_frames, pool_snapshot
 from backend.markets import bars as market_bars
 from backend.markets import rules as trading_rules
+from backend.markets.calendar import bar_label
 from backend.strategies import activity, code_runtime, signals, versions
 from backend.strategies.sandbox import CodeRuntimeError
 from backend.strategies.spec import StrategyError, StrategySpec
@@ -189,7 +190,7 @@ def _compile_cached(
             result = (
                 manifest,
                 [],
-                code_runtime.manifest_warnings(manifest, market),
+                code_runtime.manifest_warnings(manifest, market, interval),
             )
         except CodeRuntimeError as exc:
             errors = exc.issues or [
@@ -573,7 +574,7 @@ def _code_inputs(spec: StrategySpec) -> CodeInputs:
             inputs.fields |= set(fields(ast))
             inputs.lookback = max(inputs.lookback, lookback(ast))
         inputs.pools.append({"id": pool_id, "version": version, "snapshot": snapshot})
-    inputs.fields &= set(market_spec.available_fields(spec.market)) | {"close"}
+    inputs.fields &= set(market_spec.available_fields(spec.market, spec.interval)) | {"close"}
     return inputs
 
 
@@ -633,7 +634,7 @@ def load_code_panel(
 
     manifest = spec.manifest or {}
     symbols = [str(s) for s in manifest.get("universe") or [] if s]
-    available = set(market_spec.available_fields(spec.market))
+    available = set(market_spec.available_fields(spec.market, spec.interval))
     wanted = (set(manifest.get("fields") or ["close"]) | _CODE_FIELDS) & available
     wanted.add("close")
     if inputs is not None:
@@ -658,7 +659,7 @@ def load_benchmark(spec: StrategySpec, start, end) -> pd.Series | None:
     if not symbol:
         return None
     try:
-        return market_bars.index_close(spec.market, symbol, start, end)
+        return market_bars.index_close(spec.market, symbol, start, end, spec.interval)
     except Exception as exc:  # noqa: BLE001 - the benchmark is optional
         logger.warning("benchmark %s unavailable: %s", symbol, exc)
         return None
@@ -720,6 +721,8 @@ def _compute_code_signal(spec: StrategySpec, *, start=None, end=None, state=None
             warmup=int((spec.manifest or {}).get("warmup") or 0),
             start=panel.analysis_start,
             end=panel.analysis_end,
+            market=spec.market,
+            interval=panel.interval,
         )
         if state is not None:
             from dataclasses import replace
@@ -765,9 +768,17 @@ def is_rebalance_day(spec: StrategySpec, panel: Panel, day) -> bool:
             warmup=int((spec.manifest or {}).get("warmup") or 0),
             start=panel.analysis_start,
             end=panel.analysis_end,
+            market=spec.market,
+            interval=panel.interval,
         )
         return stamp in dates
-    anchors = signals.rebalance_dates(panel.index, spec.rebalance, start=panel.analysis_start)
+    anchors = signals.rebalance_dates(
+        panel.index,
+        spec.rebalance,
+        start=panel.analysis_start,
+        market=spec.market,
+        interval=panel.interval,
+    )
     return stamp in anchors
 
 
@@ -810,7 +821,7 @@ def compute_signal(
 
         from backend.markets import spec as market_spec
 
-        available = set(market_spec.available_fields(spec.market))
+        available = set(market_spec.available_fields(spec.market, spec.interval))
         wanted = (set(fields_needed or TRADING_FIELDS) | set(fields(ast))) & available
         wanted.add("close")
         panel = load_panel(
@@ -852,13 +863,13 @@ def preview_payload(result: SignalResult, top: int = 50) -> dict:
     last = weights.iloc[-1] if len(weights) else weights
     selected = last[last > 0].sort_values(ascending=False)
     return {
-        "dates": [d.strftime("%Y-%m-%d") for d in holdings],
+        "dates": [bar_label(d) for d in holdings],
         "holding_counts": [int(count) for count in counts.tolist()],
         "latest_holdings": [
             {"ts_code": code, "weight": float(weight)}
             for code, weight in selected.head(max(1, int(top))).items()
         ],
-        "latest_date": holdings[-1].strftime("%Y-%m-%d") if len(holdings) else None,
+        "latest_date": bar_label(holdings[-1]) if len(holdings) else None,
     }
 
 

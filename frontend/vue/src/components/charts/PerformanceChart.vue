@@ -42,7 +42,7 @@ function render() {
   }
 
   const rows = props.points.map((point: any) => ({
-    date: String(point.trade_date || point.date || '').slice(0, 10),
+    date: String(point.trade_date || point.date || '').slice(0, 16),
     equity: Number(point.equity) || 0,
   }))
   const dates = rows.map(row => row.date)

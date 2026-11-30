@@ -15,6 +15,17 @@ def _series(values) -> pd.Series:
     return pd.Series([v for v in values if v is not None and v == v], dtype=float)
 
 
+def _calendar_days(index: pd.Index, start: int, end: int) -> int:
+    """Inclusive calendar-day span between two positions of an equity curve."""
+    if end < start:
+        return 0
+    try:
+        span = index[end].normalize() - index[start].normalize()
+        return max(1, int(span.days) + 1)
+    except (AttributeError, TypeError):
+        return end - start + 1
+
+
 def drawdown_series(equity: pd.Series) -> pd.Series:
     """Drawdown from the running peak, as a negative fraction."""
     if equity.empty:
@@ -98,22 +109,37 @@ def compute_metrics(
     )
 
     drawdown = drawdown_series(equity)
+    # Durations are calendar days, not bars: on an intraday equity curve a
+    # 4-hour drawdown is not "24 days" just because it spans 24 bars.
     max_drawdown_days = 0
     recovery_days = 0
     if not drawdown.empty:
         underwater = (drawdown < 0).to_numpy()
-        run = 0
-        for flag in underwater:
-            run = run + 1 if flag else 0
-            max_drawdown_days = max(max_drawdown_days, run)
+        run_start: int | None = None
+        for position, flag in enumerate(underwater):
+            if flag and run_start is None:
+                run_start = position
+            elif not flag and run_start is not None:
+                max_drawdown_days = max(
+                    max_drawdown_days, _calendar_days(equity.index, run_start, position - 1)
+                )
+                run_start = None
+        if run_start is not None:
+            max_drawdown_days = max(
+                max_drawdown_days, _calendar_days(equity.index, run_start, len(equity) - 1)
+            )
         trough_pos = int(np.argmin(drawdown.to_numpy()))
         peak_value = float(equity.iloc[: trough_pos + 1].max()) if trough_pos >= 0 else 0.0
         if trough_pos >= 0 and trough_pos < len(equity) - 1:
             recovered = equity.iloc[trough_pos + 1 :]
             hit = recovered[recovered >= peak_value]
-            recovery_days = (
-                int(recovered.index.get_loc(hit.index[0]) + 1) if len(hit) else int(len(recovered))
+            recovery_start = trough_pos + 1
+            recovery_end = (
+                recovery_start + int(recovered.index.get_loc(hit.index[0]))
+                if len(hit)
+                else len(equity) - 1
             )
+            recovery_days = _calendar_days(equity.index, recovery_start, recovery_end)
     max_drawdown = float(drawdown.min()) if not drawdown.empty else 0.0
     calmar = float(cagr / abs(max_drawdown)) if max_drawdown < 0 else 0.0
 

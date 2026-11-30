@@ -11,7 +11,7 @@ from backend.factors.engine.panel import Panel
 from backend.strategies import code_runtime, sandbox
 from backend.strategies.sandbox import CodeRuntimeError, start_worker
 
-CODE = '''
+CODE = """
 def initialize(context):
     g.universe = ["600000.SH", "600001.SH"]
     context.set_universe(g.universe)
@@ -26,7 +26,7 @@ def handle_data(context, data):
             continue
         score = float(bars["close"].iloc[-1]) / float(bars["close"].iloc[0]) - 1
         order_target_percent(symbol, 0.5 if score > 0 else 0.0, reason="momentum")
-'''
+"""
 
 
 class _Spec:
@@ -138,9 +138,15 @@ def test_compile_manifest_rejects_a_missing_universe():
         code_runtime.compile_manifest(code)
 
 
-def test_compile_manifest_rejects_an_unsupported_interval():
+def test_compile_manifest_rejects_an_interval_the_market_does_not_serve():
     with pytest.raises(CodeRuntimeError):
-        code_runtime.compile_manifest(CODE, interval="5m")
+        # 4H is valid for crypto, not for the A-share session.
+        code_runtime.compile_manifest(CODE, interval="4H")
+
+
+def test_compile_manifest_accepts_an_intraday_interval():
+    manifest = code_runtime.compile_manifest(CODE, interval="5m")
+    assert manifest["frequency"] == "5m"
 
 
 # ── scheduling ─────────────────────────────────────────────────────────
@@ -153,9 +159,7 @@ def _business_days(start: str, end: str) -> pd.DatetimeIndex:
 def test_scheduled_dates_handle_data_runs_every_day_after_warmup():
     index = _business_days("2024-01-01", "2024-01-12")
     manifest = {"entrypoints": {"handle_data": True}, "schedules": []}
-    dates = code_runtime.scheduled_dates(
-        index, manifest, warmup=3, start=index[0], end=index[-1]
-    )
+    dates = code_runtime.scheduled_dates(index, manifest, warmup=3, start=index[0], end=index[-1])
     assert list(dates) == list(index[3:])
     assert all(names == ["handle_data"] for names in dates.values())
 
@@ -166,9 +170,7 @@ def test_scheduled_dates_weekly_falls_on_the_first_trading_day_on_or_after():
         "entrypoints": {"handle_data": False},
         "schedules": [{"kind": "weekly", "weekday": 2, "callback": "rebalance"}],
     }
-    dates = code_runtime.scheduled_dates(
-        index, manifest, warmup=0, start=index[0], end=index[-1]
-    )
+    dates = code_runtime.scheduled_dates(index, manifest, warmup=0, start=index[0], end=index[-1])
     assert len(dates) == 5
     for stamp in dates:
         assert stamp.weekday() >= 2 or stamp == index[0]
@@ -181,9 +183,7 @@ def test_scheduled_dates_monthly_falls_back_to_the_last_trading_day():
         "entrypoints": {"handle_data": False},
         "schedules": [{"kind": "monthly", "day": 31, "callback": "rebalance"}],
     }
-    dates = code_runtime.scheduled_dates(
-        index, manifest, warmup=0, start=index[0], end=index[-1]
-    )
+    dates = code_runtime.scheduled_dates(index, manifest, warmup=0, start=index[0], end=index[-1])
     assert list(dates) == [pd.Timestamp("2024-01-31"), pd.Timestamp("2024-02-29")]
 
 
@@ -216,14 +216,14 @@ def test_runtime_orders_against_real_positions():
 
 
 def test_runtime_rejects_targets_above_one():
-    code = '''
+    code = """
 def initialize(context):
     context.set_universe(["600000.SH", "600001.SH"])
 
 def handle_data(context, data):
     order_target_percent("600000.SH", 0.8)
     order_target_percent("600001.SH", 0.8)
-'''
+"""
     manifest = code_runtime.compile_manifest(code, market="cn_a", interval="1d")
     spec = _Spec(code)
     spec.manifest = manifest
@@ -246,7 +246,7 @@ def handle_data(context, data):
 
 
 def test_get_position_exposes_shares_and_market_value():
-    code = '''
+    code = """
 def initialize(context):
     context.set_universe(["600000.SH"])
 
@@ -254,7 +254,7 @@ def handle_data(context, data):
     position = get_position("600000.SH")
     print("shares", position.amount, "value", position.market_value)
     order_target_percent("600000.SH", 0.0, reason="checked")
-'''
+"""
     manifest = code_runtime.compile_manifest(code, market="cn_a", interval="1d")
     spec = _Spec(code)
     spec.manifest = manifest
@@ -277,7 +277,7 @@ def handle_data(context, data):
 
 
 def test_get_history_accepts_multiple_fields():
-    code = '''
+    code = """
 def initialize(context):
     context.set_universe(["600000.SH"])
 
@@ -285,7 +285,7 @@ def handle_data(context, data):
     bars = get_history(5, "1d", ["high", "low", "close"], "600000.SH")
     print("columns", ",".join(bars.columns))
     order_target_percent("600000.SH", 0.5, reason="multi")
-'''
+"""
     manifest = code_runtime.compile_manifest(code, market="cn_a", interval="1d")
     spec = _Spec(code)
     spec.manifest = manifest
@@ -330,7 +330,7 @@ def test_timeout_kills_a_runaway_strategy():
 # ── declared inputs: indicators, factors and pools ─────────────────────
 
 
-INPUT_CODE = '''
+INPUT_CODE = """
 def initialize(context):
     g.universe = ["600000.SH", "600001.SH"]
     context.set_universe(g.universe)
@@ -347,7 +347,7 @@ def handle_data(context, data):
         pool = context.pool("pool-demo", symbol)
         if len(macd) and len(factor) and len(pool):
             order_target_percent(symbol, 0.5, reason="all inputs")
-'''
+"""
 
 
 def test_manifest_records_input_declarations():
@@ -396,7 +396,7 @@ def test_indicator_factor_and_pool_helpers_slice_the_panel():
 
 
 def test_custom_indicator_formula_is_evaluated_in_the_child():
-    code = '''
+    code = """
 def initialize(context):
     context.set_universe(["600000.SH"])
     context.subscribe(frequency="1d", fields=["close"])
@@ -407,11 +407,9 @@ def handle_data(context, data):
     ma = get_indicator("custom:ma3", "600000.SH")
     if len(ma):
         order_target_percent("600000.SH", 0.5, reason="custom")
-'''
+"""
     panel = _panel(12)
-    runtime = code_runtime.CodeRuntime(
-        _Spec(code), panel, formulas={"custom:ma3": "MA(CLOSE,3)"}
-    )
+    runtime = code_runtime.CodeRuntime(_Spec(code), panel, formulas={"custom:ma3": "MA(CLOSE,3)"})
     try:
         state = code_runtime.PortfolioState(
             signal_date=panel.index[-1],
@@ -430,7 +428,7 @@ def handle_data(context, data):
 
 
 def test_undeclared_input_returns_empty_without_stopping_the_run():
-    code = '''
+    code = """
 def initialize(context):
     context.set_universe(["600000.SH"])
     context.subscribe(frequency="1d", fields=["close"])
@@ -440,7 +438,7 @@ def handle_data(context, data):
     macd = get_indicator("macd", "600000.SH")
     if len(macd) == 0:
         order_target_percent("600000.SH", 0.0, reason="no_indicator")
-'''
+"""
     panel = _panel(12)
     spec = _Spec(code)
     spec.manifest = {"universe": ["600000.SH"]}
@@ -463,7 +461,7 @@ def handle_data(context, data):
 
 
 def test_get_history_without_symbol_returns_the_universe():
-    code = '''
+    code = """
 def initialize(context):
     context.set_universe(["600000.SH", "600001.SH"])
     context.subscribe(frequency="1d", fields=["close"])
@@ -473,7 +471,7 @@ def initialize(context):
 def handle_data(context, data):
     bars = get_history(3, "1d", "close")
     order_target_percent("600000.SH", 1.0, reason="cols=%d rows=%d" % (len(bars.columns), len(bars)))
-'''
+"""
     panel = _panel(12)
     spec = _Spec(code)
     spec.manifest = {"universe": ["600000.SH", "600001.SH"]}

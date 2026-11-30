@@ -37,7 +37,7 @@ const view = ref<'equity' | 'monthly' | 'rolling'>('equity')
 const rows = computed(() =>
   (props.points || [])
     .map(point => ({
-      date: String(point.trade_date || point.date || '').slice(0, 10),
+      date: String(point.trade_date || point.date || '').slice(0, 16),
       equity: Number(point.equity ?? point.value ?? 0),
       drawdown: Number(point.drawdown ?? 0),
     }))

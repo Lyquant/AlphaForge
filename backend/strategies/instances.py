@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 from backend.core import bindings
 from backend.core.db import execute, execute_one, query, transaction
+from backend.markets import spec as market_spec
 from backend.strategies import service as strategy_service
 from backend.strategies import versions
 from backend.strategies.spec import StrategyError, StrategySpec
@@ -25,6 +26,12 @@ logger = logging.getLogger(__name__)
 STATUSES = ("running", "paused", "stopped")
 MODES = ("paper", "signal")
 DEFAULT_SCHEDULE = "18:30"
+# Auto-trading runs on a weekday schedule and the order tables key fills by
+# date, so an intraday instance can be created and backtested but not started.
+INTRADAY_PAPER_MESSAGE = (
+    "paper trading is scheduled on daily bars; an intraday strategy can be "
+    "backtested, but not auto-traded yet"
+)
 
 
 class InstanceError(ValueError):
@@ -45,9 +52,7 @@ def next_schedule_at(
     """Next weekday occurrence of HH:MM, in local time."""
     now = (after or datetime.now().astimezone()).astimezone()
     target = _parse_schedule(schedule_time)
-    candidate = now.replace(
-        hour=target.hour, minute=target.minute, second=0, microsecond=0
-    )
+    candidate = now.replace(hour=target.hour, minute=target.minute, second=0, microsecond=0)
     if candidate <= now:
         candidate += timedelta(days=1)
     while candidate.weekday() >= 5:
@@ -77,12 +82,16 @@ def create(
     source = strategy_service.get_strategy(source_id)
     if not source:
         raise InstanceError(f"unknown strategy source '{source_id}'")
-    if interval != "1d":
-        raise InstanceError("strategy instances currently run on daily bars only")
+    try:
+        market_spec.check_interval(market_spec.get_market(market).key, interval)
+    except market_spec.MarketError as exc:
+        raise InstanceError(str(exc)) from exc
     if execution_mode not in MODES:
         raise InstanceError(f"execution_mode must be one of {list(MODES)}")
     if status not in STATUSES:
         raise InstanceError(f"status must be one of {list(STATUSES)}")
+    if status == "running" and interval != "1d":
+        raise InstanceError(INTRADAY_PAPER_MESSAGE)
     if status == "running" and execution_mode == "paper" and not account_id:
         raise InstanceError("bind a paper account before starting this instance")
     version = int(source_version or latest_source_version(source_id))
@@ -94,8 +103,7 @@ def create(
             raise InstanceError(f"unknown account '{account_id}'")
         if str(account.get("instance_id") or ""):
             raise InstanceError(
-                f"account '{account_id}' is already attached to instance "
-                f"'{account['instance_id']}'"
+                f"account '{account_id}' is already attached to instance '{account['instance_id']}'"
             )
         existing = bindings.instance_for_account(account_id)
         if existing:
@@ -131,9 +139,7 @@ def create(
 
 
 def get(instance_id: str) -> dict | None:
-    return execute_one(
-        "SELECT * FROM strategy_instances WHERE instance_id=%s", (instance_id,)
-    )
+    return execute_one("SELECT * FROM strategy_instances WHERE instance_id=%s", (instance_id,))
 
 
 def list_instances(
@@ -162,8 +168,7 @@ def list_instances(
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     params.extend([max(1, min(500, int(limit))), max(0, int(offset))])
     return query(
-        "SELECT * FROM strategy_instances" + where
-        + " ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        "SELECT * FROM strategy_instances" + where + " ORDER BY created_at DESC LIMIT %s OFFSET %s",
         tuple(params),
     )
 
@@ -184,6 +189,16 @@ def update(instance_id: str, **fields) -> dict | None:
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
         return get(instance_id)
+    current = get(instance_id) or {}
+    merged = {**current, **values}
+    try:
+        market_spec.check_interval(
+            market_spec.get_market(merged.get("market")).key, merged.get("interval") or "1d"
+        )
+    except market_spec.MarketError as exc:
+        raise InstanceError(str(exc)) from exc
+    if merged.get("status") == "running" and str(merged.get("interval") or "1d") != "1d":
+        raise InstanceError(INTRADAY_PAPER_MESSAGE)
     assignments = []
     params: list = []
     for key, value in values.items():
@@ -200,9 +215,7 @@ def update(instance_id: str, **fields) -> dict | None:
 
 def delete(instance_id: str) -> bool:
     with transaction():
-        deleted = execute(
-            "DELETE FROM strategy_instances WHERE instance_id=%s", (instance_id,)
-        ) > 0
+        deleted = execute("DELETE FROM strategy_instances WHERE instance_id=%s", (instance_id,)) > 0
         if deleted:
             bindings.detach_account(instance_id)
     return deleted
@@ -215,6 +228,8 @@ def set_status(instance_id: str, status: str) -> dict:
     if not instance:
         raise InstanceError(f"unknown instance '{instance_id}'")
     if status == "running":
+        if str(instance.get("interval") or "1d") != "1d":
+            raise InstanceError(INTRADAY_PAPER_MESSAGE)
         account_id = str(instance.get("account_id") or "")
         if not account_id:
             raise InstanceError("bind a paper account before starting this instance")
@@ -222,9 +237,7 @@ def set_status(instance_id: str, status: str) -> dict:
         if not account:
             raise InstanceError(f"the attached account '{account_id}' no longer exists")
         if account["status"] != "active":
-            raise InstanceError(
-                f"account '{account_id}' is {account['status']}; resume it first"
-            )
+            raise InstanceError(f"account '{account_id}' is {account['status']}; resume it first")
     schedule = str((instance.get("config") or {}).get("schedule_time") or DEFAULT_SCHEDULE)
     next_run = next_schedule_at(schedule) if status == "running" else None
     row = execute_one(
