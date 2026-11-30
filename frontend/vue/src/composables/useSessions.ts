@@ -36,7 +36,7 @@ export interface SessionGroup {
 const DETAIL_LABELS: Record<string, string> = {
   overview: 'Overview',
   backtest: 'Backtests',
-  code: 'Source & versions',
+  code: 'Source code',
   instances: 'Deployments',
   logs: 'Activity',
 }

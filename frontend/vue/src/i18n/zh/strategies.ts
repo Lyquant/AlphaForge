@@ -267,7 +267,7 @@ Object.assign(zh, {
   'No strategies match these filters.': '没有符合筛选条件的策略。',
   "Strategy library": "策略库",
   "Source & editor": "源码与编辑器",
-  "Source & versions": "源码与版本",
+  "Source code": "源码",
   "Parameter sweeps": "参数扫描",
   "Deployments": "部署",
   "Activity": "动态",
@@ -305,7 +305,7 @@ Object.assign(zh, {
   'Latest backtest': '最近回测',
   'Context': '上下文',
   'Backtests': '回测',
-  'Source & versions': '源码与版本',
+  'Source code': '源码',
   'Deployments': '部署',
   'Activity': '动态',
   'Save the script first — Validate runs the saved source, not the editor.':

@@ -143,7 +143,7 @@ const openTabs = ref<DetailTab[]>([
 const TAB_LABELS: Record<DetailTab, string> = {
   overview: 'Overview',
   backtest: 'Backtests',
-  code: 'Source & versions',
+  code: 'Source code',
   instances: 'Deployments',
 }
 

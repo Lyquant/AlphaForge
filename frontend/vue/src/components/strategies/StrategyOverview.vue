@@ -336,7 +336,7 @@ function inputsLabel(manifest: any): string {
 
       <div class="pane entry-pane">
         <button class="entry" @click="emit('tab', 'code')">
-          <span class="entry-label">{{ t('Source & versions') }}</span>
+          <span class="entry-label">{{ t('Source code') }}</span>
           <span class="entry-meta sub">
             <template v-if="versions.length">v{{ versions[0].version }}</template>
             <template v-else>{{ t('No versions yet.') }}</template>
