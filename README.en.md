@@ -2,6 +2,8 @@
 
 **A multi-market factor research and registry platform.** AlphaForge is the single place where factors from several in-house mining projects (Qlib, AlphaGPT, AlphaGen, …) are registered, computed, backtested and traded.
 
+Build log: [docs/devlog](docs/devlog/README.md).
+
 A-shares are the default market and have the most complete data; US equities, forex, metals and futures are supported through the same interfaces. Crypto and HK are declared but waiting on data providers.
 
 ## Why a registry
