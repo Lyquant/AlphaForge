@@ -1323,15 +1323,6 @@ defineExpose({
               >⋯</button>
               <div v-if="headMenu" class="artifact-menu-backdrop" @click="headMenu = false"></div>
               <div v-if="headMenu" class="artifact-menu">
-                <button @click="headMenu = false; openTab('backtest')">
-                  {{ t('Backtests') }}
-                </button>
-                <button @click="headMenu = false; openTab('code')">
-                  {{ t('Source & versions') }}
-                </button>
-                <button @click="headMenu = false; openTab('instances')">
-                  {{ t('Deployments') }}
-                </button>
                 <button :disabled="previewing" @click="headMenu = false; runPreview()">
                   {{ previewing ? t('Evaluating…') : t('Preview holdings') }}
                 </button>
