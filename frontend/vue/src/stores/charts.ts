@@ -24,20 +24,23 @@ function text(value: unknown, fallback = '') {
   return typeof value === 'string' ? value : fallback
 }
 
+function normalize(raw: any): { tabs: ChartTab[]; activeId: string } {
+  const rows = Array.isArray(raw?.tabs) ? raw.tabs : []
+  const tabs = rows
+    .filter((row: any) => row && typeof row.id === 'string' && row.id)
+    .map((row: any) => ({
+      id: row.id,
+      market: text(row.market, 'cn_a'),
+      symbol: text(row.symbol),
+      interval: text(row.interval, '1d'),
+    }))
+    .slice(0, MAX_TABS)
+  return { tabs, activeId: text(raw?.activeId) }
+}
+
 function read(): { tabs: ChartTab[]; activeId: string } {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
-    const rows = Array.isArray(raw?.tabs) ? raw.tabs : []
-    const tabs = rows
-      .filter((row: any) => row && typeof row.id === 'string' && row.id)
-      .map((row: any) => ({
-        id: row.id,
-        market: text(row.market, 'cn_a'),
-        symbol: text(row.symbol),
-        interval: text(row.interval, '1d'),
-      }))
-      .slice(0, MAX_TABS)
-    return { tabs, activeId: text(raw?.activeId) }
+    return normalize(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'))
   } catch {
     return { tabs: [], activeId: '' }
   }
@@ -75,6 +78,21 @@ export const useChartsStore = defineStore('charts', () => {
   }
 
   const activeTab = computed(() => tabs.value.find(tab => tab.id === activeId.value) || null)
+
+  function snapshot() {
+    return { tabs: tabs.value, activeId: activeId.value }
+  }
+
+  function hydrate(value: any) {
+    if (!value || typeof value !== 'object') return
+    const stored = normalize(value)
+    loaded = true
+    tabs.value = stored.tabs
+    activeId.value = stored.tabs.some(tab => tab.id === stored.activeId)
+      ? stored.activeId
+      : (stored.tabs[0]?.id || '')
+    persist()
+  }
 
   function create(seed: Partial<ChartTab> = {}): ChartTab {
     const market = seed.market || activeTab.value?.market || 'cn_a'
@@ -132,6 +150,8 @@ export const useChartsStore = defineStore('charts', () => {
     activeId,
     activeTab,
     init,
+    snapshot,
+    hydrate,
     create,
     createDefault,
     findChart,

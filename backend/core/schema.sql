@@ -2068,3 +2068,12 @@ UPDATE rebalance_plans p
   FROM trade_accounts a
   JOIN trade_accounts_view v ON v.account_id = a.account_id
  WHERE p.account_id = a.account_id AND p.connection_id = '';
+-- The workspace follows the project, not the browser: the open strategy/chart
+-- sessions are shared by the web app and a desktop shell. `rev` makes a write
+-- conditional so two windows cannot silently overwrite each other.
+CREATE TABLE IF NOT EXISTS workspace_state (
+    project_name TEXT PRIMARY KEY,
+    state        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    rev          BIGINT NOT NULL DEFAULT 1,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -1,0 +1,14 @@
+{
+  "name": "alphaforge-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thin macOS shell around the AlphaForge web app",
+  "main": "main.js",
+  "scripts": {
+    "dev": "electron .",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^44.9.3"
+  }
+}

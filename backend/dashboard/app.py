@@ -239,6 +239,10 @@ app = FastAPI(
 _allowed_origins = [
     "http://localhost:3001",
     "http://127.0.0.1:3001",
+    # Desktop shells: Tauri serves from a custom scheme, Electron from its own
+    # window origin. The browser keeps the two dev origins above.
+    "tauri://localhost",
+    "https://tauri.localhost",
 ]
 if dev_origin := os.getenv("CORS_ORIGIN"):
     _allowed_origins.append(dev_origin)

@@ -20,6 +20,11 @@ AlphaForge 的左侧一级菜单按 **QuantDinger 的功能划分** 来组织：
 | Trading | Operations、Instances、Orders、Plans、Activity、Accounts | 已实现（模拟盘） | `backend/trading/` | `/api/trading` |
 | Settings | **General（界面语言 English / 中文）**、Factor defaults、Data（含 Data quality）、**Assistant（Agent 定义 / 模型服务 / 技能 / 知识库 / 调度 / 用量 / 通用）**、Connections、Jobs（All tasks / Job batches）、System & Health；入口是左侧栏底部齿轮 | 已实现 | `backend/system/`、`backend/datafeed/`、`backend/core/`、`backend/agent/` | `/api/system`、`/api/data`、`/api/jobs`、`/api/agent` |
 
+**工作区状态在服务端**：打开的策略/图表会话是一条项目级记录（`workspace_state`，`rev` 乐观写），
+`GET|PUT /api/system/workspace`，`composables/useWorkspaceSync.ts` 负责读写，localStorage 只当启动缓存；
+web 与桌面壳共享同一份会话列表，写输的一方按 `rev` 重读而不是覆盖。`/api/system/info` 附带
+`api_version`（schema 版本，当前 33）与 `min_client_version`，供客户端做版本门禁。
+
 外壳是标准三列：248px 左侧栏（模块菜单 + **会话列表**）+ **中间抽屉** + 内容区。侧边栏顶部是
 模块菜单（图标 + 文字，Settings 常驻底部），菜单下面是**会话管理**：每个打开的策略工作台和每个
 图表都是一条会话，按 Strategies / Charts 分组列出（标题 + 内页或 market · interval、Agent 圆点、
