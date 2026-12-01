@@ -13,6 +13,7 @@ and re-reads.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 from backend.core.db import execute, execute_one, transaction
 
@@ -39,7 +40,7 @@ def get_workspace(project: str) -> dict:
     return {
         "state": row.get("state") or {},
         "rev": int(row.get("rev") or 0),
-        "updated_at": updated.isoformat() if hasattr(updated, "isoformat") else updated,
+        "updated_at": updated.isoformat() if isinstance(updated, datetime) else updated,
     }
 
 
