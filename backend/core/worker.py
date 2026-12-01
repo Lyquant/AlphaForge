@@ -45,6 +45,8 @@ HANDLER_SPECS: dict[str, tuple[str, str]] = {
     "plan_execute": ("backend.trading.runtime", "run_plan_job"),
     "agent_turn": ("backend.agent.assistant", "run_turn_job"),
     "agent_reindex": ("backend.agent.embeddings", "run_reindex_job"),
+    "agent_reflect": ("backend.agent.learning", "run_reflect_job"),
+    "agent_task_tick": ("backend.agent.tasks", "run_tick_job"),
 }
 
 ALL_TYPES = tuple(HANDLER_SPECS)

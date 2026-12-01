@@ -416,7 +416,7 @@ def test_the_catalog_matches_the_tool_builders():
     memory_names = set(catalog.memory_tools())
     skill_names = set(catalog.skill_tools())
     web_names = {"web_search", "fetch_url"}
-    shared_data = {"analyze_series", "search_knowledge"}
+    shared_data = {"analyze_series", "search_knowledge", "search_sessions"}
     extra = memory_names | skill_names | web_names | shared_data
     assert set(catalog.names("strategy")) - extra == strategy_specs | code_specs
     assert set(catalog.names("chart")) - extra == chart_specs
@@ -436,9 +436,14 @@ def test_resolve_tools_respects_the_definition_and_keeps_memory():
         "remember",
         "recall",
         "forget",
+        "propose_skill",
     ]
     without_memory = dict(agent, memory_enabled=False)
-    assert definitions.resolve_tools(without_memory, "strategy") == ["get_strategy", "run_backtest"]
+    assert definitions.resolve_tools(without_memory, "strategy") == [
+        "get_strategy",
+        "run_backtest",
+        "propose_skill",
+    ]
 
 
 def test_model_profiles_reflect_their_own_key(monkeypatch):
@@ -662,7 +667,9 @@ def test_code_handlers_read_the_strategy_context():
     contract = handlers["read_contract"]({})
     assert "entrypoints" in contract
     templates = handlers["list_templates"]({})["templates"]
-    assert templates and templates[0]["code"]
+    assert templates and "code" not in templates[0]
+    full = handlers["list_templates"]({"key": templates[0]["key"]})["template"]
+    assert full["code"]
     checked = handlers["check_code"]({"code": "def handle_data(context, data):\n    pass\n"})
     assert "findings" in checked and "valid" in checked
 

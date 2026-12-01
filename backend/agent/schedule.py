@@ -43,25 +43,30 @@ def list_triggers(project: str) -> list[dict]:
 
 
 def save_trigger(project: str, payload: dict, trigger_id: str = "") -> dict:
-    key = str(trigger_id or payload.get("trigger_id") or "").strip() or _trigger_id()
-    scope = str(payload.get("scope") or "").strip()
+    trigger_key = str(trigger_id or payload.get("trigger_id") or "").strip() or _trigger_id()
+    raw_scope = str(payload.get("scope") or "").strip()
     prompt = str(payload.get("prompt") or "").strip()
-    if not scope:
+    if not raw_scope:
         raise ValueError("scope is required")
     if not prompt:
         raise ValueError("prompt is required")
-    kind, parts = assistant.parse_scope(scope)
+    interval = str(payload.get("interval") or "1d")
+    kind, parts = assistant.parse_scope(raw_scope)
     if kind == "strategy":
         if not parts or not service.get_strategy(parts[0]):
             raise ValueError(f"unknown strategy '{parts[0] if parts else ''}'")
+        scope = assistant.strategy_scope(parts[0])
+        interval = "1d"
     elif kind == "chart":
         if len(parts) < 2:
             raise ValueError("chart scope must be chart:<market>:<symbol>")
         try:
-            key = market_spec.get_market(parts[0]).key
-            market_spec.normalize_symbol(key, parts[1])
+            market_key = market_spec.get_market(parts[0]).key
+            symbol = market_spec.normalize_symbol(market_key, parts[1])
+            market_spec.check_interval(market_key, interval)
         except market_spec.MarketError as exc:
             raise ValueError(str(exc)) from exc
+        scope = assistant.chart_scope(market_key, symbol)
     else:
         raise ValueError("scope must start with strategy: or chart:")
     every = max(
@@ -71,15 +76,22 @@ def save_trigger(project: str, payload: dict, trigger_id: str = "") -> dict:
     row = db.execute_one(
         """
         INSERT INTO agent_triggers
-            (trigger_id, project, scope, prompt, every_minutes, model_key, enabled,
+            (trigger_id, project, scope, prompt, every_minutes, model_key, interval, enabled,
              next_run_at, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
         ON CONFLICT (trigger_id) DO UPDATE SET
             scope = EXCLUDED.scope,
             prompt = EXCLUDED.prompt,
             every_minutes = EXCLUDED.every_minutes,
             model_key = EXCLUDED.model_key,
+            interval = EXCLUDED.interval,
             enabled = EXCLUDED.enabled,
+            thread_id = CASE
+                WHEN agent_triggers.scope = EXCLUDED.scope
+                 AND agent_triggers.interval = EXCLUDED.interval
+                THEN agent_triggers.thread_id
+                ELSE ''
+            END,
             next_run_at = CASE
                 WHEN agent_triggers.enabled = FALSE AND EXCLUDED.enabled THEN NOW()
                 ELSE agent_triggers.next_run_at
@@ -88,12 +100,13 @@ def save_trigger(project: str, payload: dict, trigger_id: str = "") -> dict:
         RETURNING *
         """,
         (
-            key,
+            trigger_key,
             project,
             scope[:200],
             prompt[:4000],
             every,
             str(payload.get("model_key") or "")[:120],
+            interval,
             bool(payload.get("enabled", True)),
         ),
     )
@@ -110,10 +123,10 @@ def delete_trigger(project: str, trigger_id: str) -> bool:
     )
 
 
-def _scope_params(scope: str) -> dict:
+def _scope_params(scope: str, interval: str = "1d") -> dict:
     kind, parts = assistant.parse_scope(scope)
     if kind == "chart" and len(parts) >= 2:
-        return {"market": parts[0], "symbol": parts[1], "interval": "1d"}
+        return {"market": parts[0], "symbol": parts[1], "interval": interval or "1d"}
     if kind == "strategy" and parts:
         return {"strategy_id": parts[0], "label": parts[0]}
     return {}
@@ -123,12 +136,29 @@ def run_trigger(row: dict) -> dict | None:
     project = str(row.get("project") or "")
     scope = str(row.get("scope") or "")
     prompt = str(row.get("prompt") or "")
-    params = _scope_params(scope)
+    params = _scope_params(scope, str(row.get("interval") or "1d"))
     thread_id = str(row.get("thread_id") or "")
     if thread_id:
         thread = assistant.get_thread(thread_id)
-        if not thread or str(thread.get("project")) != project:
+        if (
+            not thread
+            or str(thread.get("project")) != project
+            or str(thread.get("scope")) != scope
+            or thread.get("archived")
+        ):
             thread_id = ""
+
+    def start(thread: str) -> dict:
+        return assistant.create_turn(
+            scope=scope,
+            project=project,
+            prompt=prompt,
+            thread_id=thread,
+            model_key=str(row.get("model_key") or ""),
+            scheduled=True,
+            **params,
+        )
+
     if not thread_id:
         thread_id = assistant.ensure_thread(
             scope,
@@ -141,17 +171,22 @@ def run_trigger(row: dict) -> dict | None:
             (thread_id, row["trigger_id"]),
         )
     try:
-        created = assistant.create_turn(
-            scope=scope,
-            project=project,
-            prompt=prompt,
-            thread_id=thread_id,
-            model_key=str(row.get("model_key") or ""),
-            scheduled=True,
-            **params,
-        )
+        created = start(thread_id)
     except assistant.TurnBusy:
         return None
+    except ValueError:
+        # The session was archived or its scope changed under the trigger.
+        thread_id = assistant.ensure_thread(
+            scope,
+            str(params.get("strategy_id") or ""),
+            project,
+            f"Scheduled: {prompt[:40]}",
+        )
+        db.execute(
+            "UPDATE agent_triggers SET thread_id=%s WHERE trigger_id=%s",
+            (thread_id, row["trigger_id"]),
+        )
+        created = start(thread_id)
     if scope.startswith("strategy:") and params.get("strategy_id"):
         with suppress(Exception):
             activity.notify(

@@ -74,6 +74,8 @@ def concurrency_limits() -> dict[str, int]:
         "strategy_preview": int(os.getenv("JOB_CONCURRENCY_PREVIEW", "2")),
         "agent_turn": int(os.getenv("JOB_CONCURRENCY_AGENT", "2")),
         "agent_reindex": int(os.getenv("JOB_CONCURRENCY_REINDEX", "1")),
+        "agent_reflect": int(os.getenv("JOB_CONCURRENCY_REFLECT", "2")),
+        "agent_task_tick": int(os.getenv("JOB_CONCURRENCY_TASK", "2")),
     }
     limits["default"] = default
     return limits

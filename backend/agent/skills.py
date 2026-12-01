@@ -47,9 +47,10 @@ House style
 
 Before saving
 1. read_contract() when unsure about a context method.
-2. list_templates() and start from one when it fits.
+2. list_templates(key=…) and start from one when it fits.
 3. check_code(code) — fix every error; keep a warning only if you say why.
-4. save_source(code=...) — it compiles again and refuses on errors.
+4. For an existing file, read_source() in chunks; prefer edit_source() with
+   exact old→new replacements over rewriting the whole file with save_source.
 
 Common failures
 - "defines neither handle_data nor a scheduled callback" → add handle_data or
@@ -118,7 +119,14 @@ Always cite run_id and source_version.""",
     },
 }
 
-_COLUMNS = ("skill_key", "name", "description", "scope_kind", "content", "enabled")
+_COLUMNS = ("skill_key", "name", "description", "scope_kind", "content", "enabled", "deleted")
+
+
+def _has_any() -> bool:
+    try:
+        return bool(db.query("SELECT 1 AS present FROM agent_skills LIMIT 1"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def ensure_seeded() -> None:
@@ -146,23 +154,30 @@ def ensure_seeded() -> None:
 
 def list_all() -> list[dict]:
     try:
-        rows = db.query("SELECT * FROM agent_skills ORDER BY scope_kind, skill_key")
+        rows = db.query(
+            "SELECT * FROM agent_skills WHERE NOT deleted ORDER BY scope_kind, skill_key"
+        )
     except Exception:  # noqa: BLE001
         rows = []
-    known = {row["skill_key"] for row in rows}
-    for key, skill in DEFAULT_SKILLS.items():
-        if key not in known:
-            rows.append({**skill, "default": True, "updated_at": None})
-    return rows
+    if rows:
+        return rows
+    if _has_any():
+        # Every row was intentionally removed; do not resurrect the defaults.
+        return []
+    return [{**skill, "default": True, "updated_at": None} for skill in DEFAULT_SKILLS.values()]
 
 
 def get(skill_key: str) -> dict | None:
     try:
-        rows = db.query("SELECT * FROM agent_skills WHERE skill_key=%s", (skill_key,))
+        rows = db.query(
+            "SELECT * FROM agent_skills WHERE skill_key=%s AND NOT deleted", (skill_key,)
+        )
     except Exception:  # noqa: BLE001
         return None
     if rows:
         return rows[0]
+    if _has_any():
+        return None
     return DEFAULT_SKILLS.get(skill_key)
 
 
@@ -180,14 +195,15 @@ def save(skill_key: str, payload: dict) -> dict:
     row = db.execute_one(
         """
         INSERT INTO agent_skills
-            (skill_key, name, description, scope_kind, content, enabled, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s, NOW())
+            (skill_key, name, description, scope_kind, content, enabled, deleted, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, FALSE, NOW())
         ON CONFLICT (skill_key) DO UPDATE SET
             name = EXCLUDED.name,
             description = EXCLUDED.description,
             scope_kind = EXCLUDED.scope_kind,
             content = EXCLUDED.content,
             enabled = EXCLUDED.enabled,
+            deleted = FALSE,
             updated_at = NOW()
         RETURNING *
         """,
@@ -197,7 +213,15 @@ def save(skill_key: str, payload: dict) -> dict:
 
 
 def remove(skill_key: str) -> bool:
-    return db.execute("DELETE FROM agent_skills WHERE skill_key=%s", (skill_key,)) > 0
+    """Delete a skill without letting the next startup seed it back."""
+    return (
+        db.execute(
+            "UPDATE agent_skills SET deleted=TRUE, enabled=FALSE, updated_at=NOW() "
+            "WHERE skill_key=%s AND NOT deleted",
+            (skill_key,),
+        )
+        > 0
+    )
 
 
 def for_agent(agent: dict, kind: str) -> list[dict]:

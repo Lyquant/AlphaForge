@@ -99,15 +99,30 @@ DEFAULT_CREDENTIAL_ENV = {
 
 PROVIDERS = tuple(PROVIDER_CATALOG)
 
-DEFAULT_MAX_TOKENS = 2048
+DEFAULT_MAX_TOKENS = 8192
 DEFAULT_MAX_STEPS = 16
 DEFAULT_TURN_TIMEOUT = 600
 DEFAULT_MONTHLY_TOKEN_BUDGET = 0
+CREDENTIAL_ENV_PREFIXES = (
+    "AGENT_",
+    "DEEPSEEK_",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "OPENROUTER_",
+    "MOONSHOT_",
+    "DASHSCOPE_",
+    "ZHIPU_",
+    "OPENCODE_",
+    "OLLAMA_",
+    "TAVILY_",
+    "BRAVE_",
+)
 
 # Per-1M-token prices (USD). A profile can override them; the table only keeps
 # the usage report meaningful when nobody configured a price.
 MODEL_PRICES: tuple[tuple[str, float, float], ...] = (
     ("deepseek-reasoner", 0.55, 2.19),
+    ("deepseek-v4", 0.55, 2.19),
     ("deepseek", 0.27, 1.10),
     ("gpt-4o-mini", 0.15, 0.60),
     ("gpt-4o", 2.50, 10.00),
@@ -211,6 +226,8 @@ def validate_base_url(provider: str, url: str) -> str:
         raise ValueError("base_url must be http or https")
     if not parsed.hostname:
         raise ValueError("base_url has no host")
+    if parsed.username or parsed.password:
+        raise ValueError("base_url must not embed credentials; name a credential_env instead")
     local_ok = provider in ("ollama", "opencode-go", "custom")
     if not local_ok:
         if parsed.scheme != "https":
@@ -221,6 +238,27 @@ def validate_base_url(provider: str, url: str) -> str:
         allow = os.getenv("AGENT_ALLOW_PLAIN_HTTP_BASE_URL", "").strip().lower()
         if allow not in ("1", "true", "yes"):
             raise ValueError("a public base_url must use https")
+    return value
+
+
+def validate_credential_env(name: str) -> str:
+    """Only assistant/provider credential variables may be read as a key.
+
+    A profile names the environment variable it uses; without this guard any
+    write-scoped token could point a model at DATABASE_URL (or another secret)
+    and make the server send it as a Bearer token.
+    """
+    value = str(name or "").strip()
+    if not value:
+        return ""
+    import re
+
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", value):
+        raise ValueError("credential_env must be an upper-case environment variable name")
+    if not any(value.startswith(prefix) for prefix in CREDENTIAL_ENV_PREFIXES):
+        raise ValueError(
+            "credential_env must start with " + ", ".join(CREDENTIAL_ENV_PREFIXES)
+        )
     return value
 
 
@@ -354,7 +392,7 @@ def _decorate_model(entry: dict, row: dict) -> dict:
     provider = str(row.get("provider") or "")
     model = str(row.get("model") or entry.get("model") or "")
     entry["configured"] = bool(
-        _api_key(str(row.get("credential_env") or ""), provider)
+        _api_key(str(row.get("credential_env") or ""), provider, allow_fallback=False)
     ) or not requires_key(provider)
     entry["requires_key"] = requires_key(provider)
     explicit_window = int(row.get("context_window") or 0)
@@ -394,6 +432,7 @@ def save_model(model_key: str, payload: dict) -> dict:
     key = str(model_key or "").strip()
     if not key:
         raise ValueError("model key is required")
+    existing = get_model(key) or {}
     provider = str(payload.get("provider") or "deepseek").strip().lower()
     if provider not in PROVIDERS:
         raise ValueError(f"provider must be one of {list(PROVIDERS)}")
@@ -402,6 +441,20 @@ def save_model(model_key: str, payload: dict) -> dict:
     context_window = max(0, min(2_000_000, _int(payload.get("context_window"), 0)))
     price_in = max(0.0, float(payload.get("price_in") or 0))
     price_out = max(0.0, float(payload.get("price_out") or 0))
+    credential_env = str(payload.get("credential_env") or "").strip()
+    if credential_env:
+        credential_env = validate_credential_env(credential_env)
+    else:
+        credential_env = str(
+            existing.get("credential_env") or DEFAULT_CREDENTIAL_ENV.get(provider, "")
+        ).strip()
+    raw_effort = payload.get("reasoning_effort")
+    if raw_effort is None:
+        effort = str(existing.get("reasoning_effort") or "").strip().lower()
+    else:
+        effort = str(raw_effort or "").strip().lower()
+    if effort not in ("", "low", "medium", "high"):
+        raise ValueError("reasoning_effort must be empty, low, medium or high")
     row = db.execute_one(
         """
         INSERT INTO agent_models
@@ -429,12 +482,12 @@ def save_model(model_key: str, payload: dict) -> dict:
             provider,
             model_name,
             base_url,
-            str(payload.get("credential_env") or DEFAULT_CREDENTIAL_ENV.get(provider, "")).strip(),
+            credential_env,
             max(256, min(32768, _int(payload.get("max_tokens"), DEFAULT_MAX_TOKENS))),
             context_window,
             price_in,
             price_out,
-            str(payload.get("reasoning_effort") or "").strip().lower()[:16],
+            effort,
             bool(payload.get("enabled", True)),
         ),
     )
@@ -461,6 +514,12 @@ def ensure_default_model() -> None:
         return
     legacy = load() or {}
     provider = str(legacy.get("provider") or "").strip().lower() or _env_provider()
+    legacy_credential = str(legacy.get("credential_env") or "").strip()
+    if legacy_credential:
+        try:
+            legacy_credential = validate_credential_env(legacy_credential)
+        except ValueError:
+            legacy_credential = ""
     save_model(
         "default",
         {
@@ -470,7 +529,7 @@ def ensure_default_model() -> None:
             or os.getenv("AGENT_LLM_MODEL", "").strip(),
             "base_url": str(legacy.get("base_url") or "").strip()
             or os.getenv("AGENT_LLM_BASE_URL", "").strip(),
-            "credential_env": str(legacy.get("credential_env") or "").strip(),
+            "credential_env": legacy_credential,
             "max_tokens": _int(legacy.get("max_tokens"), DEFAULT_MAX_TOKENS),
             "enabled": True,
         },
@@ -478,14 +537,29 @@ def ensure_default_model() -> None:
     save_global({"default_model_key": "default"})
 
 
-def _api_key(credential_env: str, provider: str) -> str:
+def _api_key(credential_env: str, provider: str, *, allow_fallback: bool = True) -> str:
+    """Resolve the key for one profile.
+
+    A profile that names a variable uses that variable and nothing else; the
+    old cross-provider fallback (a missing OPENAI key silently borrowing a
+    DeepSeek one) is only kept for the legacy env-only path, where no named
+    profile exists. A profile's key must never be swapped for another
+    provider's secret.
+    """
+    named = str(credential_env or "").strip()
     explicit = os.getenv("AGENT_LLM_API_KEY", "").strip()
-    if explicit:
-        return explicit
-    if credential_env:
-        value = os.getenv(credential_env, "").strip()
+    if named and named != "AGENT_LLM_API_KEY":
+        value = os.getenv(named, "").strip()
         if value:
             return value
+        if not allow_fallback:
+            return ""
+    elif named == "AGENT_LLM_API_KEY" and explicit:
+        return explicit
+    if not allow_fallback:
+        return explicit if not named else ""
+    if explicit:
+        return explicit
     for name in (
         DEFAULT_CREDENTIAL_ENV.get(provider, ""),
         "DEEPSEEK_API_KEY",
@@ -500,9 +574,9 @@ def _api_key(credential_env: str, provider: str) -> str:
     return ""
 
 
-def api_key_for(credential_env: str, provider: str) -> str:
+def api_key_for(credential_env: str, provider: str, *, allow_fallback: bool = True) -> str:
     """The key a profile uses: its own variable, else the provider's."""
-    return _api_key(credential_env, provider)
+    return _api_key(credential_env, provider, allow_fallback=allow_fallback)
 
 
 def pick_model_key(model_key: str = "") -> str:
@@ -520,6 +594,11 @@ def effective(model_key: str = "") -> dict:
     """The profile actually in force, with env fallbacks already applied."""
     key = pick_model_key(model_key)
     row = get_model(key) if key else None
+    if row is not None and not row.get("enabled", True):
+        # A disabled profile is not selectable, even by an explicit key; fall
+        # back to the default/first enabled profile.
+        key = pick_model_key("")
+        row = get_model(key) if key else None
     if key and row is None and key not in PROVIDERS:
         # A stored profile that was deleted or renamed: fall back to the first
         # enabled profile. A provider name (deepseek, openai, …) is not a
@@ -544,7 +623,7 @@ def effective(model_key: str = "") -> dict:
         or os.getenv("AGENT_LLM_CREDENTIAL_ENV", "").strip()
         or DEFAULT_CREDENTIAL_ENV.get(provider, "")
     )
-    api_key = _api_key(credential_env, provider)
+    api_key = _api_key(credential_env, provider, allow_fallback=not row)
     explicit_window = _int((row or {}).get("context_window"), 0)
     context_window = explicit_window
     if context_window <= 0:
@@ -566,7 +645,7 @@ def effective(model_key: str = "") -> dict:
         "configured": bool(api_key) or not requires_key(provider),
         "requires_key": requires_key(provider),
         "max_tokens": _int(
-            (row or {}).get("max_tokens") or os.getenv("AGENT_LLM_MAX_TOKENS", "2048"),
+            (row or {}).get("max_tokens") or os.getenv("AGENT_LLM_MAX_TOKENS", "8192"),
             DEFAULT_MAX_TOKENS,
         ),
         "context_window": context_window,
@@ -657,4 +736,5 @@ __all__ = [
     "set_default_model",
     "token_split",
     "validate_base_url",
+    "validate_credential_env",
 ]

@@ -27,6 +27,7 @@ from backend.agent import (
     skills,
 )
 from backend.auth_tokens import (
+    SCOPE_AGENT_ADMIN,
     SCOPE_READ,
     SCOPE_STRATEGY_WRITE,
     request_identity,
@@ -51,11 +52,11 @@ class ModelBody(BaseModel):
     model: str = ""
     base_url: str = ""
     credential_env: str = ""
-    max_tokens: int = 2048
+    max_tokens: int = 8192
     context_window: int = 0
     price_in: float = 0
     price_out: float = 0
-    reasoning_effort: str = ""
+    reasoning_effort: str | None = None
     enabled: bool = True
     make_default: bool = False
 
@@ -111,6 +112,7 @@ class TriggerBody(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     every_minutes: int = 1440
     model_key: str = ""
+    interval: str = "1d"
     enabled: bool = True
 
 
@@ -174,7 +176,7 @@ def read_settings():
     }
 
 
-@router.put("/settings", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+@router.put("/settings", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))])
 def write_settings(body: GlobalSettingsBody):
     row = settings.save_global(body.model_dump(exclude_none=True))
     return {
@@ -197,7 +199,7 @@ class DiscoverBody(BaseModel):
 
 
 @router.post(
-    "/models/discover", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))]
+    "/models/discover", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))]
 )
 def discover_models(body: DiscoverBody):
     """Ask a provider which models it serves (values from the unsaved form)."""
@@ -233,7 +235,7 @@ def read_model_catalog():
 
 
 @router.post(
-    "/models/{model_key}/discover", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))]
+    "/models/{model_key}/discover", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))]
 )
 def discover_saved_model(model_key: str):
     row = settings.get_model(model_key)
@@ -249,7 +251,7 @@ def discover_saved_model(model_key: str):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.put("/models/{model_key}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+@router.put("/models/{model_key}", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))])
 def write_model(model_key: str, body: ModelBody):
     try:
         row = settings.save_model(model_key, body.model_dump())
@@ -258,13 +260,13 @@ def write_model(model_key: str, body: ModelBody):
     return {"model": row, "default_model_key": settings.default_model_key()}
 
 
-@router.delete("/models/{model_key}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+@router.delete("/models/{model_key}", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))])
 def remove_model(model_key: str):
     return {"deleted": settings.delete_model(model_key), "default_model_key": settings.default_model_key()}
 
 
 @router.post(
-    "/models/{model_key}/test", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))]
+    "/models/{model_key}/test", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))]
 )
 def test_model(model_key: str):
     profile = settings.effective(model_key)
@@ -323,7 +325,7 @@ def _agent_payload(body: AgentBody, *, creating: bool = False) -> dict:
 
 
 @router.post(
-    "/definitions", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))], status_code=201
+    "/definitions", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))], status_code=201
 )
 def create_definition(body: AgentBody, request: Request):
     project, actor = _actor(request)
@@ -357,7 +359,7 @@ def create_definition(body: AgentBody, request: Request):
 
 
 @router.put(
-    "/definitions/{agent_key}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))]
+    "/definitions/{agent_key}", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))]
 )
 def write_definition(agent_key: str, body: AgentBody, request: Request):
     _project, actor = _actor(request)
@@ -371,7 +373,7 @@ def write_definition(agent_key: str, body: AgentBody, request: Request):
 
 
 @router.delete(
-    "/definitions/{agent_key}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))]
+    "/definitions/{agent_key}", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))]
 )
 def delete_definition(agent_key: str):
     try:
@@ -385,7 +387,7 @@ def delete_definition(agent_key: str):
 
 @router.post(
     "/definitions/{agent_key}/duplicate",
-    dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
+    dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))],
     status_code=201,
 )
 def duplicate_definition(agent_key: str, body: AgentBody, request: Request):
@@ -404,7 +406,7 @@ def duplicate_definition(agent_key: str, body: AgentBody, request: Request):
 
 @router.post(
     "/definitions/{agent_key}/activate",
-    dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
+    dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))],
 )
 def activate_definition(agent_key: str):
     row = definitions.activate(agent_key)
@@ -436,7 +438,7 @@ def definition_version(agent_key: str, version: int):
 
 @router.post(
     "/definitions/{agent_key}/versions/{version}/restore",
-    dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
+    dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))],
 )
 def restore_definition(agent_key: str, version: int, request: Request):
     _project, actor = _actor(request)
@@ -546,7 +548,7 @@ def list_skills():
     return {"skills": skills.list_all()}
 
 
-@router.put("/skills/{skill_key}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+@router.put("/skills/{skill_key}", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))])
 def write_skill(skill_key: str, body: SkillBody):
     try:
         row = skills.save(skill_key, body.model_dump())
@@ -555,7 +557,7 @@ def write_skill(skill_key: str, body: SkillBody):
     return {"skill": row}
 
 
-@router.delete("/skills/{skill_key}", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
+@router.delete("/skills/{skill_key}", dependencies=[Depends(require_scope(SCOPE_AGENT_ADMIN))])
 def delete_skill(skill_key: str):
     return {"deleted": skills.remove(skill_key)}
 
@@ -649,7 +651,10 @@ def start_thread_turn(thread_id: str, body: TurnBody, request: Request):
     thread = _own_thread(thread_id, _project(request))
     if body.model_key and not settings.get_model(body.model_key):
         raise HTTPException(status_code=400, detail=f"unknown model '{body.model_key}'")
-    if not llm.configured(body.model_key):
+    kind, parts = assistant.parse_scope(str(thread.get("scope") or ""))
+    agent = definitions.for_scope(kind)
+    effective_key = body.model_key or str(agent.get("model_key") or "")
+    if not llm.configured(effective_key):
         raise HTTPException(
             status_code=409,
             detail="that model has no API key configured (Settings → Assistant → models)",
@@ -657,8 +662,11 @@ def start_thread_turn(thread_id: str, body: TurnBody, request: Request):
     active = assistant.active_turn(thread_id)
     if active:
         raise HTTPException(status_code=409, detail=f"turn '{active['turn_id']}' is still running")
-    kind, parts = assistant.parse_scope(str(thread.get("scope") or ""))
     model = body.model
+    if model and not body.model_key:
+        raise HTTPException(
+            status_code=400, detail="a model id must be sent together with its model_key"
+        )
     if model and body.model_key:
         allowed = model_catalog.resolve_selection(body.model_key, model)
         if not allowed:
@@ -689,6 +697,8 @@ def start_thread_turn(thread_id: str, body: TurnBody, request: Request):
         )
     except assistant.TurnBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - surface a readable failure
         logger.warning("assistant turn failed to queue: %s", exc)
         raise HTTPException(status_code=503, detail="could not queue the assistant turn") from exc
@@ -699,11 +709,15 @@ def start_thread_turn(thread_id: str, body: TurnBody, request: Request):
     "/threads/{thread_id}/cancel", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))]
 )
 def cancel_thread_turn(thread_id: str, request: Request):
-    _own_thread(thread_id, _project(request))
+    thread = _own_thread(thread_id, _project(request))
     active = assistant.active_turn(thread_id)
     if not active:
         raise HTTPException(status_code=409, detail="that session has no running turn")
-    assistant.cancel_turn(str(active["turn_id"]))
+    assistant.cancel_turn(
+        str(active["turn_id"]),
+        project=_project(request),
+        scope=str(thread.get("scope") or ""),
+    )
     return {"status": "cancelled", "turn_id": active["turn_id"]}
 
 
@@ -888,6 +902,8 @@ def run_trigger(trigger_id: str, request: Request):
     try:
         created = schedule.run_trigger(rows[0])
     except assistant.TurnBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not created:
         raise HTTPException(status_code=409, detail="that session already has a running turn")

@@ -92,9 +92,14 @@ def discover(
     except ValueError as exc:
         raise DiscoverError(str(exc)) from exc
     url = models_url(provider, base)
-    env_name = credential_env or settings.DEFAULT_CREDENTIAL_ENV.get(provider, "")
-    api_key = settings.api_key_for(env_name, provider) if env_name else ""
-    if not api_key:
+    explicit_env = str(credential_env or "").strip()
+    env_name = explicit_env or settings.DEFAULT_CREDENTIAL_ENV.get(provider, "")
+    api_key = (
+        settings.api_key_for(env_name, provider, allow_fallback=not explicit_env)
+        if env_name
+        else ""
+    )
+    if not api_key and not explicit_env:
         api_key = os.getenv("AGENT_LLM_API_KEY", "").strip()
     if not api_key and settings.requires_key(provider):
         raise DiscoverError(

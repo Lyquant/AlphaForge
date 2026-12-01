@@ -388,6 +388,100 @@ Object.assign(zh, {
     '每个策略单独一个标签，各自保留研究上下文。',
   'Open a strategy to research it with the assistant.':
     '打开一个策略后，可以在这里和助手一起研究它。',
+  Sessions: '会话',
+  'New session': '新会话',
+  'Delete session': '删除会话',
+  'Delete this session? The transcript cannot be recovered.':
+    '删除这个会话？聊天记录无法恢复。',
+  'Could not delete the session': '无法删除该会话',
+  'Run now': '立即执行',
+  'Interrupting…': '正在打断…',
+  'Could not run the queued message': '无法立即执行这条排队消息',
+  Auto: '自动',
+  Low: '低',
+  Medium: '中',
+  High: '高',
+  'Build a 60-day momentum strategy, rebalance monthly and hold the strongest 5.':
+    '做一个 60 日动量的月度调仓策略，持有最强的 5 只。',
+  'Write a dual moving-average trend strategy and show me the code first.':
+    '写一个双均线趋势策略，先把代码给我看。',
+  'Give me a low-drawdown timing strategy and explain how it makes money.':
+    '给我一个低回撤的择时策略，并说明它靠什么赚钱。',
+  'What is the structure here? Where are the key support and resistance levels?':
+    '当前走势的结构怎么样？关键支撑和压力在哪？',
+  'What are MACD and the moving averages saying right now?':
+    'MACD 和均线现在是什么状态？',
+  'What stands out about volatility and volume over the last 20 bars?':
+    '最近 20 根 K 线的波动和成交量有什么特点？',
+  'How did the latest backtest do, and how does it compare with the previous version?':
+    '最近一次回测的表现怎么样？和上一个版本比呢？',
+  'Change the rebalance to monthly, then run a backtest.':
+    '把调仓改成每月一次，然后跑一次回测。',
+  'When does this strategy stop working? Give me the evidence.':
+    '这个策略在什么行情下会失效？给出证据。',
+  'Read strategy': '读取策略',
+  'List versions': '查看版本',
+  'Read version': '读取版本',
+  'Read source': '读取源码',
+  'Edit source': '局部修改',
+  'Save version': '保存新版本',
+  'Run backtest': '跑回测',
+  'Parameter sweep': '参数扫描',
+  'List backtests': '查看回测',
+  'Read backtest': '读取回测',
+  'Read sweep': '读取扫描',
+  'Compare runs': '对比回测',
+  'Job status': '查询任务',
+  'Wait for job': '等待任务',
+  'Preview holdings': '预览持仓',
+  'List markets': '查看市场',
+  'Search instruments': '搜索标的',
+  'Write note': '记录笔记',
+  'Code contract': '编写契约',
+  'Strategy templates': '策略模板',
+  'Check code': '代码检查',
+  'Read bars': '读取 K 线',
+  'Compute indicator': '计算指标',
+  'Indicator library': '指标库',
+  'Realtime quote': '实时报价',
+  'Data coverage': '数据覆盖',
+  'Analyze series': '序列分析',
+  'Search knowledge': '检索资料',
+  'List skills': '技能库',
+  'Load skill': '加载技能',
+  'Web search': '网络搜索',
+  'Fetch page': '抓取网页',
+  Remember: '记住',
+  'Recall memory': '回忆',
+  'Forget memory': '忘记',
+  Memory: '记忆',
+  Layer: '层级',
+  'All layers': '全部层级',
+  Session: '会话',
+  Project: '项目',
+  Module: '模块',
+  Load: '加载',
+  Pin: '置顶',
+  'Pin to the top': '置顶',
+  'Add memory': '添加记忆',
+  'Save memory': '保存记忆',
+  'Memory saved': '记忆已保存',
+  'Memory deleted': '记忆已删除',
+  'Delete this memory?': '删除这条记忆？',
+  'Could not save the memory': '无法保存记忆',
+  'Could not update the memory': '无法更新记忆',
+  'Could not delete the memory': '无法删除记忆',
+  'No memories for this scope.': '这个范围还没有记忆。',
+  'Enter a scope to load its memories.': '输入范围后加载对应的记忆。',
+  'Durable notes the assistant recalls. session = one chat, project = one strategy/chart, module = shared know-how.':
+    '助手会长期记住的结论。session = 单次会话，project = 一个策略/图表，module = 模块内共享经验。',
+  'A self-contained sentence. It is injected into later turns in this scope.':
+    '一条自包含的结论，会注入到这个范围之后的回合里。',
+  'Provider default': '服务商默认',
+  Interval: '周期',
+  Daily: '日线',
+  'strategy:<id> or chart:<market>:<symbol> or module:strategy':
+    'strategy:<id> 或 chart:<market>:<symbol> 或 module:strategy',
 })
 
 Object.assign(zh, {
@@ -450,4 +544,91 @@ Object.assign(zh, {
   'No parameter sweeps in this version. Sweeps run on the latest version (v{n}).':
     '这个版本没有参数扫描；扫描只对最新版本（v{n}）发起。',
   'Only this version': '仅当前版本',
+})
+
+Object.assign(zh, {
+Planning: '规划中',
+  Running: '运行中',
+  Paused: '已暂停',
+  'Awaiting approval': '等待审批',
+  Completed: '已完成',
+  Failed: '失败',
+  Cancelled: '已取消',
+  Pause: '暂停',
+  Resume: '继续',
+  Plan: '计划',
+  steps: '步',
+  'Guidance for the next step…': '给下一步的指引…',
+  'Could not update the task': '无法更新任务',
+  'Could not send guidance': '无法发送指引',
+  Helpful: '有帮助',
+  'Not helpful': '没帮助',
+  'Could not save the feedback': '无法保存反馈',
+  'Describe the task after /task': '在 /task 后描述任务',
+  'Could not start the task': '无法启动任务',
+  'Start a long task with a plan': '启动一个带计划的长任务',
+  Learning: '学习',
+  'Work, corrections and failures are reflected into lessons. Prompt/skill patches wait for approval.':
+    '工作过程、用户纠正和失败会被反思成经验；提示词/技能补丁需要审批后才会生效。',
+  'Auto-apply on': '自动应用已开启',
+  'Approval required': '需要审批',
+  success: '成功',
+  partial: '部分成功',
+  failure: '失败',
+  'No lessons yet. Feedback a turn or run a task to start the loop.':
+    '还没有经验。给回合反馈或跑一个长任务来启动学习循环。',
+  'Add a lesson': '添加经验',
+  'A manual lesson is injected into future turns in this scope.':
+    '手动添加的经验会注入到这个范围之后的回合。',
+  Kind: '类型',
+  Lesson: '经验',
+  Preference: '偏好',
+  Confidence: '置信度',
+  'Save lesson': '保存经验',
+  'Lesson saved': '经验已保存',
+  'Could not save the lesson': '无法保存经验',
+  'Proposal applied': '提案已应用',
+  'Proposal rejected': '提案已拒绝',
+  'Could not update the proposal': '无法更新提案',
+  Approve: '批准',
+  Reject: '拒绝',
+  'strategy:<id> or chart:<market>:<symbol> (empty = whole project)':
+    'strategy:<id> 或 chart:<market>:<symbol>（留空 = 整个项目）',
+})
+
+Object.assign(zh, {
+  Task: '长任务',
+  'Run this as a long task': '把这段作为长任务执行',
+})
+
+Object.assign(zh, {
+  'Distill this session into a reusable skill': '把这次会话沉淀成可复用技能',
+  'Could not start the learning turn': '无法启动学习回合',
+})
+
+Object.assign(zh, {
+  'Learning journey': '学习旅程',
+  'Lessons and proposals grow from work, corrections and failures. Click a node to inspect it.':
+    '经验和提案来自实际工作、用户纠正和失败。点击节点查看详情。',
+  'All statuses': '全部状态',
+  Active: '生效中',
+  Proposed: '待审批',
+  Applied: '已应用',
+  Rejected: '已拒绝',
+  Proposal: '提案',
+  Success: '成功',
+  Failure: '失败',
+  nodes: '个节点',
+  links: '条连接',
+  'Older → newer': '左旧 → 右新',
+  'No learning yet. Work with the assistant, correct it, or run a long task.':
+    '还没有学习记录。和助手一起工作、纠正它，或跑一个长任务。',
+  'Click a node to inspect the lesson, proposal or episode.':
+    '点击节点查看经验、提案或回合详情。',
+  Signals: '信号',
+  Episodes: '回合',
+  Proposals: '提案',
+  Skills: '技能',
+  Preferences: '偏好',
+  Lessons: '经验',
 })

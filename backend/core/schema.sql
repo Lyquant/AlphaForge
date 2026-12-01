@@ -1002,17 +1002,6 @@ ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS summary_updated_at TIMESTAMPT
 -- Manual compaction boundary: steps at or below this id are represented by
 -- `summary` instead of being replayed to the model. The transcript keeps them.
 ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS compacted_through_id BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS model_key TEXT NOT NULL DEFAULT '';
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS usage JSONB NOT NULL DEFAULT '{}'::jsonb;
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0;
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS latency_ms INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT '';
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS write_count INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb;
--- Reasoning effort (`low`/`medium`/`high`; empty = provider default) chosen for
--- the turn, and the profile default used when the composer does not pick one.
-ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS reasoning TEXT NOT NULL DEFAULT '';
-ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS agent_turns (
     turn_id      TEXT PRIMARY KEY,
@@ -1026,6 +1015,16 @@ CREATE TABLE IF NOT EXISTS agent_turns (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     completed_at TIMESTAMPTZ
 );
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS model_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS usage JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS latency_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS write_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- Reasoning effort (`low`/`medium`/`high`; empty = provider default) chosen for
+-- the turn, and the profile default used when the composer does not pick one.
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS reasoning TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS agent_key TEXT NOT NULL DEFAULT '';
 UPDATE agent_turns SET scope = 'strategy:' || strategy_id
@@ -1066,6 +1065,8 @@ CREATE TABLE IF NOT EXISTS agent_steps (
 ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS latency_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS search tsvector
+    GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED;
 UPDATE agent_steps SET scope = 'strategy:' || strategy_id
     WHERE scope = '' AND strategy_id <> '';
 -- Model settings (one row; absent = fall back to the AGENT_LLM_* env vars),
@@ -1076,12 +1077,13 @@ CREATE TABLE IF NOT EXISTS agent_settings (
     model          TEXT NOT NULL DEFAULT '',
     base_url       TEXT NOT NULL DEFAULT '',
     credential_env TEXT NOT NULL DEFAULT 'DEEPSEEK_API_KEY',
-    max_tokens     INTEGER NOT NULL DEFAULT 2048,
+    max_tokens     INTEGER NOT NULL DEFAULT 8192,
     max_steps      INTEGER NOT NULL DEFAULT 16,
     turn_timeout   INTEGER NOT NULL DEFAULT 600,
     default_model_key TEXT NOT NULL DEFAULT '',
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS default_model_key TEXT NOT NULL DEFAULT '';
 
 -- Model profiles: any number of providers/models, one marked default. A turn
 -- may pick one explicitly; otherwise the agent's preference, then the default.
@@ -1092,7 +1094,7 @@ CREATE TABLE IF NOT EXISTS agent_models (
     model          TEXT NOT NULL DEFAULT '',
     base_url       TEXT NOT NULL DEFAULT '',
     credential_env TEXT NOT NULL DEFAULT 'DEEPSEEK_API_KEY',
-    max_tokens     INTEGER NOT NULL DEFAULT 2048,
+    max_tokens     INTEGER NOT NULL DEFAULT 8192,
     enabled        BOOLEAN NOT NULL DEFAULT TRUE,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -1102,6 +1104,7 @@ CREATE TABLE IF NOT EXISTS agent_models (
 ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS context_window INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS price_in DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS price_out DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NOT NULL DEFAULT '';
 -- A per-project monthly token ceiling (0 = unlimited). Enforced before a turn
 -- is queued, so a runaway loop cannot spend without bound.
 ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS monthly_token_budget INTEGER NOT NULL DEFAULT 0;
@@ -1122,6 +1125,7 @@ CREATE TABLE IF NOT EXISTS agent_definitions (
     soul           TEXT NOT NULL DEFAULT '',
     skills         JSONB NOT NULL DEFAULT '[]'::jsonb,
     enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+    user_edited    BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS soul TEXT NOT NULL DEFAULT '';
@@ -1130,6 +1134,9 @@ ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS skills JSONB NOT NULL DEF
 -- auto = run write tools, writes = pause for approval, read_only = refuse them.
 ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS approval_mode TEXT NOT NULL DEFAULT 'auto';
 ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS max_writes INTEGER NOT NULL DEFAULT 5;
+-- An untouched seeded row may receive new tools/skills on upgrade; once the
+-- operator saves it, seeding never adds or removes anything again.
+ALTER TABLE agent_definitions ADD COLUMN IF NOT EXISTS user_edited BOOLEAN NOT NULL DEFAULT FALSE;
 -- Several definitions may exist per module; one is active. Definitions.save()
 -- and activate() manage the enabled flag; for_scope() reads the newest enabled
 -- row, so a second enabled row is never ambiguous for a running turn.
@@ -1190,12 +1197,15 @@ CREATE TABLE IF NOT EXISTS agent_skills (
     scope_kind  TEXT NOT NULL DEFAULT 'any',
     content     TEXT NOT NULL DEFAULT '',
     enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted     BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE agent_skills ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS idx_agent_steps_thread ON agent_steps (thread_id, id);
 CREATE INDEX IF NOT EXISTS idx_agent_steps_turn ON agent_steps (turn_id, seq);
+CREATE INDEX IF NOT EXISTS idx_agent_steps_search ON agent_steps USING GIN (search);
 CREATE INDEX IF NOT EXISTS idx_agent_turns_created ON agent_turns (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_turns_project_created
     ON agent_turns (project, created_at DESC);
@@ -1282,6 +1292,7 @@ CREATE TABLE IF NOT EXISTS agent_triggers (
     prompt       TEXT NOT NULL,
     every_minutes INTEGER NOT NULL DEFAULT 1440,
     model_key    TEXT NOT NULL DEFAULT '',
+    interval     TEXT NOT NULL DEFAULT '1d',
     enabled      BOOLEAN NOT NULL DEFAULT TRUE,
     thread_id    TEXT NOT NULL DEFAULT '',
     last_run_at  TIMESTAMPTZ,
@@ -1289,10 +1300,121 @@ CREATE TABLE IF NOT EXISTS agent_triggers (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
 CREATE INDEX IF NOT EXISTS idx_agent_triggers_due
     ON agent_triggers (next_run_at) WHERE enabled;
 CREATE INDEX IF NOT EXISTS idx_agent_triggers_project
     ON agent_triggers (project, created_at DESC);
+
+-- ── Recursive self-improvement (RSI) ────────────────────────────────────────
+-- One episode per turn (or one long task). Feedback and outcome signals feed a
+-- low-priority reflection job; its lessons are injected into later prompts and
+-- its prompt/skill proposals wait for an operator (or auto-apply).
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS feedback TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS feedback_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS agent_episodes (
+    episode_id   TEXT PRIMARY KEY,
+    turn_id      TEXT NOT NULL DEFAULT '',
+    task_id      TEXT NOT NULL DEFAULT '',
+    project      TEXT NOT NULL DEFAULT '',
+    scope        TEXT NOT NULL DEFAULT '',
+    strategy_id  TEXT NOT NULL DEFAULT '',
+    thread_id    TEXT NOT NULL DEFAULT '',
+    agent_key    TEXT NOT NULL DEFAULT '',
+    goal         TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'completed',
+    outcome      TEXT NOT NULL DEFAULT 'unknown',
+    feedback     TEXT NOT NULL DEFAULT '',
+    feedback_note TEXT NOT NULL DEFAULT '',
+    signals      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    summary      TEXT NOT NULL DEFAULT '',
+    reflection   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_episodes_turn
+    ON agent_episodes (turn_id) WHERE turn_id <> '';
+CREATE INDEX IF NOT EXISTS idx_agent_episodes_project
+    ON agent_episodes (project, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_episodes_task
+    ON agent_episodes (task_id) WHERE task_id <> '';
+
+CREATE TABLE IF NOT EXISTS agent_lessons (
+    id          BIGSERIAL PRIMARY KEY,
+    project     TEXT NOT NULL DEFAULT '',
+    scope       TEXT NOT NULL DEFAULT '',
+    layer       TEXT NOT NULL DEFAULT 'project',
+    kind        TEXT NOT NULL DEFAULT 'lesson',
+    content     TEXT NOT NULL,
+    confidence  DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+    evidence    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status      TEXT NOT NULL DEFAULT 'active',
+    source      TEXT NOT NULL DEFAULT 'reflection',
+    uses        INTEGER NOT NULL DEFAULT 0,
+    last_used_at TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_lessons_scope
+    ON agent_lessons (project, scope, status, confidence DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_lessons_status
+    ON agent_lessons (project, status, updated_at DESC);
+
+-- ── Long-running tasks ──────────────────────────────────────────────────────
+-- A task is a durable plan of steps; each step is a normal agent turn. The
+-- task scheduler starts the next step after the previous turn settles, so a
+-- long task survives a worker restart and never holds a worker for its whole
+-- duration.
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    task_id      TEXT PRIMARY KEY,
+    thread_id    TEXT NOT NULL,
+    project      TEXT NOT NULL DEFAULT '',
+    scope        TEXT NOT NULL DEFAULT '',
+    strategy_id  TEXT NOT NULL DEFAULT '',
+    goal         TEXT NOT NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    plan         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status       TEXT NOT NULL DEFAULT 'planning',
+    step_index   INTEGER NOT NULL DEFAULT 0,
+    max_steps    INTEGER NOT NULL DEFAULT 8,
+    max_tokens   BIGINT NOT NULL DEFAULT 0,
+    used_tokens  BIGINT NOT NULL DEFAULT 0,
+    model_key    TEXT NOT NULL DEFAULT '',
+    model        TEXT NOT NULL DEFAULT '',
+    guidance     TEXT NOT NULL DEFAULT '',
+    last_turn_id TEXT NOT NULL DEFAULT '',
+    last_error   TEXT NOT NULL DEFAULT '',
+    next_run_at  TIMESTAMPTZ DEFAULT NOW(),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ
+);
+ALTER TABLE agent_tasks ALTER COLUMN next_run_at DROP NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_due
+    ON agent_tasks (next_run_at)
+    WHERE status IN ('planning', 'running');
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_thread
+    ON agent_tasks (thread_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_task_steps (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     TEXT NOT NULL,
+    step_index  INTEGER NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    prompt      TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'pending',
+    turn_id     TEXT NOT NULL DEFAULT '',
+    summary     TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (task_id, step_index)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_task_steps_task
+    ON agent_task_steps (task_id, step_index);
+
 
 -- ── Strategy equity snapshots (paper/live) ──────────────────────────────────
 CREATE TABLE IF NOT EXISTS strategy_equity_snapshots (

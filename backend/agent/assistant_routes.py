@@ -99,6 +99,10 @@ def _start(scope: str, project: str, body: TurnBody, **fields) -> dict:
     if body.model_key and not settings.get_model(body.model_key):
         raise HTTPException(status_code=400, detail=f"unknown model '{body.model_key}'")
     model = body.model
+    if model and not body.model_key:
+        raise HTTPException(
+            status_code=400, detail="a model id must be sent together with its model_key"
+        )
     if model and body.model_key:
         allowed = model_catalog.resolve_selection(body.model_key, model)
         if not allowed:
@@ -107,10 +111,13 @@ def _start(scope: str, project: str, body: TurnBody, **fields) -> dict:
                 detail=f"'{model}' is not served by the provider behind '{body.model_key}'",
             )
         model = allowed
-    if not llm.configured(body.model_key):
+    kind, _parts = assistant.parse_scope(scope)
+    agent = definitions.for_scope(kind)
+    effective_key = body.model_key or str(agent.get("model_key") or "")
+    if not llm.configured(effective_key):
         raise HTTPException(
             status_code=409,
-            detail="the assistant has no model configured (set AGENT_LLM_API_KEY or DEEPSEEK_API_KEY)",
+            detail="the assistant has no model configured (Settings → Assistant → Models)",
         )
     thread = assistant.thread_for(scope, project)
     if thread:
@@ -131,6 +138,8 @@ def _start(scope: str, project: str, body: TurnBody, **fields) -> dict:
             **fields,
         )
     except assistant.TurnBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - surface a readable failure
         logger.warning("assistant turn failed to queue: %s", exc)
@@ -177,8 +186,12 @@ def start_strategy_turn(strategy_id: str, body: TurnBody, request: Request):
     "/{strategy_id}/assistant/turns/{turn_id}/cancel",
     dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
 )
-def cancel_strategy_turn(strategy_id: str, turn_id: str):
-    if not assistant.cancel_turn(turn_id):
+def cancel_strategy_turn(strategy_id: str, turn_id: str, request: Request):
+    if not assistant.cancel_turn(
+        turn_id,
+        project=_project(request),
+        scope=assistant.strategy_scope(strategy_id),
+    ):
         raise HTTPException(status_code=409, detail="that turn is not running")
     return {"status": "cancelled", "turn_id": turn_id}
 
@@ -235,9 +248,13 @@ def start_chart_turn(market: str, symbol: str, body: ChartTurnBody, request: Req
     "/{market}/{symbol}/assistant/turns/{turn_id}/cancel",
     dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
 )
-def cancel_chart_turn(market: str, symbol: str, turn_id: str):
-    _chart_key(market, symbol)
-    if not assistant.cancel_turn(turn_id):
+def cancel_chart_turn(market: str, symbol: str, turn_id: str, request: Request):
+    key, code = _chart_key(market, symbol)
+    if not assistant.cancel_turn(
+        turn_id,
+        project=_project(request),
+        scope=assistant.chart_scope(key, code),
+    ):
         raise HTTPException(status_code=409, detail="that turn is not running")
     return {"status": "cancelled", "turn_id": turn_id}
 

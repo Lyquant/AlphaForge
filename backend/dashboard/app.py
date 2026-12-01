@@ -189,6 +189,13 @@ async def lifespan(app: FastAPI):
         logger.warning("Agent scheduler unavailable: %s", e)
 
     try:
+        from backend.agent.tasks import start_scheduler as start_task_scheduler
+
+        start_task_scheduler()
+    except Exception as e:
+        logger.warning("Agent task scheduler unavailable: %s", e)
+
+    try:
         from backend.core.realtime import hub as realtime_hub
 
         realtime_hub.start(asyncio.get_running_loop())
@@ -220,6 +227,12 @@ async def lifespan(app: FastAPI):
         from backend.agent.schedule import stop_scheduler as stop_agent_scheduler
 
         stop_agent_scheduler()
+    except Exception:
+        pass
+    try:
+        from backend.agent.tasks import stop_scheduler as stop_task_scheduler
+
+        stop_task_scheduler()
     except Exception:
         pass
     close()
@@ -611,6 +624,13 @@ try:
     app.include_router(chart_assistant_router)
 except ImportError as e:
     logger.warning(f"Assistant routes not available: {e}")
+
+try:
+    from backend.agent.rsi_routes import router as agent_rsi_router
+
+    app.include_router(agent_rsi_router)
+except ImportError as e:
+    logger.warning(f"Assistant learning/task routes not available: {e}")
 
 # System monitoring API
 try:

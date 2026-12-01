@@ -11,6 +11,7 @@ export interface AgentModel {
   context_window?: number
   price_in?: number
   price_out?: number
+  reasoning_effort?: string
   enabled: boolean
   configured?: boolean
   requires_key?: boolean
@@ -193,6 +194,7 @@ export interface AgentTrigger {
   prompt: string
   every_minutes: number
   model_key: string
+  interval?: string
   enabled: boolean
   thread_id: string
   last_run_at: string | null

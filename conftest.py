@@ -45,7 +45,8 @@ _TRUNCATE_TABLES = (
     "custom_indicator_versions, rebalance_plan_orders, "
     "agent_steps, agent_turns, agent_threads, "
     "agent_memories, agent_definitions, agent_definition_versions, agent_settings, "
-    "agent_models, agent_skills, agent_documents, agent_embeddings, agent_triggers"
+    "agent_models, agent_skills, agent_documents, agent_embeddings, agent_triggers, "
+    "agent_episodes, agent_lessons, agent_tasks, agent_task_steps"
 )
 
 

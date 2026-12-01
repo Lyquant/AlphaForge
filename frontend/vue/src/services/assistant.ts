@@ -52,6 +52,9 @@ export interface AssistantTurn {
   cost_usd?: number
   latency_ms?: number
   approval_status?: string
+  feedback?: string
+  feedback_note?: string
+  outcome?: string
   created_at: string
   completed_at: string | null
 }

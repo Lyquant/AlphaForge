@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 
-from backend.agent import embeddings
+from backend.agent import embeddings, tokens
 from backend.core import db
 
 LAYERS = ("session", "project", "module")
@@ -208,15 +208,19 @@ def forget(memory_id: int) -> bool:
     return db.execute("DELETE FROM agent_memories WHERE id=%s", (int(memory_id),)) > 0
 
 
-def prompt_block(groups: list[dict]) -> str:
+def prompt_block(groups: list[dict], max_tokens: int = 0) -> str:
     """Format the layers for the system prompt.
 
     ``groups`` is ordered from broadest to narrowest: module, project, session.
+    ``max_tokens`` caps the injected block; entries that do not fit are dropped
+    whole so the model never sees a half-written fact.
     """
     sections: list[str] = []
+    used = 0
+    omitted = False
     for group in groups:
         limit = int(group.get("limit") or 0)
-        if limit <= 0:
+        if limit <= 0 or omitted:
             continue
         rows = list_memories(
             str(group.get("scope") or ""),
@@ -227,11 +231,21 @@ def prompt_block(groups: list[dict]) -> str:
         if not rows:
             continue
         label = LAYER_LABELS.get(str(group.get("layer") or ""), "Memory")
-        lines = [f"{'★ ' if row.get('pinned') else '- '}{row['content']}" for row in rows]
-        sections.append(f"{label}:\n" + "\n".join(lines))
+        lines: list[str] = []
+        for row in rows:
+            line = f"{'★ ' if row.get('pinned') else '- '}{row['content']}"
+            cost = tokens.estimate_tokens(line)
+            if max_tokens > 0 and used + cost > max_tokens:
+                omitted = True
+                break
+            lines.append(line)
+            used += cost
+        if lines:
+            sections.append(f"{label}:\n" + "\n".join(lines))
     if not sections:
         return ""
-    return "What you already know:\n\n" + "\n\n".join(sections)
+    suffix = "\n\n(some memories were omitted to fit the context budget)" if omitted else ""
+    return "What you already know:\n\n" + "\n\n".join(sections) + suffix
 
 
 __all__ = [

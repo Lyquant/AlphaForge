@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -31,6 +32,8 @@ CHUNK_OVERLAP = 200
 MAX_CHUNKS = int(os.getenv("AGENT_EMBEDDING_MAX_CHUNKS", "120"))
 TIMEOUT = float(os.getenv("AGENT_EMBEDDING_TIMEOUT", "20"))
 HASH_MODEL = "local-hash-v1"
+READY_TTL = float(os.getenv("AGENT_EMBEDDING_READY_TTL", "30"))
+_READY_CACHE: tuple[float, bool] | None = None
 
 _CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
 _WORD = re.compile(r"[a-z0-9_]+")
@@ -75,6 +78,10 @@ def config() -> dict:
 
 
 def _vector_ready() -> bool:
+    global _READY_CACHE
+    now = time.monotonic()
+    if _READY_CACHE is not None and now - _READY_CACHE[0] < READY_TTL:
+        return _READY_CACHE[1]
     try:
         rows = db.query(
             "SELECT 1 FROM pg_extension WHERE extname='vector' LIMIT 1"
@@ -85,9 +92,11 @@ def _vector_ready() -> bool:
             "SELECT 1 FROM information_schema.columns "
             "WHERE table_name='agent_embeddings' AND column_name='embedding' LIMIT 1"
         )
-        return bool(rows)
+        ready = bool(rows)
     except Exception:  # noqa: BLE001 - a missing table means no index yet
-        return False
+        ready = False
+    _READY_CACHE = (now, ready)
+    return ready
 
 
 def ready() -> bool:

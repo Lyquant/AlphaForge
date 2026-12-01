@@ -25,6 +25,9 @@ POLICIES: dict[str, int] = {
     "worker_heartbeats": 7,
     "agent_steps": 180,
     "agent_turns": 180,
+    "agent_threads": 365,
+    "agent_episodes": 365,
+    "agent_lessons": 730,
     "agent_definition_versions": 365,
 }
 

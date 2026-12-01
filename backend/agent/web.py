@@ -246,25 +246,67 @@ def _readable(body: str) -> tuple[str, str]:
     return title, text[:MAX_TEXT]
 
 
+def _assert_peer(response: httpx.Response) -> None:
+    """Re-check the address we actually connected to (DNS rebinding guard)."""
+    stream = response.extensions.get("network_stream")
+    getter = getattr(stream, "get_extra_info", None) if stream is not None else None
+    if getter is None:
+        return
+    try:
+        address = getter("server_addr")
+    except Exception:  # noqa: BLE001 - transport may not expose it
+        return
+    host = address[0] if isinstance(address, (tuple, list)) and address else address
+    if not isinstance(host, str) or not host:
+        return
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if (
+        parsed.is_private
+        or parsed.is_loopback
+        or parsed.is_link_local
+        or parsed.is_reserved
+        or parsed.is_multicast
+        or parsed.is_unspecified
+    ):
+        raise WebError("that address is not reachable from the server")
+
+
 def fetch(url: str, max_chars: int = 4000) -> dict:
     target = _assert_public(str(url or "").strip())
+    content_type = ""
     try:
-        with httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client:
-            response = client.get(target, headers={"User-Agent": USER_AGENT})
+        with (
+            httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client,
+            client.stream("GET", target, headers={"User-Agent": USER_AGENT}) as response,
+        ):
+            _assert_peer(response)
+            if response.status_code in (301, 302, 303, 307, 308):
+                return {
+                    "url": target,
+                    "status": response.status_code,
+                    "redirect": response.headers.get("location", ""),
+                    "title": "",
+                    "text": "",
+                }
+            if response.status_code >= 400:
+                raise WebError(f"the page returned {response.status_code}")
+            content_type = response.headers.get("content-type", "")
+            chunks: list[bytes] = []
+            received = 0
+            for chunk in response.iter_bytes():
+                if not chunk:
+                    continue
+                chunks.append(chunk)
+                received += len(chunk)
+                if received >= MAX_BYTES:
+                    break
+            raw = b"".join(chunks)
+            body = raw.decode(response.encoding or "utf-8", errors="replace")
     except httpx.HTTPError as exc:
         raise WebError(f"{type(exc).__name__}: {exc}") from exc
-    if response.status_code in (301, 302, 303, 307, 308):
-        return {
-            "url": target,
-            "status": response.status_code,
-            "redirect": response.headers.get("location", ""),
-            "title": "",
-            "text": "",
-        }
-    if response.status_code >= 400:
-        raise WebError(f"the page returned {response.status_code}")
-    body = response.text[:MAX_BYTES]
-    content_type = response.headers.get("content-type", "")
     if "html" in content_type:
         title, text = _readable(body)
     else:

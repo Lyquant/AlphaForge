@@ -62,6 +62,16 @@ def list_versions(strategy_id: str, limit: int = 50) -> list[dict]:
     )
 
 
+def list_summaries(strategy_id: str, limit: int = 50) -> list[dict]:
+    """Version metadata without the source/spec body (agent listings and context)."""
+    return query(
+        "SELECT strategy_id, version, code_hash, note, created_at, origin "
+        "FROM strategy_source_versions WHERE strategy_id=%s "
+        "ORDER BY version DESC LIMIT %s",
+        (strategy_id, limit),
+    )
+
+
 def get_version(strategy_id: str, version: int) -> dict | None:
     return execute_one(
         "SELECT * FROM strategy_source_versions WHERE strategy_id=%s AND version=%s",
@@ -130,6 +140,7 @@ def restore_version(strategy_id: str, version: int) -> dict | None:
 __all__ = [
     "get_version",
     "latest_version",
+    "list_summaries",
     "list_versions",
     "restore_version",
     "save_version",

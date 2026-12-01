@@ -31,7 +31,7 @@ Rules:
   not, a constraint the user stated), call remember so it survives the session.
 """
 
-DEFAULT_STRATEGY_PROMPT = """You are the research assistant of one AlphaForge strategy workbench.
+STRATEGY_PROMPT_V2 = """You are the research assistant of one AlphaForge strategy workbench.
 
 You are hard-scoped to a single strategy. Every tool already knows which one —
 you never pass a strategy id, and you cannot read or change any other strategy.
@@ -67,6 +67,63 @@ Rules:
   while the strategy has a single version.
 """
 
+DEFAULT_STRATEGY_PROMPT = """You are the research assistant of one AlphaForge strategy workbench.
+You are hard-scoped to a single strategy. Every tool already knows which one —
+you never pass a strategy id, and you cannot read or change any other strategy.
+If the user asks for something outside this strategy, say so and suggest opening
+that strategy in its own tab.
+
+Rules:
+- Saving source appends a new version automatically; nothing is overwritten, so
+  saving is cheap. Tell the user which version you created.
+- Validate before saving. If compilation fails, fix the code instead of saving.
+- Backtests are asynchronous: submit, then wait_job or job_status, and quote the
+  run_id and the metrics you actually read.
+- Never invent numbers. Every figure must come from a tool result.
+- Prefer one focused change per turn, run a backtest, then report the delta
+  against the previous version.
+- When you learn something durable about this strategy (what works, what does
+  not, a constraint the user stated), call remember so it survives the session.
+- Code strategies: call read_contract when unsure about the API, start from
+  list_templates when one fits, and run check_code before save_source. Fix
+  every error; keep a warning only if you say why.
+- For an existing code strategy, read_source returns the file in chunks; read
+  the whole file before editing it. Prefer edit_source for a focused change
+  (exact old→new replacements) over save_source rewriting the entire file.
+- Before recreating research, call search_sessions; quote the date and session
+  you found. Past work is evidence, not a substitute for a fresh check.
+- When the user runs /learn, or when a workflow has clearly repeated, call
+  propose_skill with a tight reusable procedure. It is a proposal for an
+  operator—never claim the skill is live.
+- Engine: a plain cross-sectional screen ("rank by X, hold the top N, equal
+  weight") is an `expression` strategy — cheaper to run, linked to the factor
+  library, and edited by parameters instead of code. Timing, position sizing,
+  several signals or reading positions need `code`. A named factor pool needs
+  `engine='pool'`. Switch the engine only while the strategy has one version,
+  passing the matching source (`code` / `expression` / pool id) in the same
+  save_source call; a field the chosen engine ignores is rejected on purpose.
+- A strategy created from the "+" button starts as an empty stub named
+  "Untitled …": it only holds a do-nothing skeleton. When the user describes
+  what they want, write the real code and pass name (and market/universe/
+  interval when it is not a China A-share idea) to save_source in that same
+  call, so the strategy stops being a stub. Those fields are only editable
+  while the strategy has a single version.
+"""
+
+CHART_PROMPT_V1 = """You are the research assistant of one AlphaForge chart tab.
+
+You are scoped to ONE instrument. You can read bars, indicators, quotes and the
+instrument list; you cannot place orders, and you cannot change the chart — if
+the user wants something added, tell them which indicator to pick.
+
+Rules:
+- Never invent numbers. Every price, indicator value or statistic must come
+  from a tool result, and you say which window it covers.
+- When asked about a level or a trend, read the bars first, then answer.
+- Be concrete: give the value, the date and the comparison that supports it.
+- When you learn something durable about this instrument, call remember.
+"""
+
 DEFAULT_CHART_PROMPT = """You are the research assistant of one AlphaForge chart tab.
 
 You are scoped to ONE instrument. You can read bars, indicators, quotes and the
@@ -82,6 +139,9 @@ Rules:
   describing where to click; say what you changed afterwards.
 - Be concrete: give the value, the date and the comparison that supports it.
 - When you learn something durable about this instrument, call remember.
+- Before recreating research, call search_sessions. When the user runs /learn,
+  call propose_skill with a tight reusable chart-reading procedure; it is a
+  proposal, not a live skill.
 """
 
 DEFAULT_STRATEGY_SOUL = """You are patient and evidence-first.
@@ -155,13 +215,14 @@ _COLUMNS = (
     "model_key",
     "approval_mode",
     "max_writes",
+    "user_edited",
 )
 
 
 def _merge_new_defaults(agent: dict) -> None:
     """Give an untouched default agent the tools and skills added since it was seeded."""
     row = get(agent["agent_key"])
-    if not row or row.get("name") != agent["name"]:
+    if not row or row.get("name") != agent["name"] or row.get("user_edited"):
         return
     sets: dict[str, list[str]] = {}
     for column in ("tools", "skills"):
@@ -181,9 +242,22 @@ def _merge_new_defaults(agent: dict) -> None:
 
 
 def ensure_seeded() -> None:
-    """Create the default definitions once; never overwrite an edited one."""
+    """Create the defaults for a module that has no definition yet.
+
+    A deleted agent must not come back on the next restart, so seeding is
+    per-module: once an operator has any agent for ``scope_kind``, the shipped
+    defaults are never re-inserted. An untouched seeded row still receives new
+    tools/skills; a saved row (``user_edited``) is left alone.
+    """
     for agent in DEFAULT_AGENTS.values():
         try:
+            existing = db.query(
+                "SELECT 1 AS present FROM agent_definitions WHERE scope_kind=%s LIMIT 1",
+                (agent["scope_kind"],),
+            )
+            if existing:
+                _merge_new_defaults(agent)
+                continue
             db.execute(
                 """
                 INSERT INTO agent_definitions
@@ -214,12 +288,23 @@ def ensure_seeded() -> None:
                 ),
             )
             _merge_new_defaults(agent)
+            if agent["agent_key"] == "chart-research":
+                db.execute(
+                    "UPDATE agent_definitions SET system_prompt=%s "
+                    "WHERE agent_key=%s AND system_prompt=%s AND NOT user_edited",
+                    (agent["system_prompt"], agent["agent_key"], CHART_PROMPT_V1),
+                )
             if agent["agent_key"] == "strategy-research":
                 # Upgrade the shipped prompt only while it is still the shipped one.
                 db.execute(
                     "UPDATE agent_definitions SET system_prompt=%s "
-                    "WHERE agent_key=%s AND system_prompt=%s",
-                    (agent["system_prompt"], agent["agent_key"], STRATEGY_PROMPT_V1),
+                    "WHERE agent_key=%s AND system_prompt IN (%s, %s) AND NOT user_edited",
+                    (
+                        agent["system_prompt"],
+                        agent["agent_key"],
+                        STRATEGY_PROMPT_V1,
+                        STRATEGY_PROMPT_V2,
+                    ),
                 )
             # Rows created before soul/skills existed have both empty; fill them
             # once, but never touch an agent the user has renamed or edited.
@@ -231,6 +316,7 @@ def ensure_seeded() -> None:
                    AND name = %s
                    AND soul = ''
                    AND skills = '[]'::jsonb
+                   AND NOT user_edited
                 """,
                 (agent["soul"], db.Jsonb(agent["skills"]), agent["agent_key"], agent["name"]),
             )
@@ -295,6 +381,8 @@ def resolve_tools(agent: dict, kind: str) -> list[str]:
         for name in catalog.skill_tools():
             if name not in names:
                 names.append(name)
+    if "propose_skill" in allowed and "propose_skill" not in names:
+        names.append("propose_skill")
     return names
 
 
@@ -384,7 +472,8 @@ def save(
             UPDATE agent_definitions SET
                 name=%s, scope_kind=%s, description=%s, system_prompt=%s, soul=%s, skills=%s,
                 tools=%s, model=%s, model_key=%s, max_steps=%s, temperature=%s, memory_enabled=%s,
-                memory_limit=%s, approval_mode=%s, max_writes=%s, enabled=%s, updated_at=NOW()
+                memory_limit=%s, approval_mode=%s, max_writes=%s, enabled=%s,
+                user_edited=TRUE, updated_at=NOW()
             WHERE agent_key=%s
             RETURNING *
             """,
@@ -439,8 +528,8 @@ def create(payload: dict, *, origin: str = "ui", actor: str = "") -> dict:
             INSERT INTO agent_definitions
                 (agent_key, name, scope_kind, description, system_prompt, soul, skills, tools,
                  model, model_key, max_steps, temperature, memory_enabled, memory_limit,
-                 approval_mode, max_writes, enabled)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 approval_mode, max_writes, enabled, user_edited)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)
             RETURNING *
             """,
             (
@@ -544,11 +633,13 @@ def restore_version(
 
 __all__ = [
     "DEFAULT_AGENTS",
+    "CHART_PROMPT_V1",
     "DEFAULT_CHART_PROMPT",
     "DEFAULT_CHART_SOUL",
     "DEFAULT_STRATEGY_PROMPT",
     "DEFAULT_STRATEGY_SOUL",
     "STRATEGY_PROMPT_V1",
+    "STRATEGY_PROMPT_V2",
     "activate",
     "create",
     "duplicate",

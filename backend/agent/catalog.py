@@ -26,6 +26,20 @@ TOOLS: tuple[ToolInfo, ...] = (
     ToolInfo("get_strategy", "读取策略", "读取当前策略的定义、代码与参数", "strategy", "read"),
     ToolInfo("list_versions", "列出版本", "列出已保存的源码版本", "strategy", "read"),
     ToolInfo("get_version", "读取版本", "读取某一个源码版本", "strategy", "read"),
+    ToolInfo(
+        "read_source",
+        "读取源码",
+        "分块读取当前版本或历史版本的完整源码",
+        "strategy",
+        "read",
+    ),
+    ToolInfo(
+        "edit_source",
+        "局部修改",
+        "对当前代码做精确替换并保存新版本（适合长文件）",
+        "strategy",
+        "write",
+    ),
     ToolInfo("save_source", "保存新版本", "修改代码/表达式/参数并追加一个新版本", "strategy", "write"),
     ToolInfo("run_backtest", "跑回测", "用当前版本排队一次回测", "strategy", "write"),
     ToolInfo("run_sweep", "参数扫描", "按参数网格排队多次回测", "strategy", "write"),
@@ -74,6 +88,20 @@ TOOLS: tuple[ToolInfo, ...] = (
     # Skills and the web: available to every module
     ToolInfo("list_skills", "技能库", "列出这个 agent 可加载的技能", "any", "skill"),
     ToolInfo("use_skill", "加载技能", "加载一个技能的完整说明", "any", "skill"),
+    ToolInfo(
+        "propose_skill",
+        "提议技能",
+        "把一段可复用的工作流提议为新技能，等待审批后进入技能库",
+        "any",
+        "skill",
+    ),
+    ToolInfo(
+        "search_sessions",
+        "检索历史会话",
+        "在自己的历史会话里检索做过的研究、结论和代码",
+        "any",
+        "data",
+    ),
     ToolInfo("web_search", "网络搜索", "搜索公开资料，返回标题/链接/摘要", "any", "data"),
     ToolInfo("fetch_url", "抓取网页", "读取一个网页的正文（只允许公网地址）", "any", "data"),
     # Memory (every project has one)

@@ -3,12 +3,14 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   agentKnowledgeApi,
+  agentMemoryApi,
   agentSettingsApi,
   agentTriggerApi,
   type AgentDefinition,
   type AgentDefinitionVersion,
   type AgentDocument,
   type AgentEmbeddingStatus,
+  type AgentMemory,
   type AgentModel,
   type AgentSettingsState,
   type AgentSkill,
@@ -17,7 +19,9 @@ import {
   type AgentUsage,
   type GlobalSettings,
 } from '../services/agentSettings'
+import { agentRsiApi, type AgentEpisode, type AgentLearning, type AgentLesson } from '../services/agentRsi'
 import { useToast } from '../stores/toast'
+import { toolLabel } from '../utils/toolLabels'
 import { t } from '../i18n'
 import AfModal from '../components/AfModal.vue'
 
@@ -30,6 +34,8 @@ const VIEW_KEYS = [
   'models',
   'skills',
   'knowledge',
+  'memory',
+  'learning',
   'schedules',
   'usage',
   'general',
@@ -90,6 +96,29 @@ const docTitle = ref('')
 const docContent = ref('')
 const savingDocument = ref(false)
 
+const learning = ref<AgentLearning | null>(null)
+const lessonDraft = ref({
+  content: '',
+  kind: 'lesson',
+  scope: '',
+  layer: 'project',
+  confidence: 0.6,
+})
+const savingLesson = ref(false)
+const decidingLesson = ref(0)
+const lessonModalOpen = ref(false)
+const journeyFilter = ref<'all' | 'lessons' | 'preferences' | 'proposals' | 'episodes'>('all')
+const journeyStatus = ref('')
+const selectedJourneyId = ref('')
+
+const memories = ref<AgentMemory[]>([])
+const memoryScope = ref('')
+const memoryLayer = ref('')
+const memoryQuery = ref('')
+const memoryContent = ref('')
+const memoryPinned = ref(false)
+const savingMemory = ref(false)
+
 const triggers = ref<AgentTrigger[]>([])
 const triggerEditor = ref<{
   trigger_id: string
@@ -97,6 +126,7 @@ const triggerEditor = ref<{
   prompt: string
   every_minutes: number
   model_key: string
+  interval: string
   enabled: boolean
 } | null>(null)
 const savingTrigger = ref(false)
@@ -130,6 +160,8 @@ const views = computed<Array<{ key: ViewKey; label: string; count: number | null
   { key: 'models', label: 'Model providers', count: models.value.length },
   { key: 'skills', label: 'Skills', count: allSkills.value.length },
   { key: 'knowledge', label: 'Knowledge', count: documents.value.length },
+  { key: 'memory', label: 'Memory', count: memories.value.length },
+  { key: 'learning', label: 'Learning', count: learning.value?.lessons?.length ?? 0 },
   { key: 'schedules', label: 'Schedules', count: triggers.value.length },
   { key: 'usage', label: 'Usage', count: null },
   { key: 'general', label: 'General', count: null },
@@ -235,6 +267,7 @@ function modelPayload(model: AgentModel) {
     context_window: model.context_window || 0,
     price_in: model.price_in || 0,
     price_out: model.price_out || 0,
+    reasoning_effort: model.reasoning_effort || '',
     enabled: model.enabled,
   }
 }
@@ -370,6 +403,8 @@ watch(
   (value) => {
     if (value === 'usage') void loadUsage()
     if (value === 'knowledge') void loadDocuments()
+    if (value === 'memory') void loadMemories()
+    if (value === 'learning') void loadLearning()
     if (value === 'schedules') void loadTriggers()
   },
   { immediate: true },
@@ -438,10 +473,11 @@ function newModel() {
     model: '',
     base_url: '',
     credential_env: 'DEEPSEEK_API_KEY',
-    max_tokens: 2048,
+    max_tokens: 8192,
     context_window: 0,
     price_in: 0,
     price_out: 0,
+    reasoning_effort: '',
     enabled: true,
   }
   modelSnapshot.value = JSON.stringify(modelPayload(modelEditor.value))
@@ -470,6 +506,7 @@ async function saveModel() {
       context_window: model.context_window || 0,
       price_in: model.price_in || 0,
       price_out: model.price_out || 0,
+      reasoning_effort: model.reasoning_effort || '',
       enabled: model.enabled,
     })
     addToast(t('Model saved'), 'success')
@@ -869,6 +906,433 @@ async function removeDocument(row: AgentDocument) {
   }
 }
 
+async function loadMemories() {
+  const scope = memoryScope.value.trim()
+  if (!scope) {
+    memories.value = []
+    return
+  }
+  try {
+    const res = await agentMemoryApi.list(
+      scope,
+      memoryLayer.value,
+      memoryQuery.value.trim(),
+      100,
+    )
+    memories.value = res.memories || []
+  } catch {
+    memories.value = []
+  }
+}
+
+function saveMemoryScope() {
+  try {
+    localStorage.setItem('af.memory.scope', memoryScope.value.trim())
+  } catch {
+    // Storage unavailable; the scope lasts for this page.
+  }
+  void loadMemories()
+}
+
+async function addMemory() {
+  const scope = memoryScope.value.trim()
+  const content = memoryContent.value.trim()
+  if (!scope || !content) return
+  savingMemory.value = true
+  try {
+    await agentMemoryApi.add(scope, content, (memoryLayer.value || 'project') as any, memoryPinned.value)
+    memoryContent.value = ''
+    memoryPinned.value = false
+    await loadMemories()
+    addToast(t('Memory saved'), 'success')
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not save the memory'), 'error')
+  } finally {
+    savingMemory.value = false
+  }
+}
+
+async function toggleMemoryPin(row: AgentMemory) {
+  try {
+    await agentMemoryApi.update(row.id, { pinned: !row.pinned })
+    await loadMemories()
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not update the memory'), 'error')
+  }
+}
+
+async function removeMemory(row: AgentMemory) {
+  if (!window.confirm(t('Delete this memory?'))) return
+  try {
+    await agentMemoryApi.remove(row.id)
+    await loadMemories()
+    addToast(t('Memory deleted'), 'success')
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not delete the memory'), 'error')
+  }
+}
+
+function rememberScope() {
+  memoryScope.value = localStorage.getItem('af.memory.scope') || ''
+}
+
+async function loadLearning() {
+  try {
+    learning.value = await agentRsiApi.learning()
+  } catch {
+    learning.value = null
+  }
+}
+
+async function addLesson() {
+  const draft = lessonDraft.value
+  if (!draft.content.trim()) return
+  savingLesson.value = true
+  try {
+    await agentRsiApi.addLesson({
+      content: draft.content.trim(),
+      kind: draft.kind,
+      scope: draft.scope.trim(),
+      layer: draft.layer,
+      confidence: draft.confidence,
+    })
+    draft.content = ''
+    lessonModalOpen.value = false
+    await loadLearning()
+    addToast(t('Lesson saved'), 'success')
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not save the lesson'), 'error')
+  } finally {
+    savingLesson.value = false
+  }
+}
+
+async function decideLesson(row: AgentLesson, approve: boolean) {
+  if (decidingLesson.value) return
+  decidingLesson.value = row.id
+  try {
+    await agentRsiApi.decideLesson(row.id, approve)
+    await loadLearning()
+    addToast(approve ? t('Proposal applied') : t('Proposal rejected'), 'success')
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not update the proposal'), 'error')
+  } finally {
+    decidingLesson.value = 0
+  }
+}
+
+type JourneyNodeType = 'lesson' | 'preference' | 'proposal' | 'episode' | 'skill'
+
+type JourneyNode = {
+  id: string
+  type: JourneyNodeType
+  lane: string
+  label: string
+  detail: string
+  created: number
+  x: number
+  y: number
+  color: string
+  status: string
+  scope: string
+  confidence: number
+  radius: number
+  lesson?: AgentLesson
+  episode?: AgentEpisode
+  evidence?: Record<string, any>
+}
+
+type JourneyEdge = {
+  id: string
+  from: string
+  to: string
+  kind: 'evidence' | 'sequence' | 'skill'
+}
+
+const JOURNEY_FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'lessons', label: 'Lessons' },
+  { key: 'preferences', label: 'Preferences' },
+  { key: 'proposals', label: 'Proposals' },
+  { key: 'episodes', label: 'Episodes' },
+] as const
+
+const JOURNEY_LANES = [
+  { key: 'module', label: 'Module' },
+  { key: 'project', label: 'Project' },
+  { key: 'session', label: 'Session' },
+  { key: 'proposal', label: 'Proposals' },
+  { key: 'skills', label: 'Skills' },
+  { key: 'episode', label: 'Episodes' },
+]
+
+function lessonPayload(row: AgentLesson): Record<string, any> {
+  if (row.kind !== 'prompt_patch' && row.kind !== 'skill_patch') return {}
+  try {
+    const value = JSON.parse(row.content || '{}')
+    return typeof value === 'object' && value ? value : {}
+  } catch {
+    return {}
+  }
+}
+
+function lessonText(row: AgentLesson): string {
+  const payload = lessonPayload(row)
+  return String(payload.text || row.content || '').trim()
+}
+
+function lessonScopeLane(row: AgentLesson): string {
+  if (row.kind === 'prompt_patch' || row.kind === 'skill_patch') return 'proposal'
+  if (row.layer === 'module') return 'module'
+  if (row.layer === 'session') return 'session'
+  return 'project'
+}
+
+function nodeColor(type: JourneyNodeType, status: string, outcome = ''): string {
+  if (type === 'episode') {
+    if (outcome === 'success') return '#2f855a'
+    if (outcome === 'partial') return '#d68910'
+    if (outcome === 'failure') return '#c53030'
+    return '#a0aec0'
+  }
+  if (type === 'skill') {
+    if (status === 'disabled') return '#a0aec0'
+    if (status === 'proposed') return '#d97706'
+    return '#0f766e'
+  }
+  if (type === 'proposal') {
+    if (status === 'applied') return '#2f855a'
+    if (status === 'rejected') return '#a0aec0'
+    return '#d97706'
+  }
+  if (type === 'preference') return '#6b46c1'
+  return '#2b6cb0'
+}
+
+function parseTime(value: string | null | undefined): number {
+  const stamp = Date.parse(String(value || ''))
+  return Number.isFinite(stamp) ? stamp : 0
+}
+
+function shortLabel(value: string, limit = 34): string {
+  const text = value.replace(/\s+/g, ' ').trim()
+  return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+}
+
+const journey = computed(() => {
+  const lessons = learning.value?.lessons || []
+  const episodes = learning.value?.episodes || []
+  const filter = journeyFilter.value
+  const status = journeyStatus.value
+  const wanted = (type: JourneyNodeType, rowStatus: string): boolean => {
+    if (filter === 'lessons' && type !== 'lesson') return false
+    if (filter === 'preferences' && type !== 'preference') return false
+    if (filter === 'proposals' && type !== 'proposal' && type !== 'skill') return false
+    if (filter === 'episodes' && type !== 'episode') return false
+    if (status && type !== 'episode' && type !== 'skill' && rowStatus !== status) return false
+    return true
+  }
+  const nodes: JourneyNode[] = []
+  const seenSkills = new Set<string>()
+  const referencedSkills = new Set<string>()
+  for (const row of lessons) {
+    const payload = lessonPayload(row)
+    const key = String(payload.skill_key || row.evidence?.skill_key || '')
+    if (key) referencedSkills.add(key)
+  }
+  for (const skill of learning.value?.skills || []) {
+    if (!referencedSkills.has(skill.skill_key)) continue
+    if (!wanted('skill', skill.enabled ? 'active' : 'disabled')) continue
+    seenSkills.add(skill.skill_key)
+    nodes.push({
+      id: `skill:${skill.skill_key}`,
+      type: 'skill',
+      lane: 'skills',
+      label: shortLabel(skill.name || skill.skill_key),
+      detail: skill.description || skill.skill_key,
+      created: parseTime(skill.created_at),
+      x: 0,
+      y: 0,
+      color: nodeColor('skill', skill.enabled ? 'active' : 'disabled'),
+      status: skill.enabled ? 'active' : 'disabled',
+      scope: skill.scope_kind || '',
+      confidence: 0,
+      radius: 8,
+      evidence: { skill_key: skill.skill_key },
+    })
+  }
+  for (const row of lessons) {
+    const type: JourneyNodeType =
+      row.kind === 'preference' ? 'preference' : row.kind === 'prompt_patch' || row.kind === 'skill_patch' ? 'proposal' : 'lesson'
+    if (!wanted(type, String(row.status || 'active'))) continue
+    const payload = lessonPayload(row)
+    const text = lessonText(row)
+    nodes.push({
+      id: `lesson:${row.id}`,
+      type,
+      lane: lessonScopeLane(row),
+      label: shortLabel(text || row.kind),
+      detail: text,
+      created: parseTime(row.created_at),
+      x: 0,
+      y: 0,
+      color: nodeColor(type, String(row.status || 'active')),
+      status: String(row.status || 'active'),
+      scope: String(row.scope || ''),
+      confidence: Number(row.confidence || 0),
+      radius: type === 'proposal' ? 8 : 7,
+      lesson: row,
+      evidence: row.evidence || {},
+    })
+    const skillKey = String(payload.skill_key || row.evidence?.skill_key || '')
+    if (skillKey && !seenSkills.has(skillKey) && wanted('skill', String(row.status || 'active'))) {
+      seenSkills.add(skillKey)
+      nodes.push({
+        id: `skill:${skillKey}`,
+        type: 'skill',
+        lane: 'skills',
+        label: shortLabel(skillKey),
+        detail: skillKey,
+        created: parseTime(row.created_at),
+        x: 0,
+        y: 0,
+        color: nodeColor('skill', String(row.status || 'active')),
+        status: String(row.status || 'active'),
+        scope: String(row.scope || ''),
+        confidence: Number(row.confidence || 0),
+        radius: 8,
+        evidence: { skill_key: skillKey },
+      })
+    }
+  }
+  for (const row of episodes) {
+    const type: JourneyNodeType = 'episode'
+    if (!wanted(type, '')) continue
+    const label = row.goal || row.summary || row.outcome || row.episode_id
+    nodes.push({
+      id: `episode:${row.episode_id}`,
+      type,
+      lane: 'episode',
+      label: shortLabel(label),
+      detail: row.summary || row.feedback_note || label,
+      created: parseTime(row.created_at),
+      x: 0,
+      y: 0,
+      color: nodeColor('episode', '', String(row.outcome || '')),
+      status: String(row.outcome || 'unknown'),
+      scope: String(row.scope || ''),
+      confidence: 0,
+      radius: 6,
+      episode: row,
+    })
+  }
+  nodes.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
+  const width = Math.max(640, 144 + nodes.length * 34)
+  const left = 108
+  const right = 36
+  const height = JOURNEY_LANES.length * 64 + 42
+  const laneIndex = new Map(JOURNEY_LANES.map((lane, index) => [lane.key, index]))
+  nodes.forEach((node, index) => {
+    const ratio = nodes.length <= 1 ? 0 : index / (nodes.length - 1)
+    node.x = left + ratio * (width - left - right)
+    node.y = 38 + (laneIndex.get(node.lane) ?? 0) * 64
+  })
+  const byId = new Map(nodes.map((node) => [node.id, node]))
+  const edges: JourneyEdge[] = []
+  const seen = new Set<string>()
+  const addEdge = (from: string, to: string, kind: JourneyEdge['kind']) => {
+    if (!byId.has(from) || !byId.has(to) || from === to) return
+    const id = `${from}->${to}:${kind}`
+    if (seen.has(id)) return
+    seen.add(id)
+    edges.push({ id, from, to, kind })
+  }
+  const episodeByTurn = new Map<string, string>()
+  const episodeByTask = new Map<string, string>()
+  for (const node of nodes) {
+    if (node.type !== 'episode' || !node.episode) continue
+    if (node.episode.turn_id) episodeByTurn.set(node.episode.turn_id, node.id)
+    if (node.episode.task_id) episodeByTask.set(node.episode.task_id, node.id)
+  }
+  const sequences = new Map<string, JourneyNode[]>()
+  for (const node of nodes) {
+    if (node.type === 'episode' || node.type === 'skill') continue
+    const key = `${node.scope}|${node.lane}`
+    const list = sequences.get(key) || []
+    list.push(node)
+    sequences.set(key, list)
+    const evidence = node.evidence || {}
+    const episodeId = String(evidence.episode_id || '')
+    if (episodeId) addEdge(`episode:${episodeId}`, node.id, 'evidence')
+    const turnId = String(evidence.turn_id || '')
+    if (turnId && episodeByTurn.has(turnId)) addEdge(episodeByTurn.get(turnId)!, node.id, 'evidence')
+    const taskId = String(evidence.task_id || '')
+    if (taskId && episodeByTask.has(taskId)) addEdge(episodeByTask.get(taskId)!, node.id, 'evidence')
+    const skillKey = String(node.lesson ? lessonPayload(node.lesson).skill_key || node.evidence?.skill_key || '' : '')
+    if (skillKey && byId.has(`skill:${skillKey}`)) addEdge(node.id, `skill:${skillKey}`, 'skill')
+  }
+  for (const list of sequences.values()) {
+    for (let index = 1; index < list.length; index += 1) {
+      addEdge(list[index - 1].id, list[index].id, 'sequence')
+    }
+  }
+  return {
+    nodes,
+    edges,
+    width,
+    height,
+    lanes: JOURNEY_LANES,
+    byId,
+    selected: selectedJourneyId.value ? byId.get(selectedJourneyId.value) || null : null,
+  }
+})
+
+function edgePath(edge: JourneyEdge): string {
+  const from = journey.value.byId.get(edge.from)
+  const to = journey.value.byId.get(edge.to)
+  if (!from || !to) return ''
+  const mid = (from.x + to.x) / 2
+  return `M ${from.x} ${from.y} C ${mid} ${from.y}, ${mid} ${to.y}, ${to.x} ${to.y}`
+}
+
+function selectJourney(node: JourneyNode) {
+  selectedJourneyId.value = selectedJourneyId.value === node.id ? '' : node.id
+}
+
+function journeyDate(node: JourneyNode): string {
+  if (!node.created) return ''
+  return new Date(node.created).toLocaleDateString()
+}
+
+function journeyDateTicks(): Array<{ x: number; label: string }> {
+  const nodes = journey.value.nodes
+  if (!nodes.length) return []
+  const ticks: Array<{ x: number; label: string }> = []
+  const step = Math.max(1, Math.ceil(nodes.length / 8))
+  for (let index = 0; index < nodes.length; index += step) {
+    ticks.push({ x: nodes[index].x, label: journeyDate(nodes[index]) })
+  }
+  return ticks
+}
+
+function isEdgeHot(edge: JourneyEdge): boolean {
+  const id = selectedJourneyId.value
+  return Boolean(id && (edge.from === id || edge.to === id))
+}
+
+function closeLessonModal() {
+  lessonModalOpen.value = false
+}
+
+function decideSelected(approve: boolean) {
+  const row = journey.value.selected?.lesson
+  if (row) void decideLesson(row, approve)
+}
+
+function outcomeCount(outcome: string): number {
+  return Number(learning.value?.outcomes?.find((row) => row.outcome === outcome)?.n || 0)
+}
+
 function newTrigger() {
   triggerEditor.value = {
     trigger_id: '',
@@ -876,6 +1340,7 @@ function newTrigger() {
     prompt: '',
     every_minutes: 1440,
     model_key: '',
+    interval: '1d',
     enabled: true,
   }
 }
@@ -887,6 +1352,7 @@ function editTrigger(row: AgentTrigger) {
     prompt: row.prompt,
     every_minutes: row.every_minutes,
     model_key: row.model_key,
+    interval: row.interval || '1d',
     enabled: row.enabled,
   }
 }
@@ -929,8 +1395,11 @@ async function runTrigger(row: AgentTrigger) {
 }
 
 onMounted(async () => {
+  rememberScope()
   await load()
   await Promise.all([loadDocuments(), loadTriggers()])
+  if (view.value === 'memory') void loadMemories()
+  if (view.value === 'learning') void loadLearning()
 })
 </script>
 
@@ -1179,7 +1648,7 @@ onMounted(async () => {
               >
                 <input type="checkbox" :checked="hasTool(tool.name)" @change="toggleTool(tool.name)" />
                 <span class="as-option-copy">
-                  <span class="as-option-name">{{ tool.label }}</span>
+                  <span class="as-option-name">{{ toolLabel(tool.name, tool.label) }}</span>
                   <span class="as-option-code">{{ tool.name }}</span>
                 </span>
               </label>
@@ -1389,6 +1858,15 @@ onMounted(async () => {
                 class="param-input"
               />
             </label>
+            <label class="as-field">
+              <span>{{ t('Reasoning effort') }}</span>
+              <select v-model="modelEditor.reasoning_effort" class="select-sm wide">
+                <option value="">{{ t('Provider default') }}</option>
+                <option value="low">{{ t('Low') }}</option>
+                <option value="medium">{{ t('Medium') }}</option>
+                <option value="high">{{ t('High') }}</option>
+              </select>
+            </label>
           </div>
 
           <label v-if="discovered.length" class="as-field">
@@ -1590,6 +2068,257 @@ onMounted(async () => {
       </section>
     </div>
 
+    <!-- ── Memory ─────────────────────────────────────────────────── -->
+    <div v-else-if="view === 'memory'" class="as-split">
+      <aside class="as-pane as-side">
+        <div class="as-side-head">
+          <h3>{{ t('Memory') }}</h3>
+          <span class="as-count">{{ memories.length }}</span>
+        </div>
+        <p class="as-side-note">
+          {{ t('Durable notes the assistant recalls. session = one chat, project = one strategy/chart, module = shared know-how.') }}
+        </p>
+        <div class="as-form" style="padding: 8px 12px">
+          <label class="as-field">
+            <span>{{ t('Scope') }}</span>
+            <input
+              v-model="memoryScope"
+              class="param-input mono"
+              :placeholder="t('strategy:<id> or chart:<market>:<symbol> or module:strategy')"
+              @keydown.enter="saveMemoryScope"
+            />
+          </label>
+          <div class="as-grid">
+            <label class="as-field">
+              <span>{{ t('Layer') }}</span>
+              <select v-model="memoryLayer" class="select-sm wide" @change="loadMemories">
+                <option value="">{{ t('All layers') }}</option>
+                <option value="session">{{ t('Session') }}</option>
+                <option value="project">{{ t('Project') }}</option>
+                <option value="module">{{ t('Module') }}</option>
+              </select>
+            </label>
+            <label class="as-field">
+              <span>{{ t('Search') }}</span>
+              <input
+                v-model="memoryQuery"
+                class="param-input"
+                @keydown.enter="loadMemories"
+              />
+            </label>
+          </div>
+          <button class="btn btn-xs" @click="saveMemoryScope">{{ t('Load') }}</button>
+        </div>
+        <div class="as-list">
+          <div v-for="row in memories" :key="row.id" class="as-list-item as-doc-item">
+            <button class="as-link" :title="t('Pin')" @click="toggleMemoryPin(row)">
+              {{ row.pinned ? '★' : '☆' }}
+            </button>
+            <span class="as-list-copy">
+              <span class="as-list-name">{{ row.content }}</span>
+              <span class="as-list-meta">{{ row.layer }} · {{ row.scope }}</span>
+            </span>
+            <button class="as-link" @click="removeMemory(row)">{{ t('Delete') }}</button>
+          </div>
+          <p v-if="!memories.length" class="as-empty">
+            {{ memoryScope.trim() ? t('No memories for this scope.') : t('Enter a scope to load its memories.') }}
+          </p>
+        </div>
+      </aside>
+
+      <section class="as-pane as-detail">
+        <header class="as-detail-head">
+          <div class="as-detail-title">
+            <h3>{{ t('Add memory') }}</h3>
+            <p>{{ t('A self-contained sentence. It is injected into later turns in this scope.') }}</p>
+          </div>
+        </header>
+        <div class="as-form as-form-pad">
+          <label class="as-field">
+            <span>{{ t('Content') }}</span>
+            <textarea v-model="memoryContent" class="as-textarea" rows="6"></textarea>
+          </label>
+          <label class="as-switch">
+            <input v-model="memoryPinned" type="checkbox" />
+            <span class="as-switch-track"><span class="as-switch-thumb"></span></span>
+            <span>{{ t('Pin to the top') }}</span>
+          </label>
+          <div>
+            <button
+              class="btn btn-sm btn-primary"
+              :disabled="savingMemory || !memoryScope.trim() || !memoryContent.trim()"
+              @click="addMemory"
+            >
+              {{ savingMemory ? t('Saving…') : t('Save memory') }}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ── Learning journey ─────────────────────────────────────── -->
+    <section v-else-if="view === 'learning'" class="as-pane as-detail as-journey-pane as-journey-single">
+      <header class="as-detail-head">
+        <div class="as-detail-title">
+          <h3>{{ t('Learning journey') }}</h3>
+          <p>{{ t('Lessons and proposals grow from work, corrections and failures. Click a node to inspect it.') }}</p>
+        </div>
+        <div class="as-detail-actions">
+          <span class="badge" :class="learning?.auto_apply ? 'green' : 'gray'">
+            {{ learning?.auto_apply ? t('Auto-apply on') : t('Approval required') }}
+          </span>
+          <button class="btn btn-xs" @click="lessonModalOpen = true">+ {{ t('Add a lesson') }}</button>
+        </div>
+      </header>
+
+      <div class="as-journey-toolbar as-journey-toolbar-top">
+        <div class="as-journey-filters">
+          <button
+            v-for="item in JOURNEY_FILTERS"
+            :key="item.key"
+            class="as-journey-chip"
+            :class="{ active: journeyFilter === item.key }"
+            @click="journeyFilter = item.key"
+          >{{ t(item.label) }}</button>
+        </div>
+        <select v-model="journeyStatus" class="select-sm">
+          <option value="">{{ t('All statuses') }}</option>
+          <option value="active">{{ t('Active') }}</option>
+          <option value="proposed">{{ t('Proposed') }}</option>
+          <option value="applied">{{ t('Applied') }}</option>
+          <option value="rejected">{{ t('Rejected') }}</option>
+        </select>
+        <span class="as-journey-stats">
+          {{ t('success') }} {{ outcomeCount('success') }} ·
+          {{ t('partial') }} {{ outcomeCount('partial') }} ·
+          {{ t('failure') }} {{ outcomeCount('failure') }}
+        </span>
+        <span class="as-spacer"></span>
+        <span class="as-journey-legend-inline">
+          <span><i class="as-journey-dot" style="background: #2b6cb0"></i>{{ t('Lesson') }}</span>
+          <span><i class="as-journey-dot" style="background: #6b46c1"></i>{{ t('Preference') }}</span>
+          <span><i class="as-journey-dot" style="background: #d97706"></i>{{ t('Proposal') }}</span>
+          <span><i class="as-journey-dot" style="background: #2f855a"></i>{{ t('Success') }}</span>
+          <span><i class="as-journey-dot" style="background: #c53030"></i>{{ t('Failure') }}</span>
+        </span>
+      </div>
+
+      <div class="as-journey-scroll">
+        <svg
+          class="as-journey-svg"
+          :viewBox="`0 0 ${journey.width} ${journey.height}`"
+          :style="{ width: journey.width + 'px', height: journey.height + 'px' }"
+        >
+          <g class="as-journey-lanes">
+            <g v-for="(lane, index) in journey.lanes" :key="lane.key">
+              <text x="14" :y="38 + index * 64">{{ t(lane.label) }}</text>
+              <line x1="92" :y1="38 + index * 64" :x2="journey.width - 24" :y2="38 + index * 64" />
+            </g>
+          </g>
+          <g class="as-journey-edges">
+            <path
+              v-for="edge in journey.edges"
+              :key="edge.id"
+              :d="edgePath(edge)"
+              :class="[edge.kind, { hot: isEdgeHot(edge) }]"
+            />
+          </g>
+          <g class="as-journey-nodes">
+            <g
+              v-for="node in journey.nodes"
+              :key="node.id"
+              class="as-journey-node"
+              :class="[node.type, node.status, { selected: selectedJourneyId === node.id }]"
+              :transform="`translate(${node.x}, ${node.y})`"
+              role="button"
+              tabindex="0"
+              @click="selectJourney(node)"
+              @keydown.enter="selectJourney(node)"
+            >
+              <title>{{ node.label }} — {{ node.detail }}</title>
+              <rect
+                v-if="node.type === 'proposal' || node.type === 'skill'"
+                x="-7"
+                y="-7"
+                width="14"
+                height="14"
+                rx="3"
+                :fill="node.color"
+                :stroke="node.color"
+              />
+              <path
+                v-else-if="node.type === 'preference'"
+                d="M 0 -8 L 8 0 L 0 8 L -8 0 Z"
+                :fill="node.color"
+                :stroke="node.color"
+              />
+              <circle
+                v-else
+                :r="node.radius"
+                :fill="node.color"
+                :stroke="node.color"
+              />
+              <text y="20" text-anchor="middle">{{ node.label }}</text>
+            </g>
+          </g>
+          <g class="as-journey-dates">
+            <text
+              v-for="tick in journeyDateTicks()"
+              :key="`${tick.x}-${tick.label}`"
+              :x="tick.x"
+              :y="journey.height - 10"
+              text-anchor="middle"
+            >{{ tick.label }}</text>
+          </g>
+        </svg>
+        <p v-if="!journey.nodes.length" class="as-empty as-journey-empty">
+          {{ t('No learning yet. Work with the assistant, correct it, or run a long task.') }}
+        </p>
+      </div>
+
+      <div v-if="journey.selected" class="as-journey-detail">
+        <div class="as-journey-detail-head">
+          <span class="as-journey-kind">{{ journey.selected.type }}</span>
+          <span class="as-journey-status">{{ journey.selected.status }}</span>
+          <span class="as-spacer"></span>
+          <span class="as-hint">{{ journeyDate(journey.selected) }}</span>
+          <button class="as-link" :aria-label="t('Close')" @click="selectedJourneyId = ''">×</button>
+        </div>
+        <div v-if="journey.selected.scope" class="as-journey-scope mono">
+          {{ journey.selected.scope }}
+        </div>
+        <div v-if="journey.selected.confidence" class="as-hint">
+          {{ t('Confidence') }} {{ Math.round(journey.selected.confidence * 100) }}%
+        </div>
+        <div class="as-journey-detail-body">{{ journey.selected.detail }}</div>
+        <div v-if="journey.selected.episode" class="as-journey-episode">
+          <div v-if="journey.selected.episode.feedback_note" class="as-hint">
+            {{ journey.selected.episode.feedback_note }}
+          </div>
+          <div v-if="journey.selected.episode.signals" class="as-journey-signals">
+            {{ t('Signals') }}:
+            {{ Object.entries(journey.selected.episode.signals).map(([k, v]) => `${k}=${String(v)}`).join(' · ') }}
+          </div>
+        </div>
+        <div
+          v-if="journey.selected.lesson && journey.selected.lesson.status === 'proposed'"
+          class="as-journey-actions"
+        >
+          <button
+            class="btn btn-xs"
+            :disabled="decidingLesson === journey.selected.lesson.id"
+            @click="decideSelected(false)"
+          >{{ t('Reject') }}</button>
+          <button
+            class="btn btn-xs btn-primary"
+            :disabled="decidingLesson === journey.selected.lesson.id"
+            @click="decideSelected(true)"
+          >{{ t('Approve') }}</button>
+        </div>
+      </div>
+      <p v-else class="as-empty">{{ t('Click a node to inspect the lesson, proposal or episode.') }}</p>
+    </section>
+
     <!-- ── Schedules ──────────────────────────────────────────────── -->
     <div v-else-if="view === 'schedules'" class="as-split">
       <aside class="as-pane as-side">
@@ -1664,6 +2393,19 @@ onMounted(async () => {
                   <option v-for="model in models" :key="model.model_key" :value="model.model_key">
                     {{ model.label || model.model_key }}
                   </option>
+                </select>
+              </label>
+              <label class="as-field">
+                <span>{{ t('Interval') }}</span>
+                <select v-model="triggerEditor.interval" class="select-sm wide">
+                  <option value="1d">{{ t('Daily') }}</option>
+                  <option value="1H">1H</option>
+                  <option value="30m">30m</option>
+                  <option value="15m">15m</option>
+                  <option value="5m">5m</option>
+                  <option value="1m">1m</option>
+                  <option value="1w">1w</option>
+                  <option value="4H">4H</option>
                 </select>
               </label>
             </div>
@@ -1819,6 +2561,64 @@ onMounted(async () => {
       </div>
     </section>
   </div>
+
+  <AfModal
+    v-if="lessonModalOpen"
+    :title="t('Add a lesson')"
+    size="md"
+    @close="closeLessonModal"
+  >
+    <div class="as-form">
+      <div class="as-grid">
+        <label class="as-field">
+          <span>{{ t('Kind') }}</span>
+          <select v-model="lessonDraft.kind" class="select-sm wide">
+            <option value="lesson">{{ t('Lesson') }}</option>
+            <option value="preference">{{ t('Preference') }}</option>
+          </select>
+        </label>
+        <label class="as-field">
+          <span>{{ t('Layer') }}</span>
+          <select v-model="lessonDraft.layer" class="select-sm wide">
+            <option value="project">{{ t('Project') }}</option>
+            <option value="module">{{ t('Module') }}</option>
+            <option value="session">{{ t('Session') }}</option>
+          </select>
+        </label>
+      </div>
+      <label class="as-field">
+        <span>{{ t('Scope') }}</span>
+        <input
+          v-model="lessonDraft.scope"
+          class="param-input mono"
+          :placeholder="t('strategy:<id> or chart:<market>:<symbol> (empty = whole project)')"
+        />
+      </label>
+      <label class="as-field">
+        <span>{{ t('Content') }}</span>
+        <textarea v-model="lessonDraft.content" class="as-textarea" rows="6"></textarea>
+      </label>
+      <label class="as-field">
+        <span>{{ t('Confidence') }}</span>
+        <input
+          v-model.number="lessonDraft.confidence"
+          type="number"
+          min="0"
+          max="1"
+          step="0.05"
+          class="param-input"
+        />
+      </label>
+      <div class="as-detail-actions">
+        <button class="btn btn-xs" @click="closeLessonModal">{{ t('Cancel') }}</button>
+        <button
+          class="btn btn-sm btn-primary"
+          :disabled="savingLesson || !lessonDraft.content.trim()"
+          @click="addLesson"
+        >{{ savingLesson ? t('Saving…') : t('Save lesson') }}</button>
+      </div>
+    </div>
+  </AfModal>
 
   <AfModal
     v-if="agentVersionOpen"
@@ -2248,8 +3048,137 @@ onMounted(async () => {
   color: var(--text2);
 }
 
+
+/* ── Learning journey ──────────────────────────────────────────── */
+.as-journey-single { display: flex; flex-direction: column; gap: 8px; }
+.as-journey-toolbar-top { flex-wrap: wrap; gap: 8px 10px; }
+.as-journey-toolbar-top .as-journey-filters { margin: 0; }
+.as-journey-stats { font-size: 10.5px; color: var(--text2); white-space: nowrap; }
+.as-journey-legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 10px;
+  color: var(--text2);
+}
+
+.as-journey-split { grid-template-columns: 232px minmax(0, 1fr); }
+.as-journey-pane { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.as-journey-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text2);
+}
+.as-journey-scroll {
+  position: relative;
+  overflow: auto;
+  min-height: 420px;
+  max-height: 62vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.as-journey-svg { display: block; }
+.as-journey-lanes text { font-size: 9.5px; fill: var(--text2); }
+.as-journey-lanes line { stroke: var(--border); stroke-dasharray: 2 5; opacity: 0.8; }
+.as-journey-edges path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text2) 45%, transparent);
+  stroke-width: 1;
+  opacity: 0.45;
+  transition: opacity 0.15s, stroke 0.15s;
+}
+.as-journey-edges path.sequence { stroke-dasharray: 3 4; opacity: 0.3; }
+.as-journey-edges path.skill { stroke: #0f766e; }
+.as-journey-edges path.evidence { stroke: #2b6cb0; }
+.as-journey-edges path.hot { opacity: 0.95; stroke-width: 1.6; }
+.as-journey-node { cursor: pointer; outline: none; }
+.as-journey-node text {
+  font-size: 9px;
+  fill: var(--text2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.as-journey-node:hover text,
+.as-journey-node.selected text,
+.as-journey-node:focus text { opacity: 1; }
+.as-journey-node circle,
+.as-journey-node rect,
+.as-journey-node path { stroke-width: 1.4; }
+.as-journey-node.selected circle,
+.as-journey-node.selected rect,
+.as-journey-node.selected path {
+  stroke: var(--text);
+  stroke-width: 2.2;
+}
+.as-journey-node.rejected { opacity: 0.4; }
+.as-journey-node.episode circle { opacity: 0.9; }
+.as-journey-dates text { font-size: 9px; fill: var(--text2); opacity: 0.8; }
+.as-journey-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.as-journey-filters { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+.as-journey-chip {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text2);
+  font: inherit;
+  font-size: 10px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.as-journey-chip:hover { background: var(--hover); color: var(--text); }
+.as-journey-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.as-journey-legend {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+  margin: 8px 0;
+  font-size: 10.5px;
+  color: var(--text2);
+}
+.as-journey-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+.as-journey-detail {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: 11px;
+  min-height: 0;
+}
+.as-journey-detail-head { display: flex; align-items: center; gap: 6px; }
+.as-journey-kind,
+.as-journey-status {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 9.5px;
+  color: var(--text2);
+  text-transform: capitalize;
+}
+.as-journey-scope { margin-top: 4px; font-size: 10px; color: var(--text2); }
+.as-journey-detail-body {
+  margin-top: 5px;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  color: var(--text);
+}
+.as-journey-episode { margin-top: 5px; color: var(--text2); }
+.as-journey-signals { font-size: 10px; margin-top: 3px; }
+.as-journey-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+
 @media (max-width: 960px) {
   .as-split { grid-template-columns: minmax(0, 1fr); }
+  .as-journey-split { grid-template-columns: minmax(0, 1fr); }
   .as-detail { min-height: 0; }
   .as-nav-meta { margin-left: 0; }
 }

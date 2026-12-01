@@ -19,6 +19,8 @@ import {
 } from '../services/agentSettings'
 import { t } from '../i18n'
 import { renderMarkdown } from '../utils/markdown'
+import { toolLabel } from '../utils/toolLabels'
+import { agentRsiApi, type AgentTask } from '../services/agentRsi'
 
 const props = withDefaults(
   defineProps<{
@@ -75,14 +77,14 @@ const modelValue = ref('')
 // low / medium / high; '' follows the model profile's own default.
 const effort = ref('')
 const effortMenuOpen = ref(false)
-const EFFORTS = [
-  { value: '', label: 'Auto' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-]
+const EFFORTS = computed(() => [
+  { value: '', label: t('Auto') },
+  { value: 'low', label: t('Low') },
+  { value: 'medium', label: t('Medium') },
+  { value: 'high', label: t('High') },
+])
 const effortLabel = computed(
-  () => EFFORTS.find((item) => item.value === effort.value)?.label || 'Auto',
+  () => EFFORTS.value.find((item) => item.value === effort.value)?.label || t('Auto'),
 )
 const modelMenuOpen = ref(false)
 // A model the user picked is kept even when the agent's own profile differs.
@@ -102,8 +104,20 @@ type QueuedMessage = { id: number; text: string }
 const queue = ref<QueuedMessage[]>([])
 let queuedId = 0
 const flushing = ref(false)
+// A queued message can interrupt the running turn and run immediately.
+const interrupting = ref(false)
+// The server tags streamed deltas with the model step they belong to; a new
+// step starts a new bubble instead of appending to the previous thought.
+const streamingSeq = ref(-1)
+// Follow the bottom only while the user is already at the bottom.
+const stickToBottom = ref(true)
 // Name of the slash command currently running ('' when idle).
 const runningCommand = ref('')
+// The active long task for this session (one at a time).
+const task = ref<AgentTask | null>(null)
+const tasks = ref<AgentTask[]>([])
+const taskGuidance = ref('')
+const taskBusy = ref(false)
 
 const threadId = computed(() => activeSessionId.value)
 const interactive = computed(() => !scopeEmpty(props.scope))
@@ -138,6 +152,21 @@ const pendingApproval = computed<AssistantApproval | null>(
 )
 const busy = computed(() => sending.value || Boolean(active.value))
 const lastId = computed(() => state.value?.next_after_id || 0)
+const taskTerminal = computed(() =>
+  ['completed', 'failed', 'cancelled'].includes(String(task.value?.status || '')),
+)
+function taskStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    planning: 'Planning',
+    running: 'Running',
+    paused: 'Paused',
+    awaiting_approval: 'Awaiting approval',
+    completed: 'Completed',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+  }
+  return t(labels[status] || status)
+}
 
 // The drawer header is the tab's title. It carries the agent identity instead
 // of a generic "Research assistant" label, so the panel does not need a second
@@ -327,31 +356,12 @@ const items = computed<Item[]>(() => {
   return out
 })
 
-const TOOL_LABELS: Record<string, string> = {
-  get_strategy: '读取策略',
-  list_versions: '查看版本',
-  get_version: '读取版本',
-  save_source: '保存新版本',
-  run_backtest: '跑回测',
-  run_sweep: '参数扫描',
-  list_runs: '查看回测',
-  get_run: '读取回测',
-  get_batch: '读取扫描',
-  compare_runs: '对比回测',
-  job_status: '查询任务',
-  wait_job: '等待任务',
-  preview_holdings: '预览持仓',
-  list_markets: '查看市场',
-  search_instruments: '搜索标的',
-  note: '记录笔记',
-}
-
 function stepCount(count: number) {
   return count === 1 ? t('{n} step', { n: count }) : t('{n} steps', { n: count })
 }
 
-function toolLabel(name: string) {
-  return toolLabels.value[name] || TOOL_LABELS[name] || name
+function labelForTool(name: string) {
+  return toolLabel(name, toolLabels.value[name] || '')
 }
 
 async function loadToolLabels() {
@@ -454,6 +464,11 @@ function syncScrollbar() {
 }
 
 function onBodyScroll() {
+  const box = scrollBox.value
+  if (box) {
+    stickToBottom.value =
+      box.scrollHeight - box.scrollTop - box.clientHeight < 48
+  }
   syncScrollbar()
   bodyScrolling.value = true
   if (scrollIdleTimer) window.clearTimeout(scrollIdleTimer)
@@ -467,6 +482,7 @@ async function scrollToEnd() {
   await nextTick()
   const box = scrollBox.value
   if (box) box.scrollTop = box.scrollHeight
+  stickToBottom.value = true
   syncScrollbar()
 }
 
@@ -515,9 +531,31 @@ async function selectSession(id: string) {
   state.value = null
   streamingText.value = ''
   streamingTurnId.value = ''
+  streamingSeq.value = -1
+  stickToBottom.value = true
   // The queue belongs to the session that was showing; it does not follow.
   queue.value = []
+  task.value = null
+  tasks.value = []
   await load()
+}
+
+async function onSessionChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value) await selectSession(value)
+}
+
+async function removeActiveSession() {
+  if (!activeSessionId.value) return
+  if (!window.confirm(t('Delete this session? The transcript cannot be recovered.'))) return
+  try {
+    await agentSessionApi.remove(activeSessionId.value)
+    activeSessionId.value = ''
+    state.value = null
+    await loadSessions()
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || t('Could not delete the session')
+  }
 }
 
 async function newSession(): Promise<string> {
@@ -531,6 +569,65 @@ async function newSession(): Promise<string> {
   await selectSession(session.thread_id)
   return session.thread_id
 }
+
+async function loadTask() {
+  if (!activeSessionId.value) {
+    tasks.value = []
+    task.value = null
+    return
+  }
+  try {
+    const res = await agentRsiApi.tasks(activeSessionId.value)
+    tasks.value = res.tasks || []
+    const live = ['planning', 'running', 'paused', 'awaiting_approval']
+    task.value = tasks.value.find((row) => live.includes(row.status)) || tasks.value[0] || null
+  } catch {
+    tasks.value = []
+    task.value = null
+  }
+}
+
+async function startTask(goal: string): Promise<void> {
+  const id = activeSessionId.value || (await newSession())
+  const picked = selectedModel.value
+  const res = await agentRsiApi.createTask(id, {
+    goal,
+    model_key: picked?.model_key || '',
+    model: picked?.model || '',
+  })
+  task.value = res.task
+  await loadTask()
+}
+
+async function taskAction(action: 'pause' | 'resume' | 'cancel') {
+  if (!task.value || taskBusy.value) return
+  taskBusy.value = true
+  error.value = ''
+  try {
+    await agentRsiApi.action(task.value.task_id, action)
+    await loadTask()
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || t('Could not update the task')
+  } finally {
+    taskBusy.value = false
+  }
+}
+
+async function sendTaskGuidance() {
+  const text = taskGuidance.value.trim()
+  if (!task.value || !text || taskBusy.value) return
+  taskBusy.value = true
+  try {
+    await agentRsiApi.guidance(task.value.task_id, text)
+    taskGuidance.value = ''
+    await loadTask()
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || t('Could not send guidance')
+  } finally {
+    taskBusy.value = false
+  }
+}
+
 
 async function loadCatalog() {
   try {
@@ -629,9 +726,11 @@ async function load(afterId = 0) {
     if (settled || !merged.active_turn || merged.pending_approval) {
       streamingText.value = ''
       streamingTurnId.value = ''
+      streamingSeq.value = -1
     }
     error.value = ''
-    await scrollToEnd()
+    await loadTask()
+    if (stickToBottom.value) await scrollToEnd()
   } catch (e: any) {
     error.value = e?.response?.data?.detail || t('Could not load the assistant')
   } finally {
@@ -656,6 +755,8 @@ async function sendText(text: string): Promise<boolean> {
   error.value = ''
   streamingText.value = ''
   streamingTurnId.value = ''
+  streamingSeq.value = -1
+  stickToBottom.value = true
   try {
     const id = activeSessionId.value || (await newSession())
     const picked = selectedModel.value
@@ -706,13 +807,33 @@ function submit() {
   })
 }
 
+function submitTask() {
+  const text = prompt.value.trim()
+  if (!text || busy.value || runningCommand.value) return
+  prompt.value = ''
+  void nextTick(resizeInput)
+  runningCommand.value = 'task'
+  error.value = ''
+  void startTask(text)
+    .catch((e: any) => {
+      error.value = e?.response?.data?.detail || t('Could not start the task')
+    })
+    .finally(() => {
+      runningCommand.value = ''
+    })
+}
+
 const COMMANDS = [
+  { name: 'learn', hint: 'Distill this session into a reusable skill' },
+  { name: 'task', hint: 'Start a long task with a plan' },
   { name: 'compact', hint: 'Fold the session into a summary' },
   { name: 'clear', hint: 'Delete the transcript and start over' },
 ]
 
 async function runCommand(text: string) {
-  const command = text.slice(1).split(/\s+/)[0].toLowerCase()
+  const match = text.match(/^\/([a-z]+)\s*([\s\S]*)$/i)
+  const command = (match?.[1] || '').toLowerCase()
+  const argument = (match?.[2] || '').trim()
   if (!COMMANDS.some((item) => item.name === command)) {
     error.value = t('Unknown command: {name}', { name: `/${command}` })
     return
@@ -723,6 +844,39 @@ async function runCommand(text: string) {
   }
   if (!activeSessionId.value) {
     error.value = t('Send a message first')
+    return
+  }
+  if (command === 'learn') {
+    const focus = argument || 'the workflow we just went through in this session'
+    const learnPrompt =
+      '[/learn] Distil a reusable skill from this session. Call propose_skill with a ' +
+      'lowercase-hyphen skill_key, a name, a one-sentence description, scope_kind, and ' +
+      'a compact markdown body. Capture only procedures actually verified here; do not ' +
+      'invent commands or paths. It is a proposal for an operator. Focus: ' + focus
+    runningCommand.value = 'learn'
+    error.value = ''
+    try {
+      const ok = await sendText(learnPrompt)
+      if (!ok) error.value = t('Could not start the learning turn')
+    } finally {
+      runningCommand.value = ''
+    }
+    return
+  }
+  if (command === 'task') {
+    if (!argument) {
+      error.value = t('Describe the task after /task')
+      return
+    }
+    runningCommand.value = 'task'
+    error.value = ''
+    try {
+      await startTask(argument)
+    } catch (e: any) {
+      error.value = e?.response?.data?.detail || t('Could not start the task')
+    } finally {
+      runningCommand.value = ''
+    }
     return
   }
   if (command === 'clear') {
@@ -777,9 +931,41 @@ function unqueue(id: number) {
   queue.value = queue.value.filter((item) => item.id !== id)
 }
 
+/** Interrupt the running turn and send this queued message right now. */
+async function runQueuedNow(item: QueuedMessage) {
+  if (interrupting.value || sending.value) return
+  const index = queue.value.findIndex((entry) => entry.id === item.id)
+  if (index < 0) return
+  queue.value.splice(index, 1)
+  interrupting.value = true
+  // Block the automatic queue flush while the interrupt request is in flight.
+  sending.value = true
+  error.value = ''
+  try {
+    if (active.value) {
+      try {
+        await agentSessionApi.cancel(activeSessionId.value)
+      } catch {
+        // The turn may have finished between the render and the click.
+      }
+      streamingText.value = ''
+      streamingTurnId.value = ''
+      streamingSeq.value = -1
+    }
+    const ok = await sendText(item.text)
+    if (!ok) queue.value.unshift(item)
+  } catch (e: any) {
+    queue.value.unshift(item)
+    error.value = e?.response?.data?.detail || t('Could not run the queued message')
+  } finally {
+    interrupting.value = false
+    sending.value = false
+  }
+}
+
 // The queue drains when the running turn settles, whatever its outcome.
 async function flushQueue() {
-  if (flushing.value || sending.value || active.value || !queue.value.length) return
+  if (flushing.value || sending.value || interrupting.value || active.value || !queue.value.length) return
   flushing.value = true
   try {
     while (queue.value.length && !sending.value && !active.value) {
@@ -841,20 +1027,20 @@ const intro = computed(() => {
 const EXAMPLES = computed(() =>
   props.seeding
     ? [
-        '做一个 60 日动量的月度调仓策略，持有最强的 5 只。',
-        '用双均线交叉做趋势跟随，先把代码写出来。',
-        '给我一个低回撤的择时策略，并说明它靠什么赚钱。',
+        t('Build a 60-day momentum strategy, rebalance monthly and hold the strongest 5.'),
+        t('Write a dual moving-average trend strategy and show me the code first.'),
+        t('Give me a low-drawdown timing strategy and explain how it makes money.'),
       ]
     : props.scope.kind === 'chart'
     ? [
-        '当前走势的结构怎么样？关键支撑和压力在哪？',
-        'MACD 和均线现在是什么状态？',
-        '最近 20 根 K 线的波动和成交量有什么特点？',
+        t('What is the structure here? Where are the key support and resistance levels?'),
+        t('What are MACD and the moving averages saying right now?'),
+        t('What stands out about volatility and volume over the last 20 bars?'),
       ]
     : [
-        '最近一次回测的表现怎么样？和上一个版本比呢？',
-        '把调仓改成每月一次，然后跑一次回测。',
-        '这个策略在什么行情下会失效？给出证据。',
+        t('How did the latest backtest do, and how does it compare with the previous version?'),
+        t('Change the rebalance to monthly, then run a backtest.'),
+        t('When does this strategy stop working? Give me the evidence.'),
       ],
 )
 
@@ -890,6 +1076,7 @@ const scopeId = computed(() => scopeKey(props.scope))
 const refreshSoon = debounce(() => {
   void loadSessions()
   void refresh()
+  void loadTask()
 }, 500)
 
 // A chart tab can change instrument without remounting; the thread follows.
@@ -902,6 +1089,8 @@ watch(scopeId, async () => {
   sessions.value = []
   activeSessionId.value = ''
   queue.value = []
+  task.value = null
+  tasks.value = []
   // Each project remembers its own model; the previous tab's choice is not
   // carried over when this one has no stored preference.
   modelValue.value = ''
@@ -945,10 +1134,16 @@ onMounted(async () => {
           String(event.turn_id) !== streamingTurnId.value
         ) {
           streamingText.value = ''
+          streamingSeq.value = -1
         }
         streamingTurnId.value = String(event.turn_id || streamingTurnId.value || '')
+        const seq = Number(event.seq ?? 0)
+        if (seq !== streamingSeq.value) {
+          streamingText.value = ''
+          streamingSeq.value = seq
+        }
         streamingText.value += String(event.delta)
-        void scrollToEnd()
+        if (stickToBottom.value) void scrollToEnd()
         return
       }
       refreshSoon()
@@ -1019,7 +1214,79 @@ defineExpose({ refresh })
       </select>
     </div>
 
-    <div v-else class="ap-body-wrap">
+    <template v-else>
+    <div class="ap-sessions">
+      <select
+        class="ap-session-select"
+        :value="activeSessionId"
+        :aria-label="t('Sessions')"
+        @change="onSessionChange"
+      >
+        <option v-for="session in sessions" :key="session.thread_id" :value="session.thread_id">
+          {{ session.title || t('New session') }}
+        </option>
+      </select>
+      <button class="ap-session-btn" :title="t('New session')" :aria-label="t('New session')" @click="newSession()">+</button>
+      <button
+        class="ap-session-btn"
+        :title="t('Delete session')"
+        :aria-label="t('Delete session')"
+        @click="removeActiveSession"
+      >×</button>
+    </div>
+    <div v-if="task" class="ap-task">
+      <div class="ap-task-head">
+        <span class="ap-task-title">{{ task.title || task.goal }}</span>
+        <span class="ap-task-status">
+          {{ taskStatusLabel(task.status) }} · {{ task.step_index }}/{{ task.plan?.length || 0 }}
+        </span>
+        <span class="ap-spacer"></span>
+        <button
+          v-if="task.status === 'running' || task.status === 'planning'"
+          class="ap-task-btn"
+          :disabled="taskBusy"
+          @click="taskAction('pause')"
+        >{{ t('Pause') }}</button>
+        <button
+          v-if="task.status === 'paused' || task.status === 'failed'"
+          class="ap-task-btn"
+          :disabled="taskBusy"
+          @click="taskAction('resume')"
+        >{{ t('Resume') }}</button>
+        <button
+          v-if="!taskTerminal"
+          class="ap-task-btn"
+          :disabled="taskBusy"
+          @click="taskAction('cancel')"
+        >{{ t('Cancel') }}</button>
+      </div>
+      <details class="ap-task-plan">
+        <summary>{{ t('Plan') }} · {{ task.steps.length }} {{ t('steps') }}</summary>
+        <div
+          v-for="step in task.steps"
+          :key="step.id"
+          class="ap-task-step"
+          :class="step.status"
+        >
+          <span class="ap-task-dot" aria-hidden="true"></span>
+          <span class="ap-task-step-title">{{ step.step_index + 1 }}. {{ step.title }}</span>
+          <span class="ap-task-step-status">{{ step.status }}</span>
+        </div>
+      </details>
+      <div v-if="task.last_error" class="ap-task-error">{{ task.last_error }}</div>
+      <div
+        v-if="task.status === 'running' || task.status === 'planning' || task.status === 'awaiting_approval'"
+        class="ap-task-guidance"
+      >
+        <input
+          v-model="taskGuidance"
+          class="ap-task-input"
+          :placeholder="t('Guidance for the next step…')"
+          @keydown.enter="sendTaskGuidance"
+        />
+      </div>
+    </div>
+    <div class="ap-body-wrap">
       <div
         ref="scrollBox"
         class="ap-body"
@@ -1060,7 +1327,7 @@ defineExpose({ refresh })
             <span class="ap-run-label">{{ t('Execution') }}</span>
             <span class="ap-run-meta">{{ stepCount(item.tools.length) }}</span>
             <span class="ap-run-names">
-              {{ item.tools.map((tool) => toolLabel(tool.name)).join(' · ') }}
+              {{ item.tools.map((tool) => labelForTool(tool.name)).join(' · ') }}
             </span>
             <span v-if="item.failed" class="ap-run-fail">
               {{ t('{n} failed', { n: item.failed }) }}
@@ -1079,7 +1346,7 @@ defineExpose({ refresh })
             >
               <summary>
                 <span class="ap-tool-dot" aria-hidden="true"></span>
-                <span class="ap-tool-name">{{ toolLabel(tool.name) }}</span>
+                <span class="ap-tool-name">{{ labelForTool(tool.name) }}</span>
                 <span v-if="toolSummary(tool)" class="ap-tool-sum">{{ toolSummary(tool) }}</span>
                 <button
                   v-if="runIdOf(tool)"
@@ -1112,7 +1379,7 @@ defineExpose({ refresh })
           :key="call.id"
           class="ap-approval-call"
         >
-          <span class="ap-approval-name">{{ toolLabel(call.name) }}</span>
+          <span class="ap-approval-name">{{ labelForTool(call.name) }}</span>
           <pre>{{ approvalArgs(call) }}</pre>
         </div>
         <div class="ap-approval-actions">
@@ -1139,10 +1406,21 @@ defineExpose({ refresh })
         {{ runningCommand === 'clear' ? t('Clearing…') : t('Compacting…') }}
       </div>
 
+      <div v-if="interrupting" class="ap-thinking">
+        <span class="ap-pulse" aria-hidden="true"></span>
+        {{ t('Interrupting…') }}
+      </div>
+
       <!-- Typed while a turn runs: sits in the transcript where it will land. -->
       <div v-for="item in queue" :key="item.id" class="ap-queued">
         <span class="ap-queued-badge">{{ t('Queued') }}</span>
         <span class="ap-queued-text">{{ item.text }}</span>
+        <button
+          class="ap-queued-run"
+          :disabled="interrupting || sending"
+          :title="t('Run now')"
+          @click="runQueuedNow(item)"
+        >{{ t('Run now') }}</button>
         <button
           class="ap-queued-x"
           :title="t('Remove')"
@@ -1161,6 +1439,7 @@ defineExpose({ refresh })
         <div class="ap-scroll-thumb" :style="thumbStyle"></div>
       </div>
     </div>
+    </template>
 
     <div v-if="configured" class="ap-composer">
       <div v-if="commandHints.length" class="ap-commands">
@@ -1300,6 +1579,12 @@ defineExpose({ refresh })
           </div>
         </div>
         <button
+          v-if="!busy && prompt.trim() && !runningCommand"
+          class="ap-task-start"
+          :title="t('Run this as a long task')"
+          @click="submitTask"
+        >{{ t('Task') }}</button>
+        <button
           v-if="active"
           class="ap-icon-btn ap-stop"
           :title="t('Stop')"
@@ -1352,6 +1637,17 @@ defineExpose({ refresh })
   white-space: nowrap;
 }
 .ap-spacer { flex: 1 1 0; min-width: 0; }
+.ap-task-start {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 10px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+.ap-task-start:hover { background: var(--hover); color: var(--text); }
 .ap-icon-btn {
   flex: none;
   width: 26px;
@@ -1407,6 +1703,105 @@ defineExpose({ refresh })
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.ap-queued-run {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+.ap-queued-run:hover { background: var(--hover); }
+.ap-queued-run:disabled { opacity: 0.5; cursor: default; }
+.ap-task {
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  padding: 6px 10px;
+  font-size: 11px;
+}
+.ap-task-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ap-task-title {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45%;
+}
+.ap-task-status { color: var(--text2); white-space: nowrap; }
+.ap-task-btn {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 10px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.ap-task-btn:hover { background: var(--hover); color: var(--text); }
+.ap-task-btn:disabled { opacity: 0.5; cursor: default; }
+.ap-task-plan { margin-top: 4px; color: var(--text2); }
+.ap-task-plan > summary { cursor: pointer; font-size: 10.5px; }
+.ap-task-step { display: flex; align-items: center; gap: 5px; padding: 1px 0; font-size: 10.5px; }
+.ap-task-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--border); flex: none; }
+.ap-task-step.completed .ap-task-dot { background: #2f855a; }
+.ap-task-step.running .ap-task-dot { background: var(--primary); }
+.ap-task-step.failed .ap-task-dot { background: #b03a37; }
+.ap-task-step-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-task-step-status { margin-left: auto; opacity: 0.7; }
+.ap-task-guidance { margin-top: 4px; }
+.ap-task-error { margin-top: 3px; color: #b03a37; font-size: 10.5px; }
+.ap-task-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 10.5px;
+  padding: 3px 6px;
+}
+.ap-sessions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.ap-session-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.ap-session-select:focus { outline: none; color: var(--text); }
+.ap-session-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ap-session-btn:hover { background: var(--hover); color: var(--text); }
 .ap-queued-x {
   flex: none;
   border: none;

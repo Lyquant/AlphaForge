@@ -47,6 +47,7 @@ SCOPE_FACTOR_WRITE = "factor:write"
 SCOPE_STRATEGY_WRITE = "strategy:write"
 SCOPE_BACKTEST_RUN = "backtest:run"
 SCOPE_INDICATOR_WRITE = "indicator:write"
+SCOPE_AGENT_ADMIN = "agent:admin"
 
 # EventSource cannot send an Authorization header, so these two paths (and only
 # these) also accept ?token= / ?access_token=.
@@ -61,6 +62,7 @@ ALL_SCOPES = (
     SCOPE_STRATEGY_WRITE,
     SCOPE_BACKTEST_RUN,
     SCOPE_INDICATOR_WRITE,
+    SCOPE_AGENT_ADMIN,
 )
 # Older tokens carry the coarse ``register`` scope. New module scopes fall
 # back to it so rotating token definitions is not a flag day.
@@ -69,6 +71,7 @@ LEGACY_SCOPE_FALLBACK = {
     SCOPE_STRATEGY_WRITE: SCOPE_REGISTER,
     SCOPE_BACKTEST_RUN: SCOPE_REGISTER,
     SCOPE_INDICATOR_WRITE: SCOPE_REGISTER,
+    SCOPE_AGENT_ADMIN: SCOPE_REGISTER,
 }
 
 
