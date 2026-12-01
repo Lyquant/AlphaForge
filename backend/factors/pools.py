@@ -20,6 +20,7 @@ from backend.factors.engine.ast import fields, lookback
 from backend.factors.engine.errors import ExpressionError
 from backend.factors.engine.evaluation import forward_returns, ic_series, summarize_ic
 from backend.factors.engine.evaluator import evaluate_frame
+from backend.factors.engine.orthogonalize import orthogonalize
 from backend.factors.engine.panel import Panel, load_panel
 from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import apply_processors
@@ -28,6 +29,7 @@ from backend.markets import universes
 
 WEIGHTINGS = ("equal", "manual", "ic", "icir")
 NORMALIZATIONS = ("cs_zscore", "cs_rank", "minmax")
+TRANSFORMS = ("none", "orthogonalize_sequential", "orthogonalize_symmetric")
 DIRECTIONS = ("higher_is_long", "lower_is_long")
 
 
@@ -100,6 +102,7 @@ def _snapshot(
     interval: str,
     weighting: str,
     normalization: str,
+    transform: str,
     members: list[dict],
 ) -> dict:
     return {
@@ -109,6 +112,7 @@ def _snapshot(
         "interval": interval,
         "weighting": weighting,
         "normalization": normalization,
+        "transform": transform,
         "members": [
             {
                 "factor_name": row["factor_name"],
@@ -143,6 +147,7 @@ def create_pool(
     interval: str = "1d",
     weighting: str = "equal",
     normalization: str = "cs_zscore",
+    transform: str = "none",
     members: list[Any] | None = None,
     created_by: str = "",
 ) -> dict:
@@ -154,6 +159,8 @@ def create_pool(
         raise PoolError(f"weighting must be one of {list(WEIGHTINGS)}")
     if normalization not in NORMALIZATIONS:
         raise PoolError(f"normalization must be one of {list(NORMALIZATIONS)}")
+    if transform not in TRANSFORMS:
+        raise PoolError(f"transform must be one of {list(TRANSFORMS)}")
     rows = _normalise_members(members)
     snapshot = _snapshot(
         name=name,
@@ -162,6 +169,7 @@ def create_pool(
         interval=interval,
         weighting=weighting,
         normalization=normalization,
+        transform=transform,
         members=rows,
     )
     pool_id = f"pool-{uuid.uuid4().hex[:10]}"
@@ -171,8 +179,8 @@ def create_pool(
         execute(
             "INSERT INTO factor_pools "
             "(pool_id, name, description, market, universe, interval, weighting, "
-            " normalization, current_version, created_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 1, %s)",
+            " normalization, transform, current_version, created_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s)",
             (
                 pool_id,
                 name,
@@ -182,6 +190,7 @@ def create_pool(
                 interval,
                 weighting,
                 normalization,
+                transform,
                 created_by,
             ),
         )
@@ -204,6 +213,7 @@ def update_pool(
     interval: str | None = None,
     weighting: str | None = None,
     normalization: str | None = None,
+    transform: str | None = None,
     members: list[Any] | None = None,
     note: str = "updated",
 ) -> dict:
@@ -221,10 +231,13 @@ def update_pool(
     next_normalization = str(
         normalization if normalization is not None else current["normalization"]
     )
+    next_transform = str(transform if transform is not None else current["transform"])
     if next_weighting not in WEIGHTINGS:
         raise PoolError(f"weighting must be one of {list(WEIGHTINGS)}")
     if next_normalization not in NORMALIZATIONS:
         raise PoolError(f"normalization must be one of {list(NORMALIZATIONS)}")
+    if next_transform not in TRANSFORMS:
+        raise PoolError(f"transform must be one of {list(TRANSFORMS)}")
     rows = _normalise_members(members) if members is not None else _current_members(pool_id)
     snapshot = _snapshot(
         name=next_name,
@@ -233,6 +246,7 @@ def update_pool(
         interval=next_interval,
         weighting=next_weighting,
         normalization=next_normalization,
+        transform=next_transform,
         members=rows,
     )
     version = int(current["current_version"]) + 1
@@ -245,7 +259,7 @@ def update_pool(
             raise PoolError(f"a factor pool named '{next_name}' already exists")
         execute(
             "UPDATE factor_pools SET name=%s, description=%s, market=%s, universe=%s, "
-            "interval=%s, weighting=%s, normalization=%s, current_version=%s, "
+            "interval=%s, weighting=%s, normalization=%s, transform=%s, current_version=%s, "
             "updated_at=NOW() WHERE pool_id=%s",
             (
                 next_name,
@@ -255,6 +269,7 @@ def update_pool(
                 next_interval,
                 next_weighting,
                 next_normalization,
+                next_transform,
                 version,
                 pool_id,
             ),
@@ -311,9 +326,18 @@ def get_pool(pool_id: str, version: int | None = None) -> dict | None:
         if not saved:
             return None
         snapshot = dict(saved["snapshot"] or {})
-        for key in ("name", "market", "universe", "interval", "weighting", "normalization"):
+        for key in (
+            "name",
+            "market",
+            "universe",
+            "interval",
+            "weighting",
+            "normalization",
+            "transform",
+        ):
             if key in snapshot:
                 result[key] = snapshot[key]
+        result["transform"] = snapshot.get("transform") or "none"
         result.update(
             {
                 "version": version,
@@ -369,6 +393,7 @@ def list_pools() -> list[dict]:
         "  LEFT JOIN factor_ic_metrics r "
         "    ON r.factor_name = m.factor_name "
         "   AND r.market = p2.market AND r.universe = p2.universe "
+        "   AND r.interval = p2.interval "
         "  GROUP BY m.pool_id"
         ") x ON x.pool_id = p.pool_id "
         "ORDER BY p.updated_at DESC, p.name"
@@ -409,7 +434,7 @@ def restore_version(pool_id: str, version: int) -> dict:
     with transaction():
         execute(
             "UPDATE factor_pools SET name=%s, market=%s, universe=%s, interval=%s, "
-            "weighting=%s, normalization=%s, current_version=%s, updated_at=NOW() "
+            "weighting=%s, normalization=%s, transform=%s, current_version=%s, updated_at=NOW() "
             "WHERE pool_id=%s",
             (
                 snapshot["name"],
@@ -418,6 +443,7 @@ def restore_version(pool_id: str, version: int) -> dict:
                 snapshot["interval"],
                 snapshot["weighting"],
                 snapshot["normalization"],
+                snapshot.get("transform") or "none",
                 next_version,
                 pool_id,
             ),
@@ -453,6 +479,7 @@ def pool_snapshot(pool_id: str, version: int = 0) -> dict:
         interval=pool["interval"],
         weighting=pool["weighting"],
         normalization=pool["normalization"],
+        transform=pool.get("transform") or "none",
         members=members,
     )
 
@@ -460,8 +487,13 @@ def pool_snapshot(pool_id: str, version: int = 0) -> dict:
 def _lookup_ic(snapshot: dict, names: list[str]) -> dict[str, dict]:
     rows = query(
         "SELECT factor_name, ic_mean, ic_ir FROM factor_ic_metrics "
-        "WHERE factor_name = ANY(%s) AND market=%s AND universe=%s",
-        (Array(names), snapshot["market"], snapshot["universe"]),
+        "WHERE factor_name = ANY(%s) AND market=%s AND universe=%s AND interval=%s",
+        (
+            Array(names),
+            snapshot["market"],
+            snapshot["universe"],
+            snapshot.get("interval") or "1d",
+        ),
     )
     return {row["factor_name"]: dict(row) for row in rows}
 
@@ -532,7 +564,8 @@ def compute_pool_frames(
     index = panel.slice(panel.close()).index
     columns = panel.columns
     normalization = str(snapshot.get("normalization") or "cs_zscore")
-    parts: list[tuple[dict, pd.DataFrame, float]] = []
+    transform = str(snapshot.get("transform") or "none")
+    raw: dict[str, pd.DataFrame] = {}
     for member, ast in compiled:
         try:
             frame = evaluate_frame(ast, panel)
@@ -540,14 +573,23 @@ def compute_pool_frames(
             member_processors = list(member.get("processors") or [])
             if member_processors:
                 frame = apply_processors(frame, member_processors)
-            frame = apply_processors(frame, [normalization])
         except Exception as exc:  # noqa: BLE001 - name the failing factor
             raise PoolError(f"{member['factor_name']}: {exc}") from exc
+        raw[member["factor_name"]] = frame.reindex(index=index, columns=columns)
+    if transform != "none" and len(raw) >= 2:
+        method = "symmetric" if transform.endswith("symmetric") else "sequential"
+        try:
+            raw = orthogonalize(raw, method)
+        except ValueError as exc:
+            raise PoolError(str(exc)) from exc
+
+    parts: list[tuple[dict, pd.DataFrame, float]] = []
+    for member in members:
+        frame = raw[member["factor_name"]]
+        frame = apply_processors(frame, [normalization])
         if member.get("direction") == "lower_is_long":
             frame = -frame
-        parts.append(
-            (member, frame.reindex(index=index, columns=columns), 1.0)
-        )
+        parts.append((member, frame.reindex(index=index, columns=columns), 1.0))
     weights = _member_weights(snapshot)
     return panel, [
         (member, frame, weight) for (member, frame, _), weight in zip(parts, weights, strict=False)
@@ -562,7 +604,8 @@ def combine_pool_frames(snapshot: dict, panel) -> pd.DataFrame:
     index = panel.slice(panel.close()).index
     columns = list(panel.columns)
     normalization = str(snapshot.get("normalization") or "cs_zscore")
-    frames: list[pd.DataFrame] = []
+    transform = str(snapshot.get("transform") or "none")
+    raw: dict[str, pd.DataFrame] = {}
     for member in members:
         expression = str(member.get("expression") or "").strip()
         if not expression:
@@ -573,9 +616,19 @@ def combine_pool_frames(snapshot: dict, panel) -> pd.DataFrame:
             member_processors = list(member.get("processors") or [])
             if member_processors:
                 frame = apply_processors(frame, member_processors)
-            frame = apply_processors(frame, [normalization])
         except Exception as exc:  # noqa: BLE001 - name the failing factor
             raise PoolError(f"{member.get('factor_name')}: {exc}") from exc
+        raw[member["factor_name"]] = frame.reindex(index=index, columns=columns)
+    if transform != "none" and len(raw) >= 2:
+        method = "symmetric" if transform.endswith("symmetric") else "sequential"
+        try:
+            raw = orthogonalize(raw, method)
+        except ValueError as exc:
+            raise PoolError(str(exc)) from exc
+
+    frames: list[pd.DataFrame] = []
+    for member in members:
+        frame = apply_processors(raw[member["factor_name"]], [normalization])
         if member.get("direction") == "lower_is_long":
             frame = -frame
         frames.append(frame.reindex(index=index, columns=columns))

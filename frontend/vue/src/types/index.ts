@@ -34,6 +34,98 @@ export interface FactorRow {
   date_count?: number | null
   symbol_count?: number | null
   computed_at?: string | null
+  current_version?: number
+  ic_version?: number | null
+  ic_stale?: boolean
+}
+
+export interface FactorVersionRow {
+  version: number
+  expression: string
+  processors: string[]
+  forward_period: number
+  note: string
+  created_by: string
+  created_at: string | null
+}
+
+export interface CorrelationMatrix {
+  factor_names: string[]
+  method: string
+  matrix: (number | null)[][]
+  rank_matrix: (number | null)[][] | null
+  counts: number[][]
+  dates: number
+}
+
+export interface CompareFactorRow {
+  factor_name: string
+  category: string
+  description: string
+  expression: string
+  source: string
+  batch_id: string
+  version: number
+  ic_mean: number | null
+  ic_ir: number | null
+  ic_positive_ratio: number | null
+  date_count: number
+  symbol_count: number
+  t_stat: number | null
+  p_value: number | null
+  q_value: number | null
+  ic_series: { date: string; ic: number }[]
+}
+
+export interface CompareResult {
+  market: string
+  universe: string
+  interval: string
+  factors: CompareFactorRow[]
+  correlation: CorrelationMatrix
+}
+
+export interface SignificanceRow {
+  factor_name: string
+  category: string
+  source: string
+  batch_id: string
+  ic_mean: number
+  ic_ir: number
+  ic_positive_ratio: number
+  date_count: number
+  t_stat: number | null
+  p_value: number | null
+  q_value: number | null
+  significant: boolean
+}
+
+export interface FactorMetricBlock {
+  ic_mean: number | null
+  ic_ir: number | null
+  ic_positive_ratio: number | null
+  rank_ic_mean: number | null
+  rank_icir: number | null
+  n_dates: number | null
+}
+
+export interface OrthogonalizeRow {
+  factor_name: string
+  raw: FactorMetricBlock
+  orthogonalized: FactorMetricBlock
+}
+
+export interface OrthogonalizeResult {
+  market: string
+  universe: string
+  interval: string
+  method: string
+  order: string[]
+  forward_period: number
+  dates: number
+  factors: OrthogonalizeRow[]
+  correlation_before: CorrelationMatrix
+  correlation_after: CorrelationMatrix
 }
 
 export interface FactorMetrics {
@@ -140,6 +232,7 @@ export interface AlertRow {
   factor_name: string
   market?: string
   universe?: string
+  interval?: string
   alert_type: string
   severity: string
   message: string
@@ -158,6 +251,7 @@ export interface HealthOverviewRow {
   factor_name: string
   market: string
   universe: string
+  interval?: string
   n_dates: number
   first_date: string
   last_date: string
@@ -180,6 +274,7 @@ export interface MonitoringHistoryRow {
   id: number
   factor_name: string
   stock_pool: string
+  interval?: string
   check_date: string | null
   recent_ic_mean: number | null
   historical_ic_mean: number | null

@@ -10,7 +10,7 @@ from __future__ import annotations
 from backend.core.db import execute, execute_one
 
 NAME = "alphaforge"
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 def record_version() -> None:

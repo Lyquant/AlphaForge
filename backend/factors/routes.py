@@ -5,6 +5,7 @@ Modules:
 - routes_management.py: filter presets, favorites, change log
 - routes_ingest.py:     batch register + IC push (cross-project ingest)
 - routes_monitoring.py: IC drift monitoring, alerts, schedules
+- routes_compare.py:    cross-factor correlation, comparison, BH significance
 - routes_notifications.py: notification feed
 
 All sub-routers use APIRouter() with no prefix. The parent router provides
@@ -21,6 +22,7 @@ from fastapi import APIRouter
 
 from backend.factors import (
     routes_analysis,
+    routes_compare,
     routes_compute,
     routes_core,
     routes_ingest,
@@ -45,6 +47,7 @@ _sub_routers = [
     routes_pools,         # /pools, /pools/* — before the /{factor_name} catch-all
     routes_mining,        # /mining/runs — before the /{factor_name} catch-all
     routes_screen,        # /screen — before the /{factor_name} catch-all
+    routes_compare,       # /compare, /correlation, /significance — before the catch-all
     routes_core,          # CRUD and the /{factor_name} catch-all — must be last
 ]
 

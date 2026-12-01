@@ -20,10 +20,11 @@ router = APIRouter()
 def list_mining_runs(
     market: str = "",
     universe: str = "",
+    interval: str = "1d",
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
-    params: list = [market, market, universe, universe]
+    params: list = [market, market, universe, universe, interval, interval]
     rows = query(
         "WITH base AS ("
         "  SELECT factor_name, "
@@ -45,6 +46,7 @@ def list_mining_runs(
         "  FROM base b "
         "  JOIN factor_ic_metrics m ON m.factor_name = b.factor_name "
         "  WHERE (%s = '' OR m.market = %s) AND (%s = '' OR m.universe = %s) "
+        "    AND (%s = '' OR m.interval = %s) "
         "  GROUP BY b.run_key, b.batch_id, b.source, b.mined_by"
         ") "
         "SELECT r.run_key, r.batch_id, r.source, r.mined_by, r.factor_count, "
@@ -86,4 +88,5 @@ def list_mining_runs(
         "total": int((total_row[0] if total_row else {}).get("n") or 0),
         "market": market,
         "universe": universe,
+        "interval": interval,
     }

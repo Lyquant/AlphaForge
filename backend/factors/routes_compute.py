@@ -126,6 +126,7 @@ def compute_single(
 def compute_missing(
     market: str = market_spec.DEFAULT_MARKET,
     universe: str = "all",
+    interval: str = "1d",
     _=Depends(require_scope(SCOPE_READ)),
 ):
     rows = query(
@@ -133,12 +134,20 @@ def compute_missing(
         "WHERE r.deleted_at IS NULL AND r.expression <> '' "
         "  AND NOT EXISTS ("
         "    SELECT 1 FROM factor_ic_metrics m "
-        "    WHERE m.factor_name=r.factor_name AND m.market=%s AND m.universe=%s"
+        "    WHERE m.factor_name=r.factor_name AND m.market=%s AND m.universe=%s "
+        "      AND m.interval=%s"
         "  ) ORDER BY r.factor_name",
-        (market, universe),
+        (market, universe, interval),
     )
     names = [r["factor_name"] for r in rows]
-    return {"status": "ok", "missing_factors": names, "count": len(names)}
+    return {
+        "status": "ok",
+        "missing_factors": names,
+        "count": len(names),
+        "market": market,
+        "universe": universe,
+        "interval": interval,
+    }
 
 
 @router.post("/compute/cancel")

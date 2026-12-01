@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.auth_tokens import SCOPE_FACTOR_WRITE, SCOPE_READ, require_scope
-from backend.factors import pools
+from backend.factors import pool_optimize, pools
 
 router = APIRouter(tags=["factor-pools"])
 
@@ -27,6 +27,7 @@ class PoolBody(BaseModel):
     interval: str = "1d"
     weighting: str = "equal"
     normalization: str = "cs_zscore"
+    transform: str = "none"
     members: list[PoolMemberBody] = Field(default_factory=list)
 
 
@@ -38,6 +39,7 @@ class PoolUpdateBody(BaseModel):
     interval: str | None = None
     weighting: str | None = None
     normalization: str | None = None
+    transform: str | None = None
     members: list[PoolMemberBody] | None = None
     note: str = "updated"
 
@@ -46,6 +48,12 @@ class EvaluateBody(BaseModel):
     start: str = ""
     end: str = ""
     forward_period: int = 1
+
+
+class OptimizeBody(BaseModel):
+    method: str = "max_icir"
+    apply: bool = False
+    note: str = ""
 
 
 def _date(value: str) -> date | None:
@@ -80,6 +88,7 @@ def create_factor_pool(body: PoolBody):
             interval=body.interval,
             weighting=body.weighting,
             normalization=body.normalization,
+            transform=body.transform,
             members=[member.model_dump() for member in body.members],
         )
     except pools.PoolError as exc:
@@ -105,6 +114,7 @@ def update_factor_pool(pool_id: str, body: PoolUpdateBody):
             interval=body.interval,
             weighting=body.weighting,
             normalization=body.normalization,
+            transform=body.transform,
             members=(
                 [member.model_dump() for member in body.members]
                 if body.members is not None
@@ -164,6 +174,25 @@ def evaluate_factor_pool(pool_id: str, body: EvaluateBody | None = None):
             start=_date(payload.start),
             end=_date(payload.end),
             forward_period=max(1, int(payload.forward_period)),
+        )
+    except pools.PoolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.post(
+    "/pools/{pool_id}/optimize",
+    dependencies=[Depends(require_scope(SCOPE_FACTOR_WRITE))],
+)
+def optimize_factor_pool(pool_id: str, body: OptimizeBody | None = None):
+    """Suggest (and optionally apply) IC-covariance / risk-parity weights."""
+    _pool_or_404(pool_id)
+    payload = body or OptimizeBody()
+    try:
+        return pool_optimize.optimize_pool(
+            pool_id,
+            method=payload.method,
+            apply=payload.apply,
+            note=payload.note,
         )
     except pools.PoolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None

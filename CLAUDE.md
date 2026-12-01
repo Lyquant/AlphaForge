@@ -440,12 +440,46 @@ returns and risk (`evaluation.py`).
   `read`.
 - Analysis reports are persisted in `factor_analysis_cache` (`engine/analysis_cache.py`)
   so the detail view reads from PostgreSQL instead of recomputing. The key is
-  (factor, market, forward period, window); expression/processor hashes
+  (factor, market, universe, interval, forward period, window); expression/processor hashes
   invalidate stale rows. `POST /compute` accepts `with_analysis=true` to
-  pre-fill the cache for every factor it computes.
+  pre-fill the cache for every factor it computes. IC metrics, the IC series and
+  the analysis cache are all keyed by interval, so 1d and 1H results never
+  overwrite each other; a read that omits `interval` defaults to `1d`
+  (`interval=""` in the monitoring endpoints means "any").
+- Factor definitions are versioned. `factor_versions` + `factor_registry.current_version`
+  append a row on create, expression edit, re-registration and restore
+  (`GET /{name}/versions`, `POST /{name}/versions/{v}/restore`). IC rows carry
+  `version` + `expression_hash`, and the detail/list responses expose
+  `ic_stale` when the stored IC came from an older definition.
+- Analysis computes real quantile group returns and group monotonicity, and
+  annualises with `markets.spec.periods_per_year(market, interval)` (not a
+  hardcoded 252), so an intraday or crypto report is annualised correctly. The
+  report also carries rolling IC, calendar-year IC stats and per-group turnover.
+- Analysis accepts `neutralize=none|industry|size|both`: industry residuals use
+  `stock_basic.industry` (A-shares only), size uses `daily_basic.total_mv` when
+  present and otherwise `stock_basic` share counts × raw close. It is an
+  analysis view — stored IC metrics are not rewritten.
+- Cross-factor research: `GET /api/factor/correlation` (stored IC-series
+  correlation by default, or `method=value` to correlate evaluated factor
+  panels), `POST /api/factor/compare` (metrics + t/p + Benjamini–Hochberg q +
+  IC correlation for 2–20 factors), `POST /api/factor/orthogonalize`
+  (sequential Gram–Schmidt or symmetric residualisation, reporting raw vs
+  orthogonalised IC and the post-correlation matrix) and
+  `GET /api/factor/significance` (t/p/BH q for a whole family, optionally one
+  `batch_id`). The Factors → Compare page consumes them.
+- Factor-pool weights can be suggested from the pool's stored IC history:
+  `POST /api/factor/pools/{id}/optimize` with `max_icir` (IC covariance
+  tangency, non-negative) or `risk_parity` (inverse volatility); `apply=true`
+  writes the weights as `weighting=manual` and appends a pool version.
+- A pool carries a `transform` (`none`, `orthogonalize_sequential`,
+  `orthogonalize_symmetric`) applied to the member frames before normalisation;
+  it is snapshotted with the version. A pool-engined strategy can sweep
+  `factor_pool_version` in a parameter grid, so optimized/transformed versions
+  are compared by the normal batch runner.
 - Parser limits: window/lag ≤ 2500, expression ≤ 4096 chars, nesting errors are
   converted to 400. Unknown functions/fields and unknown processors are
-  rejected at registration.
+  rejected at registration — the single-factor endpoint parses the expression
+  with the same engine as batch registration and compute.
 - `Ref(x, 0)` returns the first value (pyqlib semantics). `dropna` is a no-op on
   a wide panel; IC alignment already drops NaN pairs.
 - `zscore`, `robust_zscore` and `minmax` fit on the analysis window (there is no

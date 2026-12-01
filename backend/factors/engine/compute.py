@@ -20,6 +20,7 @@ from backend.factors.engine.evaluator import evaluate_frame
 from backend.factors.engine.panel import load_panel
 from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import apply_processors
+from backend.markets import spec as market_spec
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,12 @@ def _store_analysis(
 ) -> None:
     """Persist the full analysis report so the detail view never recomputes it."""
     try:
-        report_payload = report(factor=values, close=panel.close(), forward_period=period)
+        report_payload = report(
+            factor=values,
+            close=panel.close(),
+            forward_period=period,
+            bars_per_year=market_spec.periods_per_year(job["market"], _interval(job)),
+        )
         payload = analysis_cache.build_payload(
             name,
             job["market"],
@@ -132,6 +138,7 @@ def _store_analysis(
             row["expression"].strip(),
             report_payload,
             len(panel.columns),
+            interval=_interval(job),
         )
         start, end = analysis_cache.resolve_window(
             job["market"], _interval(job), job.get("start_date"), job.get("end_date")
@@ -140,6 +147,7 @@ def _store_analysis(
             name,
             job["market"],
             _universe(job),
+            _interval(job),
             period,
             start,
             end,
@@ -152,15 +160,27 @@ def _store_analysis(
 
 
 def _persist_ic(
-    factor_name: str, market: str, universe: str, ic, summary: dict, coverage: dict
+    factor_name: str,
+    market: str,
+    universe: str,
+    interval: str,
+    version: int,
+    expression_hash: str,
+    processors_hash: str,
+    ic,
+    summary: dict,
+    coverage: dict,
 ) -> None:
     with transaction() as conn:
         conn.execute(
             "INSERT INTO factor_ic_metrics "
-            "(factor_name, market, universe, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
+            "(factor_name, market, universe, interval, version, expression_hash, processors_hash, "
+            " ic_mean, ic_std, ic_ir, ic_positive_ratio, "
             " symbol_count, date_count, total_values, ingest_batch_id, computed_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '', NOW()) "
-            "ON CONFLICT (factor_name, market, universe) DO UPDATE SET "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '', NOW()) "
+            "ON CONFLICT (factor_name, market, universe, interval) DO UPDATE SET "
+            "version=EXCLUDED.version, expression_hash=EXCLUDED.expression_hash, "
+            "processors_hash=EXCLUDED.processors_hash, "
             "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
             "ic_positive_ratio=EXCLUDED.ic_positive_ratio, "
             "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, "
@@ -170,6 +190,10 @@ def _persist_ic(
                 factor_name,
                 market,
                 universe,
+                interval,
+                int(version),
+                expression_hash,
+                processors_hash,
                 summary.get("ic_mean") or 0.0,
                 summary.get("ic_std") or 0.0,
                 summary.get("icir") or 0.0,
@@ -180,11 +204,21 @@ def _persist_ic(
             ),
         )
         conn.execute(
-            "DELETE FROM factor_ic_timeseries WHERE factor_name=%s AND market=%s AND universe=%s",
-            (factor_name, market, universe),
+            "DELETE FROM factor_ic_timeseries "
+            "WHERE factor_name=%s AND market=%s AND universe=%s AND interval=%s",
+            (factor_name, market, universe, interval),
         )
         rows = [
-            (factor_name, market, universe, ts.date(), float(value))
+            (
+                factor_name,
+                market,
+                universe,
+                interval,
+                int(version),
+                expression_hash,
+                ts.date(),
+                float(value),
+            )
             for ts, value in ic.items()
             if value is not None and value == value and abs(value) != float("inf")
         ]
@@ -192,9 +226,11 @@ def _persist_ic(
             execute_values(
                 conn.cursor(),
                 "INSERT INTO factor_ic_timeseries "
-                "(factor_name, market, universe, date, ic_value) VALUES %s "
-                "ON CONFLICT (factor_name, market, universe, date) DO UPDATE "
-                "SET ic_value=EXCLUDED.ic_value",
+                "(factor_name, market, universe, interval, version, expression_hash, date, ic_value) "
+                "VALUES %s "
+                "ON CONFLICT (factor_name, market, universe, interval, date) DO UPDATE "
+                "SET ic_value=EXCLUDED.ic_value, version=EXCLUDED.version, "
+                "expression_hash=EXCLUDED.expression_hash",
                 rows,
                 page_size=5000,
             )
@@ -213,7 +249,11 @@ def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
     error = None
     try:
         factors = _load_factors(
-            job["job_type"], job["market"], _universe(job), job["factor_name"]
+            job["job_type"],
+            job["market"],
+            _universe(job),
+            _interval(job),
+            job["factor_name"],
         )
         if not factors:
             ctx.log("No factors matched the job", "warning")
@@ -282,7 +322,20 @@ def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
                     "total_values": int(values.notna().sum().sum()),
                 }
                 if summary["n_dates"] and ctx.alive():
-                    _persist_ic(name, job["market"], _universe(job), ic, summary, coverage)
+                    definition_version = int(row.get("current_version") or 1)
+                    processors = _processor_names(row)
+                    _persist_ic(
+                        name,
+                        job["market"],
+                        _universe(job),
+                        _interval(job),
+                        definition_version,
+                        analysis_cache.hash_parts(row["expression"].strip()),
+                        analysis_cache.hash_parts(",".join(processors)),
+                        ic,
+                        summary,
+                        coverage,
+                    )
                     computed += 1
                     if job.get("with_analysis"):
                         _store_analysis(row, name, job, panel, values, period)
@@ -323,9 +376,12 @@ def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
 
 
 def _load_factors(
-    job_type: str, market: str, universe: str, factor_name: str
+    job_type: str, market: str, universe: str, interval: str, factor_name: str
 ) -> list[dict]:
-    columns = "factor_name, expression, processors, forward_period, category, description, factor_type"
+    columns = (
+        "factor_name, expression, processors, forward_period, current_version, "
+        "category, description, factor_type"
+    )
     if job_type == "single":
         rows = query(
             f"SELECT {columns} FROM factor_registry "
@@ -341,8 +397,9 @@ def _load_factors(
         done = {
             row["factor_name"]
             for row in query(
-                "SELECT factor_name FROM factor_ic_metrics WHERE market=%s AND universe=%s",
-                (market, universe),
+                "SELECT factor_name FROM factor_ic_metrics "
+                "WHERE market=%s AND universe=%s AND interval=%s",
+                (market, universe, interval),
             )
         }
         rows = [row for row in rows if row["factor_name"] not in done]

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import HomeChart from '../home/HomeChart.vue'
 import { t } from '../../i18n'
-import type { FactorPool, PoolEvaluation } from '../../services/factorPools'
+import { factorPoolsApi } from '../../services/factorPools'
+import { useToast } from '../../stores/toast'
+import type { FactorPool, PoolEvaluation, PoolOptimization } from '../../services/factorPools'
 
 const props = defineProps<{
   pool: FactorPool
@@ -15,7 +17,36 @@ const emit = defineEmits<{
   delete: [pool: FactorPool]
   restore: [version: number]
   'create-strategy': []
+  refresh: []
 }>()
+
+const { addToast } = useToast()
+const optimizeOpen = ref(false)
+const optimizeMethod = ref<'max_icir' | 'risk_parity'>('max_icir')
+const optimizeLoading = ref(false)
+const optimization = ref<PoolOptimization | null>(null)
+watch(optimizeMethod, () => {
+  optimization.value = null
+})
+
+async function runOptimize(apply: boolean) {
+  if (optimizeLoading.value) return
+  optimizeLoading.value = true
+  try {
+    optimization.value = (await factorPoolsApi.optimize(props.pool.pool_id, {
+      method: optimizeMethod.value,
+      apply,
+    })) as unknown as PoolOptimization
+    if (apply) {
+      addToast(t('Weights applied as a new pool version'), 'success')
+      emit('refresh')
+    }
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Weight optimization failed'), 'error')
+  } finally {
+    optimizeLoading.value = false
+  }
+}
 
 const metrics = computed<Record<string, number>>(() => props.evaluation?.metrics || {})
 const memberRows = computed(() => {
@@ -97,11 +128,15 @@ const chart = computed(() => {
         <span class="sub">
           {{ pool.market }} · {{ pool.universe }} · {{ pool.interval }}
           · v{{ pool.current_version }} · {{ t('{n} members', { n: pool.members?.length || 0 }) }}
+          <template v-if="pool.transform && pool.transform !== 'none'"> · {{ t(pool.transform) }}</template>
         </span>
       </div>
       <div class="row-actions">
         <button class="btn btn-sm btn-primary" @click="emit('create-strategy')">
           {{ t('Create strategy') }}
+        </button>
+        <button class="btn btn-sm" @click="optimizeOpen = !optimizeOpen">
+          {{ t('Optimize weights') }}
         </button>
         <button class="btn btn-sm" @click="emit('edit', pool)">{{ t('Edit') }}</button>
         <button class="btn btn-sm btn-danger" @click="emit('delete', pool)">{{ t('Delete') }}</button>
@@ -127,6 +162,49 @@ const chart = computed(() => {
         <div class="stat-label">{{ t('Coverage') }}</div>
         <div class="stat-value">{{ pct(evaluation?.coverage) }}</div>
       </div>
+    </div>
+
+    <div v-if="optimizeOpen" class="card">
+      <div class="detail-head">
+        <div>
+          <h3>{{ t('Optimize weights') }}</h3>
+          <span class="sub">{{ t('Weights from the stored IC history of this pool scope.') }}</span>
+        </div>
+        <div class="row-actions">
+          <select v-model="optimizeMethod" class="select-sm" :disabled="optimizeLoading">
+            <option value="max_icir">{{ t('Max ICIR') }}</option>
+            <option value="risk_parity">{{ t('Risk parity (inverse volatility)') }}</option>
+          </select>
+          <button class="btn btn-sm" :disabled="optimizeLoading" @click="runOptimize(false)">
+            {{ t('Preview') }}
+          </button>
+          <button
+            class="btn btn-sm btn-primary"
+            :disabled="optimizeLoading || !optimization"
+            @click="runOptimize(true)"
+          >
+            {{ optimizeLoading ? t('Optimizing…') : t('Apply weights') }}
+          </button>
+        </div>
+      </div>
+      <div v-if="optimization" class="table-scroll">
+        <table class="af">
+          <thead>
+            <tr><th>{{ t('Factor') }}</th><th>{{ t('Direction') }}</th><th class="num">{{ t('Weight') }}</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="member in optimization.members" :key="member.factor_name">
+              <td class="mono">{{ member.factor_name }}</td>
+              <td>{{ t(member.direction === 'lower_is_long' ? 'lower is long' : 'higher is long') }}</td>
+              <td class="num">{{ (member.weight * 100).toFixed(1) }}%</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="sub">
+          {{ t('{n} IC dates · {method}', { n: optimization.sample_dates, method: t(optimization.method) }) }}
+        </div>
+      </div>
+      <div v-else class="sub">{{ t('Press Preview to see suggested weights.') }}</div>
     </div>
 
     <div class="card">

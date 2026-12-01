@@ -29,9 +29,24 @@ CREATE TABLE IF NOT EXISTS factor_registry (
     mined_by              TEXT NOT NULL DEFAULT '',
     mined_at              TIMESTAMPTZ,
     miner_config_hash     TEXT NOT NULL DEFAULT '',
+    current_version       INTEGER NOT NULL DEFAULT 1,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deleted_at            TIMESTAMPTZ
+);
+
+-- Every definition change appends a version, so an IC row can say which
+-- expression produced it even after the factor is edited.
+CREATE TABLE IF NOT EXISTS factor_versions (
+    factor_name    TEXT NOT NULL,
+    version        INTEGER NOT NULL,
+    expression     TEXT NOT NULL,
+    processors     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    forward_period INTEGER NOT NULL DEFAULT 1,
+    note           TEXT NOT NULL DEFAULT '',
+    created_by     TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (factor_name, version)
 );
 
 -- ── Factor pools ────────────────────────────────────────────────────────────
@@ -46,6 +61,7 @@ CREATE TABLE IF NOT EXISTS factor_pools (
     interval        TEXT NOT NULL DEFAULT '1d',
     weighting       TEXT NOT NULL DEFAULT 'equal',
     normalization   TEXT NOT NULL DEFAULT 'cs_zscore',
+    transform       TEXT NOT NULL DEFAULT 'none',
     current_version INTEGER NOT NULL DEFAULT 1,
     status          TEXT NOT NULL DEFAULT 'active',
     created_by      TEXT NOT NULL DEFAULT '',
@@ -72,10 +88,17 @@ CREATE TABLE IF NOT EXISTS factor_pool_versions (
     PRIMARY KEY (pool_id, version)
 );
 
+-- IC and analysis are scoped by interval: a factor can be evaluated on 1d and
+-- on 1H without one result overwriting the other. Every read that does not say
+-- otherwise defaults to 1d.
 CREATE TABLE IF NOT EXISTS factor_ic_metrics (
     factor_name        TEXT NOT NULL,
     market             TEXT NOT NULL DEFAULT 'cn_a',
     universe           TEXT NOT NULL DEFAULT '',
+    interval           TEXT NOT NULL DEFAULT '1d',
+    version            INTEGER NOT NULL DEFAULT 1,
+    expression_hash    TEXT NOT NULL DEFAULT '',
+    processors_hash    TEXT NOT NULL DEFAULT '',
     ic_mean            DOUBLE PRECISION NOT NULL DEFAULT 0,
     ic_std             DOUBLE PRECISION NOT NULL DEFAULT 0,
     ic_ir              DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -85,22 +108,26 @@ CREATE TABLE IF NOT EXISTS factor_ic_metrics (
     total_values       BIGINT NOT NULL DEFAULT 0,
     ingest_batch_id    TEXT NOT NULL DEFAULT '',
     computed_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (factor_name, market, universe)
+    PRIMARY KEY (factor_name, market, universe, interval)
 );
 
 CREATE TABLE IF NOT EXISTS factor_ic_timeseries (
     factor_name TEXT NOT NULL,
     market      TEXT NOT NULL DEFAULT 'cn_a',
     universe    TEXT NOT NULL DEFAULT '',
+    interval    TEXT NOT NULL DEFAULT '1d',
+    version     INTEGER NOT NULL DEFAULT 1,
+    expression_hash TEXT NOT NULL DEFAULT '',
     date        DATE NOT NULL,
     ic_value    DOUBLE PRECISION,
-    PRIMARY KEY (factor_name, market, universe, date)
+    PRIMARY KEY (factor_name, market, universe, interval, date)
 );
 
 CREATE TABLE IF NOT EXISTS factor_analysis_cache (
     factor_name       TEXT NOT NULL,
     market            TEXT NOT NULL DEFAULT 'cn_a',
     universe          TEXT NOT NULL,
+    interval          TEXT NOT NULL DEFAULT '1d',
     forward_period    INTEGER NOT NULL DEFAULT 1,
     window_start      DATE NOT NULL,
     window_end        DATE NOT NULL,
@@ -108,7 +135,9 @@ CREATE TABLE IF NOT EXISTS factor_analysis_cache (
     processors_hash   TEXT NOT NULL DEFAULT '',
     payload           JSONB NOT NULL,
     computed_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (factor_name, market, universe, forward_period, window_start, window_end)
+    PRIMARY KEY (
+        factor_name, market, universe, interval, forward_period, window_start, window_end
+    )
 );
 
 CREATE TABLE IF NOT EXISTS data_sync_state (
@@ -163,6 +192,7 @@ CREATE TABLE IF NOT EXISTS factor_alerts (
     factor_name     TEXT NOT NULL,
     market          TEXT NOT NULL DEFAULT 'cn_a',
     universe        TEXT NOT NULL DEFAULT '',
+    interval        TEXT NOT NULL DEFAULT '1d',
     alert_type      TEXT NOT NULL DEFAULT 'ic_drift',
     severity        TEXT NOT NULL DEFAULT 'warning',
     message         TEXT NOT NULL DEFAULT '',
@@ -178,6 +208,7 @@ CREATE TABLE IF NOT EXISTS factor_monitoring_log (
     factor_name          TEXT NOT NULL,
     market               TEXT NOT NULL DEFAULT 'cn_a',
     universe             TEXT NOT NULL DEFAULT '',
+    interval             TEXT NOT NULL DEFAULT '1d',
     check_date           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     recent_ic_mean       DOUBLE PRECISION,
     historical_ic_mean   DOUBLE PRECISION,
@@ -192,6 +223,7 @@ CREATE TABLE IF NOT EXISTS monitoring_schedules (
     time_utc        TEXT NOT NULL DEFAULT '02:00',
     market          TEXT NOT NULL DEFAULT 'cn_a',
     universe        TEXT NOT NULL DEFAULT '',
+    interval        TEXT NOT NULL DEFAULT '1d',
     lookback        INTEGER NOT NULL DEFAULT 60,
     alert_threshold TEXT NOT NULL DEFAULT 'warning',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -710,6 +742,29 @@ ALTER TABLE factor_analysis_cache  ADD COLUMN IF NOT EXISTS market TEXT NOT NULL
 ALTER TABLE factor_alerts          ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'cn_a';
 ALTER TABLE factor_monitoring_log  ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'cn_a';
 ALTER TABLE monitoring_schedules   ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'cn_a';
+ALTER TABLE factor_ic_metrics      ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
+ALTER TABLE factor_ic_timeseries   ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
+ALTER TABLE factor_analysis_cache  ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
+ALTER TABLE factor_alerts          ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
+ALTER TABLE factor_monitoring_log  ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
+ALTER TABLE monitoring_schedules   ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
+ALTER TABLE factor_registry        ADD COLUMN IF NOT EXISTS current_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE factor_ic_metrics      ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE factor_ic_metrics      ADD COLUMN IF NOT EXISTS expression_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE factor_ic_metrics      ADD COLUMN IF NOT EXISTS processors_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE factor_ic_timeseries   ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE factor_ic_timeseries   ADD COLUMN IF NOT EXISTS expression_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE factor_pools           ADD COLUMN IF NOT EXISTS transform TEXT NOT NULL DEFAULT 'none';
+
+-- Existing factors get a v1 snapshot of their current definition; IC rows
+-- written before this migration keep version 1 and an empty hash (unknown).
+INSERT INTO factor_versions
+    (factor_name, version, expression, processors, forward_period, note, created_by)
+SELECT r.factor_name, 1, r.expression, r.processors, r.forward_period, 'backfilled', 'system'
+FROM factor_registry r
+WHERE r.expression <> ''
+  AND NOT EXISTS (SELECT 1 FROM factor_versions v WHERE v.factor_name = r.factor_name)
+ON CONFLICT DO NOTHING;
 ALTER TABLE backtest_trades        ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'cn_a';
 ALTER TABLE trade_positions        ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'cn_a';
 ALTER TABLE trade_orders           ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'cn_a';
@@ -805,6 +860,40 @@ BEGIN
     ) THEN
         ALTER TABLE trade_positions DROP CONSTRAINT IF EXISTS trade_positions_pkey;
         ALTER TABLE trade_positions ADD PRIMARY KEY (account_id, market, symbol);
+    END IF;
+END $$;
+
+-- Primary keys that gained an interval dimension. Existing rows carried no
+-- interval, so they are daily by definition; the cache is regenerated.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+        WHERE i.indrelid = 'factor_ic_metrics'::regclass AND i.indisprimary AND a.attname = 'interval'
+    ) THEN
+        ALTER TABLE factor_ic_metrics DROP CONSTRAINT IF EXISTS factor_ic_metrics_pkey;
+        ALTER TABLE factor_ic_metrics ADD PRIMARY KEY (factor_name, market, universe, interval);
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+        WHERE i.indrelid = 'factor_ic_timeseries'::regclass AND i.indisprimary AND a.attname = 'interval'
+    ) THEN
+        ALTER TABLE factor_ic_timeseries DROP CONSTRAINT IF EXISTS factor_ic_timeseries_pkey;
+        ALTER TABLE factor_ic_timeseries ADD PRIMARY KEY
+            (factor_name, market, universe, interval, date);
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+        WHERE i.indrelid = 'factor_analysis_cache'::regclass
+          AND i.indisprimary AND a.attname = 'interval'
+    ) THEN
+        TRUNCATE factor_analysis_cache;
+        ALTER TABLE factor_analysis_cache DROP CONSTRAINT IF EXISTS factor_analysis_cache_pkey;
+        ALTER TABLE factor_analysis_cache ADD PRIMARY KEY
+            (factor_name, market, universe, interval, forward_period, window_start, window_end);
     END IF;
 END $$;
 
@@ -911,13 +1000,32 @@ CREATE INDEX IF NOT EXISTS idx_factor_registry_type       ON factor_registry (fa
 CREATE INDEX IF NOT EXISTS idx_factor_registry_deleted    ON factor_registry (deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_factor_registry_batch      ON factor_registry (batch_id) WHERE batch_id <> '';
 CREATE INDEX IF NOT EXISTS idx_factor_registry_mined_by   ON factor_registry (mined_by) WHERE mined_by <> '';
-CREATE INDEX IF NOT EXISTS idx_ic_metrics_lookup          ON factor_ic_metrics (factor_name, market, universe);
+-- Indexes that gained the interval column. Rebuilt only when the stored
+-- definition is the old one, so a current database pays no rebuild at startup.
+DO $$
+DECLARE
+    idx text;
+BEGIN
+    FOR idx IN
+        SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND indexname IN (
+              'idx_ic_metrics_lookup', 'idx_ic_timeseries_lookup',
+              'idx_analysis_cache_lookup', 'idx_monitoring_log_factor'
+          )
+          AND indexdef NOT LIKE '%interval%'
+    LOOP
+        EXECUTE format('DROP INDEX %I', idx);
+    END LOOP;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_ic_metrics_lookup          ON factor_ic_metrics (factor_name, market, universe, interval);
 CREATE INDEX IF NOT EXISTS idx_ic_metrics_abs_ic          ON factor_ic_metrics ((ABS(ic_mean)));
 CREATE INDEX IF NOT EXISTS idx_ic_metrics_batch           ON factor_ic_metrics (ingest_batch_id) WHERE ingest_batch_id <> '';
-CREATE INDEX IF NOT EXISTS idx_ic_timeseries_lookup       ON factor_ic_timeseries (factor_name, market, universe, date);
+CREATE INDEX IF NOT EXISTS idx_ic_timeseries_lookup       ON factor_ic_timeseries (factor_name, market, universe, interval, date);
+CREATE INDEX IF NOT EXISTS idx_ic_timeseries_scope        ON factor_ic_timeseries (market, universe, interval, factor_name, date);
 CREATE INDEX IF NOT EXISTS idx_change_log_factor          ON factor_change_log (factor_name, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_analysis_cache_lookup      ON factor_analysis_cache (factor_name, market, universe, computed_at DESC);
-CREATE INDEX IF NOT EXISTS idx_monitoring_log_factor      ON factor_monitoring_log (factor_name, market, universe, check_date DESC);
+CREATE INDEX IF NOT EXISTS idx_analysis_cache_lookup      ON factor_analysis_cache (factor_name, market, universe, interval, computed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_monitoring_log_factor      ON factor_monitoring_log (factor_name, market, universe, interval, check_date DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_active              ON factor_alerts (factor_name, created_at DESC) WHERE acknowledged = FALSE;
 CREATE INDEX IF NOT EXISTS idx_api_tokens_project         ON api_tokens (project_name);
 CREATE INDEX IF NOT EXISTS idx_data_sync_runs_dataset     ON data_sync_runs (dataset, id DESC);

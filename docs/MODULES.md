@@ -196,6 +196,14 @@ Screener 在排名表上方加信号分布条；Settings（含 Jobs）是系统�
 
 因子 = 一条表达式字符串。元数据、IC 汇总/时序、分析缓存都落 `alphaforge` 库；因子值不落库。研究层的产物是「信号」——供 Strategies 消费。
 
+IC 汇总（`factor_ic_metrics`）、IC 时序（`factor_ic_timeseries`）、分析缓存（`factor_analysis_cache`）和健康监控（`factor_monitoring_log`）都以 `interval` 为键的一部分：同一个因子在 `1d` 与 `1H` 上的结果互不覆盖，读取时省略 `interval` 默认 `1d`（监控接口 `interval=""` 表示不限定）。分析默认使用因子声明的 `forward_period`，详情页可切换并回显。
+
+因子定义带版本：`factor_versions` 保存每次创建/改表达式/重新注册/恢复的快照，`factor_registry.current_version` 指向当前版本；IC 行同时记录 `version` 与 `expression_hash`，详情页用 `ic_stale` 标出“这条 IC 来自旧定义”。详情页的 **Versions** 页签可查看并恢复历史定义（恢复本身追加为新版本）。分析报告输出真实的分位分组收益与单调性，并按 `periods_per_year(market, interval)` 年化；同时给出滚动 IC、分年度 IC 与分组换手。
+
+分析支持 `neutralize=none|industry|size|both`：行业用 `stock_basic.industry`（仅 A 股），市值优先用 `daily_basic.total_mv`，否则用 `stock_basic` 股本 × 原始收盘价。中性化只是分析视图，不改写已存储的 IC。
+
+**Factor comparison**（`/factors?view=compare`）：选择 2–20 个因子，查看存储 IC 指标、t/p/BH q、IC 叠加图与 IC 相关性热力图；下方列出整个股票池的显著性（BH 校正）。后端为 `GET /api/factor/correlation`、`POST /api/factor/compare`、`GET /api/factor/significance`。
+
 ### Factor Pools（因子池）
 
 一个因子池 = **一组因子 + 一个作用域（market / universe / interval）**，成员带权重与方向。
@@ -209,6 +217,9 @@ Screener 在排名表上方加信号分布条；Settings（含 Jobs）是系统�
 - 策略：`engine="pool"` + `factor_pool_id` + `factor_pool_version`；`compute_signal()` 取池的合成值后，
   完全复用现有 `target_weights()`（top-N/分位、权重、约束、成本）与回测/模拟盘。
 - API：`/api/factor/pools`（CRUD、版本、restore、evaluate）。
+- 权重优化：`POST /api/factor/pools/{id}/optimize` 依据池作用域内的已存储 IC 序列给出 `max_icir`（IC 协方差切点，权重非负）或 `risk_parity`（逆波动率）权重；`apply=true` 以 `weighting=manual` 写入并追加一个池版本。因子池详情页提供“Optimize weights”预览/应用。
+- 变换：池可设置 `transform`（`none` / `orthogonalize_sequential` / `orthogonalize_symmetric`），在标准化之前对成员信号做截面正交化；随版本快照。Compare 页正交化结果可一键创建带该变换的池。
+- 参数扫描：`engine=pool` 的策略可在回测 batch 的 grid 中用 `factor_pool_version` 扫描不同池版本（例如优化前后），与其它参数扫描走同一 runner。
 - UI：Factors → **Factor mining** 展示矿工推送的 batch/source 运行；Factors → **Factor pools**；详情可看合成 IC、成员 IC、版本，并「Create strategy from this pool」。
 
 后续：权重优化（风险平价/均值方差）、多池资金分配、池对比。

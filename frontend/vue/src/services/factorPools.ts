@@ -2,6 +2,7 @@ import api from './client'
 
 export type PoolWeighting = 'equal' | 'manual' | 'ic' | 'icir'
 export type PoolNormalization = 'cs_zscore' | 'cs_rank' | 'minmax'
+export type PoolTransform = 'none' | 'orthogonalize_sequential' | 'orthogonalize_symmetric'
 export type PoolDirection = 'higher_is_long' | 'lower_is_long'
 
 export interface PoolMember {
@@ -21,6 +22,7 @@ export interface FactorPool {
   interval: string
   weighting: PoolWeighting
   normalization: PoolNormalization
+  transform?: PoolTransform
   current_version: number
   member_count?: number
   enabled_count?: number
@@ -50,6 +52,20 @@ export interface PoolEvaluation {
   forward_period: number
 }
 
+export interface PoolOptimization {
+  pool_id: string
+  version: number | null
+  method: 'max_icir' | 'risk_parity'
+  sample_dates: number
+  applied: boolean
+  members: Array<{
+    factor_name: string
+    direction: string
+    weight: number
+  }>
+  pool?: FactorPool
+}
+
 export const factorPoolsApi = {
   list: () => api.get('/factor/pools'),
   get: (id: string, version = 0) =>
@@ -67,5 +83,9 @@ export const factorPoolsApi = {
   evaluate: (id: string, body: Record<string, unknown> = {}) =>
     api.post(`/factor/pools/${encodeURIComponent(id)}/evaluate`, body, {
       timeout: 60000,
+    }),
+  optimize: (id: string, body: Record<string, unknown> = {}) =>
+    api.post(`/factor/pools/${encodeURIComponent(id)}/optimize`, body, {
+      timeout: 120000,
     }),
 }

@@ -227,8 +227,9 @@ class StrategySpec:
 
         Supported keys: ``top_n``, ``quantile``, ``selection_mode``,
         ``weighting``, ``direction``, ``rebalance``, ``max_weight``,
-        ``max_holdings``, ``min_amount``, ``skip_limit_moved`` and
-        ``params.<name>`` for code strategies.
+        ``max_holdings``, ``min_amount``, ``skip_limit_moved``,
+        ``factor_pool_version`` for pool strategies, and ``params.<name>`` for
+        code strategies.
         """
         overrides = dict(overrides or {})
         if not overrides:
@@ -266,6 +267,12 @@ class StrategySpec:
                 constraints.min_amount = float(value)
             elif key == "skip_limit_moved":
                 constraints.skip_limit_moved = bool(value)
+            elif key == "factor_pool_version":
+                if self.engine != "pool":
+                    raise StrategyError(
+                        "factor_pool_version is only valid for pool strategies"
+                    )
+                simple["factor_pool_version"] = int(value)
             else:
                 raise StrategyError(f"unknown override '{key}'")
         spec = replace(

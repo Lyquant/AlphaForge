@@ -53,6 +53,25 @@ def test_strategy_with_overrides_validates_values():
         spec.with_overrides({"max_weight": 0})
 
 
+def test_pool_strategy_can_sweep_its_pool_version():
+    from backend.strategies.spec import StrategySpec
+
+    spec = StrategySpec(
+        name="pool sweep",
+        expression="",
+        engine="pool",
+        factor_pool_id="pool-abc",
+        factor_pool_version=1,
+    )
+    tuned = spec.with_overrides({"factor_pool_version": 3})
+    assert tuned.factor_pool_version == 3
+    assert spec.factor_pool_version == 1
+
+    expression_spec = _strategy()[1]
+    with pytest.raises(StrategyError):
+        expression_spec.with_overrides({"factor_pool_version": 2})
+
+
 def test_enqueue_batch_creates_child_jobs(monkeypatch):
     monkeypatch.setenv("WORKER_MODE", "external")
     row, _ = _strategy()

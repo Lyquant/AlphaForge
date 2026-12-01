@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.auth_tokens import SCOPE_FACTOR_WRITE, SCOPE_INGEST, current_project, require_scope
+from backend.factors.engine import analysis_cache
 from backend.factors.engine.parser import compile_expression
 from backend.factors.services import current_user
 
@@ -83,6 +84,7 @@ class IcIngestRequest(BaseModel):
     batch_id: str = Field(min_length=1, max_length=64)
     market: str = "cn_a"
     universe: str = "all"
+    interval: str = "1d"
     ic_mean: float
     ic_std: float = 0.0
     ic_ir: float = 0.0
@@ -257,15 +259,16 @@ def batch_register(body: BatchRegisterRequest, request: Request, _=Depends(requi
 
 @router.put("/{factor_name}/ic")
 def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depends(require_scope(SCOPE_INGEST))):
-    """Push a pre-computed IC summary for one (factor, market, universe) triple.
+    """Push a pre-computed IC summary for one (factor, market, universe, interval).
 
     Replaces the factor_ic_metrics row. Optional ic_series populates
-    factor_ic_timeseries. Idempotent on (factor_name, market, universe, batch_id).
+    factor_ic_timeseries. Idempotent on (factor_name, market, universe, interval, batch_id).
     """
     from backend.markets import spec as market_spec
 
     try:
         market = market_spec.get_market(body.market).key
+        interval = market_spec.check_interval(market, body.interval or "1d")
     except market_spec.MarketError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     universe = body.universe
@@ -274,7 +277,8 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
     batch_id = _validate_batch_id(body.batch_id)
 
     factor = execute_one(
-        "SELECT factor_id FROM factor_registry WHERE factor_name = %s AND deleted_at IS NULL",
+        "SELECT factor_id, expression, processors, current_version FROM factor_registry "
+        "WHERE factor_name = %s AND deleted_at IS NULL",
         (factor_name,),
     )
     if not factor:
@@ -283,19 +287,33 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
             detail=f"Factor '{factor_name}' not found. Register it via POST /batch first.",
         )
 
+    expression = str(factor.get("expression") or "").strip()
+    processors = factor.get("processors") or []
+    if isinstance(processors, str):
+        import json
+
+        try:
+            processors = json.loads(processors)
+        except ValueError:
+            processors = []
+    expression_hash = analysis_cache.hash_parts(expression)
+    processors_hash = analysis_cache.hash_parts(",".join(str(v) for v in processors))
+    definition_version = int(factor.get("current_version") or 1)
+
     # Idempotency: if the (factor, market, batch_id) tuple was already ingested,
     # return the existing row without rewriting.
     existing = execute_one(
         "SELECT ic_mean, ic_std, ic_ir, ic_positive_ratio, symbol_count, date_count, total_values, computed_at "
         "FROM factor_ic_metrics WHERE factor_name = %s AND market = %s AND universe = %s "
-        "AND ingest_batch_id = %s",
-        (factor_name, market, universe, batch_id),
+        "AND interval = %s AND ingest_batch_id = %s",
+        (factor_name, market, universe, interval, batch_id),
     )
     if existing:
         return {
             "factor_name": factor_name,
             "market": market,
             "universe": universe,
+            "interval": interval,
             "batch_id": batch_id,
             "status": "exists",
             "metrics": existing,
@@ -303,17 +321,22 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
 
     execute(
         "INSERT INTO factor_ic_metrics ("
-        "factor_name, market, universe, ic_mean, ic_std, ic_ir, ic_positive_ratio, "
+        "factor_name, market, universe, interval, version, expression_hash, processors_hash, "
+        "ic_mean, ic_std, ic_ir, ic_positive_ratio, "
         "symbol_count, date_count, total_values, ingest_batch_id, computed_at"
-        ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW())) "
-        "ON CONFLICT (factor_name, market, universe) DO UPDATE SET "
+        ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW())) "
+        "ON CONFLICT (factor_name, market, universe, interval) DO UPDATE SET "
+        "version=EXCLUDED.version, expression_hash=EXCLUDED.expression_hash, "
+        "processors_hash=EXCLUDED.processors_hash, "
         "ic_mean=EXCLUDED.ic_mean, ic_std=EXCLUDED.ic_std, ic_ir=EXCLUDED.ic_ir, "
         "ic_positive_ratio=EXCLUDED.ic_positive_ratio, "
         "symbol_count=EXCLUDED.symbol_count, date_count=EXCLUDED.date_count, "
         "total_values=EXCLUDED.total_values, ingest_batch_id=EXCLUDED.ingest_batch_id, "
         "computed_at=EXCLUDED.computed_at",
         (
-            factor_name, market, universe, body.ic_mean, body.ic_std, body.ic_ir,
+            factor_name, market, universe, interval, definition_version,
+            expression_hash, processors_hash,
+            body.ic_mean, body.ic_std, body.ic_ir,
             body.ic_positive_ratio, body.symbol_count, body.date_count, body.total_values,
             batch_id, _parse_timestamp(body.computed_at),
         ),
@@ -322,23 +345,34 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
     series_written = 0
     if body.ic_series:
         rows = [
-            (factor_name, market, universe, _parse_date(p.date), float(p.ic_value))
+            (
+                factor_name,
+                market,
+                universe,
+                interval,
+                definition_version,
+                expression_hash,
+                _parse_date(p.date),
+                float(p.ic_value),
+            )
             for p in body.ic_series
         ]
         with transaction() as conn:
             execute_values(
                 conn.cursor(),
-                "INSERT INTO factor_ic_timeseries (factor_name, market, universe, date, ic_value) "
-                "VALUES %s ON CONFLICT (factor_name, market, universe, date) "
-                "DO UPDATE SET ic_value=EXCLUDED.ic_value",
+                "INSERT INTO factor_ic_timeseries "
+                "(factor_name, market, universe, interval, version, expression_hash, date, ic_value) "
+                "VALUES %s ON CONFLICT (factor_name, market, universe, interval, date) "
+                "DO UPDATE SET ic_value=EXCLUDED.ic_value, version=EXCLUDED.version, "
+                "expression_hash=EXCLUDED.expression_hash",
                 rows,
                 page_size=5000,
             )
         series_written = len(rows)
 
     logger.info(
-        "ingest_ic factor=%s market=%s universe=%s batch_id=%s series=%d by=%s",
-        factor_name, market, universe, batch_id, series_written,
+        "ingest_ic factor=%s market=%s universe=%s interval=%s batch_id=%s series=%d by=%s",
+        factor_name, market, universe, interval, batch_id, series_written,
         current_project(request) or current_user(),
     )
 
@@ -346,6 +380,7 @@ def ingest_ic(factor_name: str, body: IcIngestRequest, request: Request, _=Depen
         "factor_name": factor_name,
         "market": market,
         "universe": universe,
+        "interval": interval,
         "batch_id": batch_id,
         "status": "ingested",
         "series_written": series_written,

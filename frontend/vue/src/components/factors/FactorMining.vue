@@ -33,6 +33,7 @@ async function load() {
     const res: any = await factorsApi.miningRuns({
       market: props.market,
       universe: props.universe,
+      interval: props.interval,
       limit: 100,
     })
     runs.value = res.runs || []
@@ -105,7 +106,7 @@ watch(() => route.query.run, async (key) => {
   if (key) await loadFactors(String(key))
   else factors.value = []
 })
-watch([() => props.market, () => props.universe], () => { void load() })
+watch([() => props.market, () => props.universe, () => props.interval], () => { void load() })
 onMounted(load)
 </script>
 

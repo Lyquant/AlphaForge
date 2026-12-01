@@ -10,7 +10,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from backend.auth_tokens import SCOPE_FACTOR_WRITE, current_project, require_scope
+from backend.auth_tokens import SCOPE_FACTOR_WRITE, SCOPE_READ, current_project, require_scope
+from backend.factors import versions
+from backend.factors.engine import analysis_cache
 from backend.factors.engine.errors import ExpressionError
 from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import SUPPORTED_PROCESSORS
@@ -40,6 +42,17 @@ def _json_list(value) -> list:
     return value or []
 
 
+def _ic_is_stale(expression: str, stored_hash: str | None) -> bool:
+    """True when a stored IC row was produced by a different definition.
+
+    Legacy rows carry no hash; they are reported as not stale rather than
+    guessing, and the next compute fills it in.
+    """
+    if not stored_hash:
+        return False
+    return analysis_cache.hash_parts(str(expression or "").strip()) != stored_hash
+
+
 @router.get("/")
 def list_factors(
     limit: int = 200,
@@ -56,6 +69,7 @@ def list_factors(
     source: str = "",
     market: str = "",
     universe: str = "",
+    interval: str = "1d",
     sort_by: str = "factor_name",
     sort_dir: str = "asc",
     include_deleted: bool = False,
@@ -66,8 +80,9 @@ def list_factors(
     across factor_name, description, tags, theoretical_basis, reference, author.
     `sort_by` accepts: factor_name, author, category, status, tier, submission_status,
     computation_cost_hint, license, created_at, ic_mean, ic_ir, ic_positive_ratio.
-    The IC columns are aggregated for the requested market/universe in the same
-    query, so a page can be sorted server-side without loading every factor.
+    The IC columns are aggregated for the requested market/universe/interval in
+    the same query, so a page can be sorted server-side without loading every
+    factor. `interval=""` means every stored interval; the default is `1d`.
     `sort_dir` is asc or desc.
     """
     from backend.core.db import query
@@ -131,7 +146,7 @@ def list_factors(
     total_row = query(f"SELECT COUNT(*) AS n FROM factor_registry {where}", tuple(params))
     total = int((total_row[0] if total_row else {}).get("n") or 0)
 
-    metric_params = [market, market, universe, universe]
+    metric_params = [market, market, universe, universe, interval, interval]
     sql_params = metric_params + list(params) + [limit, offset]
     rows = query(
         f"SELECT factor_registry.factor_id, factor_registry.factor_name, factor_registry.category, "
@@ -142,8 +157,10 @@ def list_factors(
         f"factor_registry.author, factor_registry.expected_direction, factor_registry.forward_period, "
         f"factor_registry.submission_status, factor_registry.tags, factor_registry.rebalance_frequency, "
         f"factor_registry.computation_cost_hint, factor_registry.license, factor_registry.created_at, "
-        f"factor_registry.deleted_at, m.ic_mean, m.ic_std, m.ic_ir, "
-        f"m.ic_positive_ratio, m.date_count, m.symbol_count, m.computed_at "
+        f"factor_registry.deleted_at, factor_registry.current_version, "
+        f"m.ic_mean, m.ic_std, m.ic_ir, "
+        f"m.ic_positive_ratio, m.date_count, m.symbol_count, m.computed_at, "
+        f"m.version AS ic_version, m.expression_hash AS ic_expression_hash "
         f"FROM factor_registry "
         f"LEFT JOIN ("
         f" SELECT factor_name, "
@@ -152,9 +169,11 @@ def list_factors(
         f" AVG(ic_ir) FILTER (WHERE symbol_count > 0) AS ic_ir, "
         f" AVG(ic_positive_ratio) FILTER (WHERE symbol_count > 0) AS ic_positive_ratio, "
         f" MAX(date_count) AS date_count, MAX(symbol_count) AS symbol_count, "
-        f" MAX(computed_at) AS computed_at "
+        f" MAX(computed_at) AS computed_at, MAX(version) AS version, "
+        f" MAX(expression_hash) AS expression_hash "
         f" FROM factor_ic_metrics "
         f" WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s) "
+        f"   AND (%s = '' OR interval = %s) "
         f" GROUP BY factor_name"
         f") m ON m.factor_name = factor_registry.factor_name "
         f"{where} ORDER BY {sort_col} {sort_direction} {nulls}, factor_registry.factor_name ASC "
@@ -196,6 +215,9 @@ def list_factors(
             "date_count": int(r["date_count"]) if r.get("date_count") is not None else None,
             "symbol_count": int(r["symbol_count"]) if r.get("symbol_count") is not None else None,
             "computed_at": str(r["computed_at"]) if r.get("computed_at") else None,
+            "current_version": int(r.get("current_version") or 1),
+            "ic_version": int(r["ic_version"]) if r.get("ic_version") is not None else None,
+            "ic_stale": _ic_is_stale(r.get("expression") or "", r.get("ic_expression_hash")),
         } for r in rows],
         "authors": [
             row["author"]
@@ -231,14 +253,20 @@ def register_factor(
 ):
     """Register a new factor with its expression and submission metadata.
 
-    The registry does not evaluate expressions, so only the shape is checked:
-    non-empty and containing at least one `$field` reference. Field-set
-    validation is the mining side's responsibility.
+    The expression is parsed with the same engine the compute path uses, so an
+    unknown operator, function or field is rejected here instead of becoming a
+    factor that can never be computed. Market-specific field availability is
+    still resolved at compute time.
     """
     from backend.core.db import execute, execute_one
 
-    if not expression.strip():
+    expression = expression.strip()
+    if not expression:
         raise HTTPException(status_code=400, detail="expression must not be empty")
+    try:
+        compile_expression(expression)
+    except ExpressionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     if expected_direction not in EXPECTED_DIRECTIONS:
         raise HTTPException(status_code=400, detail=f"expected_direction must be one of {EXPECTED_DIRECTIONS}")
@@ -288,11 +316,20 @@ def register_factor(
              expected_direction, forward_period, theoretical_basis, reference, tag_list,
              rebalance_frequency, computation_cost_hint, license, factor_name),
         )
+        definition_version = versions.record_definition(
+            factor_name,
+            expression,
+            proc_list,
+            forward_period,
+            note="re-registered",
+            actor=registered_by,
+        )
         return {
             "status": "restored",
             "factor_name": factor_name,
             "id": existing["factor_id"],
             "expression": expression,
+            "version": definition_version,
         }
 
     factor_id = f"FAC-{uuid.uuid4().hex[:8].upper()}"
@@ -311,11 +348,29 @@ def register_factor(
          theoretical_basis, reference, tag_list, rebalance_frequency,
          computation_cost_hint, license),
     )
-    return {"status": "created", "factor_name": factor_name, "id": factor_id, "expression": expression}
+    definition_version = versions.record_definition(
+        factor_name,
+        expression,
+        proc_list,
+        forward_period,
+        note="initial",
+        actor=registered_by,
+    )
+    return {
+        "status": "created",
+        "factor_name": factor_name,
+        "id": factor_id,
+        "expression": expression,
+        "version": definition_version,
+    }
 
 
 @router.patch("/status/{factor_name}")
-def update_factor_status(factor_name: str, status: str):
+def update_factor_status(
+    factor_name: str,
+    status: str,
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
     """Toggle factor status between active/inactive."""
     from backend.core.db import execute, query
 
@@ -361,15 +416,26 @@ def update_factor_expression(
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     rows = query(
-        "SELECT expression FROM factor_registry WHERE factor_name = %s AND deleted_at IS NULL",
+        "SELECT expression, processors, forward_period FROM factor_registry "
+        "WHERE factor_name = %s AND deleted_at IS NULL",
         (factor_name,),
     )
     if not rows:
         raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
     previous = rows[0].get("expression") or ""
+    processors = _json_list(rows[0].get("processors"))
+    forward_period = int(rows[0].get("forward_period") or 1)
     execute(
         "UPDATE factor_registry SET expression = %s, updated_at = NOW() WHERE factor_name = %s",
         (expression, factor_name),
+    )
+    definition_version = versions.record_definition(
+        factor_name,
+        expression,
+        processors,
+        forward_period,
+        note="expression updated",
+        actor=current_user(),
     )
     with contextlib.suppress(Exception):
         execute(
@@ -377,11 +443,20 @@ def update_factor_expression(
             "VALUES (%s, 'expression', %s, %s)",
             (factor_name, {"expression": previous}, {"expression": expression}),
         )
-    return {"factor_name": factor_name, "expression": expression, "status": "updated"}
+    return {
+        "factor_name": factor_name,
+        "expression": expression,
+        "status": "updated",
+        "version": definition_version,
+    }
 
 
 @router.delete("/{factor_name}")
-def delete_factor(factor_name: str, hard: bool = False):
+def delete_factor(
+    factor_name: str,
+    hard: bool = False,
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
     """Soft-delete a factor (set deleted_at). Pass hard=true for permanent deletion."""
 
     from backend.core.db import execute, query
@@ -398,6 +473,7 @@ def delete_factor(factor_name: str, hard: bool = False):
                 'factor_analysis_cache',
                 'factor_ic_timeseries',
                 'factor_ic_metrics',
+                'factor_versions',
                 'factor_registry',
             ]:
                 conn.execute(f"DELETE FROM {table} WHERE factor_name = %s", (factor_name,))
@@ -409,7 +485,10 @@ def delete_factor(factor_name: str, hard: bool = False):
 
 
 @router.post("/{factor_name}/undo-delete")
-def undo_delete_factor(factor_name: str):
+def undo_delete_factor(
+    factor_name: str,
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
     """Restore a soft-deleted factor."""
     from backend.core.db import execute, query
 
@@ -431,7 +510,11 @@ def undo_delete_factor(factor_name: str):
 
 
 @router.patch("/tier/{factor_name}")
-def set_factor_tier(factor_name: str, tier: str = Query(...)):
+def set_factor_tier(
+    factor_name: str,
+    tier: str = Query(...),
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
     """Move a factor between inventory / candidate / live."""
     from backend.core.db import TIERS, execute, query
 
@@ -461,7 +544,10 @@ def set_factor_tier(factor_name: str, tier: str = Query(...)):
 
 
 @router.post("/{factor_name}/submit")
-def submit_factor(factor_name: str):
+def submit_factor(
+    factor_name: str,
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
     """Move a factor from draft to pending, requesting review."""
     from backend.core.db import execute, query
 
@@ -492,7 +578,12 @@ def submit_factor(factor_name: str):
 
 
 @router.post("/{factor_name}/review")
-def review_factor(factor_name: str, decision: str = Query(...), notes: str = ""):
+def review_factor(
+    factor_name: str,
+    decision: str = Query(...),
+    notes: str = "",
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
     """Approve or reject a pending factor."""
     from backend.core.db import execute, query
 
@@ -531,13 +622,14 @@ def review_factor(factor_name: str, decision: str = Query(...), notes: str = "")
 
 
 @router.get("/metrics/summary")
-def metrics_summary(market: str = "", universe: str = ""):
+def metrics_summary(market: str = "", universe: str = "", interval: str = ""):
     """IC summary for every factor at once.
 
     The list page needs a metric per row; asking for the detail endpoint once
     per factor turned a 158-row page into 158 round trips. The numbers mirror
     what the detail endpoint aggregates (symbol-count weighted IC, mean ICIR
-    and hit rate over the stored libraries).
+    and hit rate over the stored libraries). ``interval=""`` means every stored
+    interval; the list passes ``1d`` explicitly.
     """
     from backend.core.db import query
 
@@ -550,8 +642,9 @@ def metrics_summary(market: str = "", universe: str = ""):
         "(ARRAY_AGG(ic_mean ORDER BY ABS(ic_mean) DESC))[1] AS best_ic "
         "FROM factor_ic_metrics "
         "WHERE (%s = '' OR market = %s) AND (%s = '' OR universe = %s) "
+        "  AND (%s = '' OR interval = %s) "
         "GROUP BY factor_name",
-        (market, market, universe, universe),
+        (market, market, universe, universe, interval, interval),
     )
     out = {}
     for row in rows:
@@ -562,12 +655,62 @@ def metrics_summary(market: str = "", universe: str = ""):
             "best_ic": round(float(row["best_ic"]), 4) if row["best_ic"] is not None else None,
             "n_libraries": int(row["n_libraries"] or 0),
         }
-    return {"metrics": out, "market": market, "universe": universe}
+    return {"metrics": out, "market": market, "universe": universe, "interval": interval}
+
+
+@router.get("/{factor_name}/versions")
+def list_factor_versions(factor_name: str, _=Depends(require_scope(SCOPE_READ))):
+    """Definition history for one factor, newest first."""
+    from backend.core.db import execute_one
+
+    row = execute_one(
+        "SELECT current_version FROM factor_registry "
+        "WHERE factor_name = %s AND deleted_at IS NULL",
+        (factor_name,),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Factor '{factor_name}' not found")
+    return {
+        "factor_name": factor_name,
+        "current_version": int(row.get("current_version") or 1),
+        "versions": versions.list_versions(factor_name),
+    }
+
+
+@router.post("/{factor_name}/versions/{version}/restore")
+def restore_factor_version(
+    factor_name: str,
+    version: int,
+    _=Depends(require_scope(SCOPE_FACTOR_WRITE)),
+):
+    """Restore an older definition; the restore itself becomes a new version."""
+    from backend.core.db import execute
+
+    try:
+        result = versions.restore_version(factor_name, version, current_user())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    with contextlib.suppress(Exception):
+        execute(
+            "INSERT INTO factor_change_log (factor_name, change_type, old_value, new_value, changed_by) "
+            "VALUES (%s, 'version_restore', %s, %s, %s)",
+            (
+                factor_name,
+                {"version": int(version)},
+                {"version": result["version"], "changed": result["changed"]},
+                current_user(),
+            ),
+        )
+    return result
 
 
 @router.get("/{factor_name}")
-def get_factor_detail(factor_name: str):
-    """Get factor metadata + per-market IC results. Must be last — catch-all."""
+def get_factor_detail(factor_name: str, interval: str = ""):
+    """Get factor metadata + per-market IC results. Must be last — catch-all.
+
+    ``interval=""`` returns every stored interval; the list passes the interval
+    it is showing so the detail does not mix 1d and 1H rows.
+    """
     from backend.core.db import query
 
     rows = query(
@@ -575,7 +718,7 @@ def get_factor_detail(factor_name: str):
         "mined_by, mined_at, miner_config_hash, batch_id, "
         "author, expected_direction, forward_period, submission_status, reviewer, review_notes, "
         "theoretical_basis, reference, tags, rebalance_frequency, computation_cost_hint, license, "
-        "created_at, deleted_at "
+        "current_version, created_at, deleted_at "
         "FROM factor_registry WHERE factor_name = %s",
         (factor_name,),
     )
@@ -612,18 +755,20 @@ def get_factor_detail(factor_name: str):
         "rebalance_frequency": r.get("rebalance_frequency") or "daily",
         "computation_cost_hint": r.get("computation_cost_hint") or "low",
         "license": r.get("license") or "internal",
+        "current_version": int(r.get("current_version") or 1),
         "created_at": str(r["created_at"]) if r.get("created_at") else None,
         "deleted_at": str(r.get("deleted_at")) if r.get("deleted_at") else None,
         "computed_at": None,
     }
 
     lib_rows = query(
-        "SELECT market, universe, ic_mean, ic_ir, ic_positive_ratio, "
+        "SELECT market, universe, interval, version, expression_hash, "
+        "ic_mean, ic_ir, ic_positive_ratio, "
         "symbol_count, date_count, computed_at "
         "FROM factor_ic_metrics "
-        "WHERE factor_name = %s "
+        "WHERE factor_name = %s AND (%s = '' OR interval = %s) "
         "ORDER BY ABS(ic_mean) DESC NULLS LAST",
-        (factor_name,),
+        (factor_name, interval, interval),
     )
 
     fid_row = query("SELECT factor_id FROM factor_registry WHERE factor_name = %s", (factor_name,))
@@ -637,13 +782,17 @@ def get_factor_detail(factor_name: str):
         ic_mean = float(lr["ic_mean"])
         n = int(lr["symbol_count"])
         pool_name = lr["universe"] or ""
+        library_interval = lr.get("interval") or "1d"
         libraries.append({
             "library_id": "",
             "factor_id": name_to_id.get(factor_name, f"FAC-{factor_name}"),
-            "analysis_id": f"IC-{lr['market']}-{pool_name}-{factor_name}",
-            "name": f"{lr['market']} / {pool_name or 'all'}",
+            "analysis_id": f"IC-{lr['market']}-{pool_name}-{library_interval}-{factor_name}",
+            "name": f"{lr['market']} / {pool_name or 'all'} / {library_interval}",
             "market": lr["market"],
             "universe": pool_name,
+            "interval": library_interval,
+            "version": int(lr.get("version") or 1),
+            "ic_stale": _ic_is_stale(expression, lr.get("expression_hash")),
             "ic_mean": round(ic_mean, 4),
             "ic_ir": round(float(lr["ic_ir"]), 2),
             "ic_positive_ratio": round(float(lr["ic_positive_ratio"]), 4),
@@ -671,7 +820,9 @@ def get_factor_detail(factor_name: str):
     rank = None
     all_factors_ic = query(
         "SELECT factor_name, MAX(ABS(ic_mean)) as abs_ic "
-        "FROM factor_ic_metrics GROUP BY factor_name"
+        "FROM factor_ic_metrics WHERE (%s = '' OR interval = %s) "
+        "GROUP BY factor_name",
+        (interval, interval),
     )
     if all_factors_ic:
         ranked = sorted(all_factors_ic, key=lambda r: float(r["abs_ic"]), reverse=True)
@@ -687,9 +838,9 @@ def get_factor_detail(factor_name: str):
     coverage = None
     cv_rows = query(
         "SELECT symbol_count, date_count, total_values FROM factor_ic_metrics "
-        "WHERE factor_name = %s AND total_values > 0 "
+        "WHERE factor_name = %s AND total_values > 0 AND (%s = '' OR interval = %s) "
         "ORDER BY symbol_count DESC LIMIT 1",
-        (factor_name,),
+        (factor_name, interval, interval),
     )
     if cv_rows:
         cv = cv_rows[0]

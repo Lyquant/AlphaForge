@@ -27,6 +27,8 @@ from backend.factors.engine.evaluation import (
     report,
 )
 from backend.factors.engine.evaluator import evaluate_frame
+from backend.factors.engine.neutralize import neutralize_values
+from backend.factors.engine.neutralize import normalize_mode as normalize_neutralize
 from backend.factors.engine.panel import load_panel
 from backend.factors.engine.parser import compile_expression
 from backend.factors.engine.processors import apply_processors
@@ -74,8 +76,8 @@ def _parse_date(value: str) -> date | None:
 
 def _factor(factor_name: str) -> dict:
     row = execute_one(
-        "SELECT factor_name, expression, processors, category, description, factor_type "
-        "FROM factor_registry WHERE factor_name=%s AND deleted_at IS NULL",
+        "SELECT factor_name, expression, processors, category, description, factor_type, "
+        "forward_period FROM factor_registry WHERE factor_name=%s AND deleted_at IS NULL",
         (factor_name,),
     )
     if not row:
@@ -123,12 +125,15 @@ def _models(
     start: date,
     end: date,
     forward_period: int,
+    neutralize_mode: str = "none",
 ):
     _ensure_market_ready()
     _check_market(market, interval)
     expression = factor_row["expression"].strip()
     ast = compile_expression(expression)
     load_fields = set(fields(ast)) | {"close"}
+    if neutralize_mode in ("size", "both"):
+        load_fields.add("factor")
     warmup = lookback(ast)
     lookahead = forward_lookahead(ast)
     try:
@@ -148,6 +153,8 @@ def _models(
         raise HTTPException(status_code=503, detail=str(exc)) from None
     values = panel.slice(evaluate_frame(ast, panel))
     values = apply_processors(values, _processors(factor_row))
+    if neutralize_mode != "none":
+        values = neutralize_values(values, panel, neutralize_mode)
     return panel, values, expression
 
 
@@ -192,19 +199,30 @@ def analyze(
     market: str = market_spec.DEFAULT_MARKET,
     universe: str = "all",
     interval: str = "1d",
-    forward_period: int = 1,
+    neutralize: str = "none",
+    forward_period: int | None = None,
     start_date: str = "",
     end_date: str = "",
     recompute: bool = False,
 ):
-    forward_period = max(1, min(int(forward_period or 1), 60))
     start = _parse_date(start_date)
     end = _parse_date(end_date)
     _ensure_market_ready()
     row = _factor(factor_name)
+    try:
+        neutral = normalize_neutralize(neutralize)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    # The factor's declared horizon is the default; an explicit query parameter
+    # overrides it. This keeps the detail chart aligned with the stored IC,
+    # which compute writes at the same declared horizon.
+    period = int(forward_period if forward_period is not None else (row.get("forward_period") or 1))
+    period = max(1, min(period, 60))
     processors = _processors(row)
     expression_hash = analysis_cache.hash_parts(row["expression"].strip())
-    processors_hash = analysis_cache.hash_parts(",".join(processors))
+    processors_hash = analysis_cache.hash_parts(
+        ",".join(processors) + ("" if neutral == "none" else f"|neutralize:{neutral}")
+    )
 
     _check_market(market, interval)
     try:
@@ -221,7 +239,7 @@ def analyze(
         market,
         universe,
         interval,
-        forward_period,
+        period,
         start,
         end,
     )
@@ -236,7 +254,8 @@ def analyze(
             factor_name,
             market,
             universe,
-            forward_period,
+            interval,
+            period,
             start,
             end,
             expression_hash,
@@ -248,6 +267,7 @@ def analyze(
                 int(cached.get("date_count") or 0),
             )
             payload = _with_metadata(cached, row, factor_name)
+            payload["neutralize"] = neutral
             with _cache_lock:
                 _report_cache[key] = (time.time(), payload)
             return payload
@@ -255,12 +275,13 @@ def analyze(
     try:
         with _ANALYSIS_SEMAPHORE:
             panel, values, expression = _models(
-                row, market, universe, interval, start, end, forward_period
+                row, market, universe, interval, start, end, period, neutral
             )
             payload = report(
                 factor=values,
                 close=panel.close(),
-                forward_period=forward_period,
+                forward_period=period,
+                bars_per_year=market_spec.periods_per_year(market, interval),
             )
             _require_sample(len(panel.columns), int(payload.get("stats", {}).get("total_dates") or 0))
     except ExpressionError as exc:
@@ -272,13 +293,14 @@ def analyze(
         factor_name,
         market,
         universe,
-        forward_period,
+        period,
         row,
         expression,
         payload,
         len(panel.columns),
         interval=interval,
     )
+    payload["neutralize"] = neutral
     with _cache_lock:
         _report_cache[key] = (time.time(), payload)
         while len(_report_cache) > 32:
@@ -287,7 +309,8 @@ def analyze(
         factor_name,
         market,
         universe,
-        forward_period,
+        interval,
+        period,
         start,
         end,
         expression_hash,
@@ -303,6 +326,7 @@ def decay_history(
     market: str = market_spec.DEFAULT_MARKET,
     universe: str = "all",
     interval: str = "1d",
+    neutralize: str = "none",
     start_date: str = "",
     end_date: str = "",
 ):
@@ -310,9 +334,15 @@ def decay_history(
     end = _parse_date(end_date)
     _ensure_market_ready()
     row = _factor(factor_name)
+    try:
+        neutral = normalize_neutralize(neutralize)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     processors = _processors(row)
     expression_hash = analysis_cache.hash_parts(row["expression"].strip())
-    processors_hash = analysis_cache.hash_parts(",".join(processors))
+    processors_hash = analysis_cache.hash_parts(
+        ",".join(processors) + ("" if neutral == "none" else f"|neutralize:{neutral}")
+    )
     _check_market(market, interval)
     try:
         start, end = analysis_cache.resolve_window(market, interval, start, end)
@@ -325,7 +355,8 @@ def decay_history(
         factor_name,
         market,
         universe,
-        1,
+        interval,
+        max(1, int(row.get("forward_period") or 1)),
         start,
         end,
         expression_hash,
@@ -338,6 +369,7 @@ def decay_history(
                 "market": market,
                 "universe": universe,
                 "interval": interval,
+                "neutralize": neutral,
                 "decay": cached["decay_rows"],
                 "periods": list(DEFAULT_DECAY_PERIODS),
             }
@@ -346,7 +378,14 @@ def decay_history(
     try:
         with _ANALYSIS_SEMAPHORE:
             panel, values, _ = _models(
-                row, market, universe, interval, start, end, max(DEFAULT_DECAY_PERIODS)
+                row,
+                market,
+                universe,
+                interval,
+                start,
+                end,
+                max(DEFAULT_DECAY_PERIODS),
+                neutral,
             )
             rows = decay(values, panel.close(), DEFAULT_DECAY_PERIODS)
     except ExpressionError as exc:
@@ -359,6 +398,7 @@ def decay_history(
             "market": market,
             "universe": universe,
             "interval": interval,
+            "neutralize": neutral,
             "decay": rows,
             "periods": list(DEFAULT_DECAY_PERIODS),
         }

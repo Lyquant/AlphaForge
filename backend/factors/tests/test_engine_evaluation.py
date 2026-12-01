@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from backend.factors.engine import evaluation
 
@@ -49,6 +50,57 @@ def test_forward_returns_and_cumulative():
     cumulative, nav = evaluation.cumulative(rows)
     assert abs(cumulative[-1]["cumulative"] - (1.1 * 0.9 - 1)) < 1e-12
     assert abs(nav[-1]["LS"] - cumulative[-1]["cumulative"]) < 1e-12
+
+
+def test_group_returns_follow_the_factor_order():
+    index = pd.date_range("2026-01-01", periods=3)
+    columns = [f"s{i}" for i in range(10)]
+    factor = pd.DataFrame([list(range(10))] * 3, index=index, columns=columns, dtype=float)
+    label = factor / 100.0
+
+    rows = evaluation.group_returns(factor, label, n_groups=5)
+    assert len(rows) == 3
+    means = [rows[0][f"g{k}"] for k in range(1, 6)]
+    assert means == sorted(means)
+    assert evaluation.group_monotonicity(rows, 5) == pytest.approx(1.0)
+
+    reversed_rows = evaluation.group_returns(-factor, label, n_groups=5)
+    assert evaluation.group_monotonicity(reversed_rows, 5) == pytest.approx(-1.0)
+
+
+def test_annualization_uses_the_requested_bars_per_year():
+    returns = pd.Series([0.01, -0.005, 0.02, 0.0])
+    daily = evaluation.leg_stats(returns, bars_per_year=252)
+    hourly = evaluation.leg_stats(returns, bars_per_year=1008)
+    assert hourly["sharpe"] == pytest.approx(daily["sharpe"] * 2)
+
+
+def test_group_turnover_is_one_when_the_order_reverses():
+    index = pd.date_range("2026-01-01", periods=2)
+    columns = [f"s{i}" for i in range(10)]
+    factor = pd.DataFrame(
+        [list(range(10)), list(range(9, -1, -1))], index=index, columns=columns, dtype=float
+    )
+    label = factor / 100.0
+    turnover = evaluation.group_turnover(factor, label, n_groups=5)
+    # Reversing the cross-section maps the middle bucket onto itself and moves
+    # every other bucket to a different one: (4×1 + 0)/5 = 0.8.
+    assert turnover["average"] == pytest.approx(0.8)
+    assert turnover["by_group"]["G3"] == pytest.approx(0.0)
+    assert turnover["by_group"]["G1"] == pytest.approx(1.0)
+
+
+def test_rolling_and_yearly_ic():
+    index = pd.date_range("2024-01-01", periods=500, freq="D")
+    ic = pd.Series(0.02, index=index)
+    rolling = evaluation.rolling_ic(ic, window=60)
+    assert rolling
+    assert rolling[-1]["ic"] == pytest.approx(0.02)
+
+    yearly = evaluation.yearly_stats(ic)
+    assert [row["year"] for row in yearly] == [2024, 2025]
+    assert sum(row["n_dates"] for row in yearly) == 500
+    assert all(row["ic_mean"] == pytest.approx(0.02) for row in yearly)
 
 
 def test_report_shape_and_quality_score():

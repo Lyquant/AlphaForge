@@ -60,6 +60,7 @@ def get_report(
     factor_name: str,
     market: str,
     universe: str,
+    interval: str,
     forward_period: int,
     start: date,
     end: date,
@@ -70,9 +71,9 @@ def get_report(
     row = execute_one(
         "SELECT payload, expression_hash, processors_hash, computed_at "
         "FROM factor_analysis_cache "
-        "WHERE factor_name=%s AND market=%s AND universe=%s AND forward_period=%s "
-        "AND window_start=%s AND window_end=%s",
-        (factor_name, market, universe, int(forward_period), start, end),
+        "WHERE factor_name=%s AND market=%s AND universe=%s AND interval=%s "
+        "AND forward_period=%s AND window_start=%s AND window_end=%s",
+        (factor_name, market, universe, interval, int(forward_period), start, end),
     )
     if not row:
         return None
@@ -92,6 +93,7 @@ def store_report(
     factor_name: str,
     market: str,
     universe: str,
+    interval: str,
     forward_period: int,
     start: date,
     end: date,
@@ -102,17 +104,19 @@ def store_report(
     try:
         execute(
             "INSERT INTO factor_analysis_cache "
-            "(factor_name, market, universe, forward_period, window_start, window_end, "
+            "(factor_name, market, universe, interval, forward_period, window_start, window_end, "
             " expression_hash, processors_hash, payload, computed_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
-            "ON CONFLICT (factor_name, market, universe, forward_period, window_start, window_end) "
-            "DO UPDATE SET expression_hash=EXCLUDED.expression_hash, "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
+            "ON CONFLICT ("
+            "factor_name, market, universe, interval, forward_period, window_start, window_end"
+            ") DO UPDATE SET expression_hash=EXCLUDED.expression_hash, "
             "processors_hash=EXCLUDED.processors_hash, payload=EXCLUDED.payload, "
             "computed_at=EXCLUDED.computed_at",
             (
                 factor_name,
                 market,
                 universe,
+                interval,
                 int(forward_period),
                 start,
                 end,

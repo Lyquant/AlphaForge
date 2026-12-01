@@ -169,6 +169,29 @@ class TestScopeBehavior:
         assert "factor:write" in r.json()["detail"]
         assert "token_test_ro_bot" in r.json()["detail"]
 
+    def test_read_only_token_cannot_mutate_a_factor(self, client_auth_on):
+        from backend.auth_tokens import _get_store
+        from backend.core.db import execute
+
+        execute(
+            "INSERT INTO factor_registry (factor_id, factor_name, expression) "
+            "VALUES ('FAC-RO', 'scope_ro_target', '$close')"
+        )
+        token = _get_store().create("token_test_ro_write", ["read"])["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        assert client_auth_on.delete(
+            "/api/factor/scope_ro_target", headers=headers
+        ).status_code == 403
+        assert client_auth_on.patch(
+            "/api/factor/tier/scope_ro_target",
+            params={"tier": "candidate"},
+            headers=headers,
+        ).status_code == 403
+        assert client_auth_on.post(
+            "/api/factor/favorites/scope_ro_target", headers=headers
+        ).status_code == 403
+
 
 # ── TokenStore lifecycle (real SQLite) ──
 
