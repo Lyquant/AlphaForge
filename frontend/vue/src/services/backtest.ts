@@ -86,4 +86,25 @@ export const backtestApi = {
       params: { symbol, points },
       timeout: 30000,
     }),
+  deploy: async (
+    runId: string,
+    body: { name?: string; account_id?: string; status?: string } = {},
+  ) => {
+    const detail: any = await api.get(`/backtest/runs/${encodeURIComponent(runId)}`, {
+      params: { include_equity: false, include_trades: false },
+    })
+    const run = detail?.run || detail || {}
+    const strategyId = String(run.strategy_id || '')
+    if (!strategyId) throw new Error('this run has no strategy to deploy')
+    return api.post(`/strategy/${encodeURIComponent(strategyId)}/instances`, {
+      name: body.name || run.name || runId,
+      market: run.market || 'cn_a',
+      universe: run.universe || 'stocks',
+      interval: run.interval || '1d',
+      execution_mode: 'paper',
+      account_id: body.account_id || '',
+      source_version: run.source_version ?? null,
+      status: body.status || 'stopped',
+    })
+  },
 }

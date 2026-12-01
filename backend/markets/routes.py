@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -21,6 +22,7 @@ from backend.markets import (
     universes,
     watchlist,
 )
+from backend.markets import calendar as market_calendar
 from backend.markets import rules as trading_rules
 
 logger = logging.getLogger(__name__)
@@ -188,6 +190,30 @@ def market_instruments(
     return {"instruments": rows}
 
 
+@router.get(
+    "/{market}/instruments/{symbol}/quality",
+    dependencies=[Depends(require_scope(SCOPE_READ))],
+)
+def instrument_quality(
+    market: str,
+    symbol: str,
+    interval: str = "1d",
+    days: int = Query(120, ge=7, le=730),
+):
+    """Missing sessions, staleness and bad rows for one instrument."""
+    market_spec = _market(market)
+    try:
+        code = spec.normalize_symbol(market_spec.key, symbol)
+        spec.check_interval(market_spec.key, interval)
+    except spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    try:
+        return market_calendar.instrument_quality(market_spec.key, code, interval, days)
+    except Exception as exc:  # noqa: BLE001 - one instrument must not 500 the page
+        logger.warning("quality failed for %s/%s: %s", market_spec.key, code, exc)
+        raise HTTPException(status_code=503, detail="market data unavailable") from exc
+
+
 class RulesBody(BaseModel):
     lot_size: float | None = None
     tick_size: float | None = None
@@ -299,6 +325,152 @@ def _parse_date(value: str | None) -> date | None:
         return date.fromisoformat(value)
     except ValueError:
         raise HTTPException(status_code=400, detail=f"invalid date '{value}'") from None
+
+
+_SERIES_RANGE_DAYS = {"1y": 365, "3y": 365 * 3, "5y": 365 * 5, "10y": 365 * 10, "all": 0}
+
+
+def _series_labels(index, interval: str, timezone: str):
+    from zoneinfo import ZoneInfo
+
+    if interval in ("1d", "1w"):
+        return [stamp.strftime("%Y-%m-%d") for stamp in index], [
+            int(stamp.tz_localize("UTC").value // 1_000_000)
+            if getattr(stamp, "tzinfo", None) is None
+            else int(stamp.value // 1_000_000)
+            for stamp in index
+        ]
+    utc = (
+        index.tz_localize("UTC")
+        if getattr(index, "tz", None) is None
+        else index.tz_convert("UTC")
+    )
+    return (
+        [stamp.strftime("%Y-%m-%d %H:%M") for stamp in utc.tz_convert(ZoneInfo(timezone))],
+        [int(stamp.value // 1_000_000) for stamp in utc],
+    )
+
+
+def _series_aggregate(columns: dict[str, list], points: int) -> dict[str, Any]:
+    length = len(columns.get("close") or [])
+    if not points or length <= points:
+        return {**columns, "downsampled": False}
+    step = max(1, (length + points - 1) // points)
+    buckets = [(i, min(i + step, length)) for i in range(0, length, step)]
+
+    def first(values, a, b):
+        for i in range(a, b):
+            if i < len(values) and values[i] is not None:
+                return values[i]
+        return None
+
+    def last(values, a, b):
+        for i in range(b - 1, a - 1, -1):
+            if i < len(values) and values[i] is not None:
+                return values[i]
+        return None
+
+    def total(field, values, a, b):
+        seen = [values[i] for i in range(a, min(b, len(values))) if values[i] is not None]
+        return sum(seen) if seen else None
+
+    out: dict[str, Any] = {}
+    for field, values in columns.items():
+        base = field[4:] if field.startswith("raw_") else field
+        if base == "open":
+            out[field] = [first(values, a, b) for a, b in buckets]
+        elif base == "high":
+            out[field] = [max((values[i] for i in range(a, min(b, len(values))) if values[i] is not None), default=None) for a, b in buckets]
+        elif base == "low":
+            out[field] = [min((values[i] for i in range(a, min(b, len(values))) if values[i] is not None), default=None) for a, b in buckets]
+        elif base in ("volume", "amount"):
+            out[field] = [total(field, values, a, b) for a, b in buckets]
+        else:
+            out[field] = [last(values, a, b) for a, b in buckets]
+    out["downsampled"] = True
+    return out
+
+
+@router.get("/{market}/series", dependencies=[Depends(require_scope(SCOPE_READ))])
+def market_series(
+    market: str,
+    symbol: str = Query(..., min_length=1),
+    interval: str = "1d",
+    window: str | None = Query(None, alias="range"),
+    start: str | None = None,
+    end: str | None = None,
+    points: int = Query(1200, ge=50, le=4000),
+):
+    """One instrument's bars with no indicator: comparison overlays and exports."""
+    market_spec = _market(market)
+    try:
+        code = spec.normalize_symbol(market_spec.key, symbol)
+        spec.check_interval(market_spec.key, interval)
+    except spec.MarketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    end_date = _parse_date(end)
+    if end_date is None:
+        try:
+            end_date = bars.latest_bar_date(market_spec.key, interval)
+        except Exception:  # noqa: BLE001 - an empty market still answers
+            end_date = date.today()
+    start_date = _parse_date(start)
+    if start_date is None:
+        days = _SERIES_RANGE_DAYS.get(str(window or "").strip().lower())
+        if days is None:
+            start_date = end_date - timedelta(days=400)
+        elif days == 0:
+            start_date = date(1990, 1, 1)
+        else:
+            start_date = end_date - timedelta(days=days)
+    fields: list[str] = [
+        field
+        for field in ("open", "high", "low", "close", "volume", "amount", "factor")
+        if field in spec.available_fields(market_spec.key, interval)
+    ]
+    try:
+        frame = bars.load_frame(market_spec.key, [code], interval, start_date, end_date, fields)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("series failed for %s/%s: %s", market_spec.key, code, exc)
+        raise HTTPException(status_code=503, detail="market data unavailable") from exc
+    if frame.empty:
+        raise HTTPException(status_code=404, detail=f"no bars for '{code}' in that window")
+    frame = frame.rename(columns={"trade_date": "ts"}).set_index("ts").sort_index()
+    frame = frame.drop(columns=["symbol"])
+    frame = frame.astype(float).tail(12000)
+    dates, times = _series_labels(frame.index, interval, market_spec.timezone)
+
+    def clean(series):
+        return [None if value != value else float(value) for value in series.tolist()]
+
+    columns: dict[str, list] = {str(field): clean(frame[field]) for field in fields}
+    factors = columns.get("factor") or [None] * len(frame)
+    for field in ("open", "high", "low", "close"):
+        if field in columns:
+            columns[f"raw_{field}"] = [
+                None
+                if value is None or not factors[i] or factors[i] <= 0
+                else value / factors[i]
+                for i, value in enumerate(columns[field])
+            ]
+    aggregated = _series_aggregate(columns, points)
+    downsampled = bool(aggregated.pop("downsampled", False))
+    if downsampled:
+        length = len(dates)
+        step = max(1, (length + points - 1) // points)
+        buckets = [(i, min(i + step, length)) for i in range(0, length, step)]
+        dates = [dates[b - 1] for _a, b in buckets]
+        times = [times[b - 1] for _a, b in buckets]
+    return {
+        "market": market_spec.key,
+        "symbol": code,
+        "interval": interval,
+        "dates": dates,
+        "times": times,
+        "bars": aggregated,
+        "downsampled": downsampled,
+        "source_points": int(len(frame)),
+    }
 
 
 @router.get(

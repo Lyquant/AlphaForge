@@ -129,7 +129,7 @@ def test_batch_rejects_unknown_and_oversized(client: TestClient):
         json={
             "symbol": "AAPL",
             "market": "us",
-            "indicators": [{"key": "ma"} for _ in range(21)],
+            "indicators": [{"key": "ma"} for _ in range(41)],
         },
     )
     assert too_many.status_code == 400

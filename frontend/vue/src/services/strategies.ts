@@ -144,7 +144,15 @@ export const strategiesApi = {
     api.get('/strategy/agent-activity', { params }),
   get: (id: string) => api.get(`/strategy/${encodeURIComponent(id)}`),
   create: (body: StrategyBody) => api.post('/strategy/', body),
-  blank: () => api.post('/strategy/blank'),
+  blank: (
+    body: {
+      name?: string
+      market?: string
+      universe?: string
+      interval?: string
+      benchmark?: string
+    } = {},
+  ) => api.post('/strategy/blank', body),
   update: (id: string, body: StrategyBody) => api.put(`/strategy/${encodeURIComponent(id)}`, body),
   remove: (id: string) => api.delete(`/strategy/${encodeURIComponent(id)}`),
   validateExpression: (expression: string) =>

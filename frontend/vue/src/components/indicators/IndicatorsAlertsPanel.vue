@@ -12,6 +12,7 @@ defineProps<{
   catalog: any[]
   outputs: string[]
   universes: { value: string; label: string }[]
+  intervals: string[]
   createAlert: () => void
   runAlert: (id: string) => void
   removeAlert: (id: string) => void
@@ -66,8 +67,21 @@ const emit = defineEmits<{ 'open-chart': [alert: any] }>()
         <select v-model="alertForm.operator" class="select-sm">
           <option value="above">{{ t('above') }}</option>
           <option value="below">{{ t('below') }}</option>
+          <option value="cross_above">{{ t('cross above') }}</option>
+          <option value="cross_below">{{ t('cross below') }}</option>
+        </select>
+        <select
+          v-if="String(alertForm.operator).startsWith('cross')"
+          v-model="alertForm.reference"
+          class="select-sm"
+          style="max-width:110px"
+          :title="t('reference series')"
+        >
+          <option value="price">{{ t('price') }}</option>
+          <option v-for="o in outputs" :key="o" :value="o" :disabled="o === alertForm.output">{{ o }}</option>
         </select>
         <input
+          v-else
           v-model.number="alertForm.threshold"
           class="param-input"
           style="max-width:90px"
@@ -88,10 +102,30 @@ const emit = defineEmits<{ 'open-chart': [alert: any] }>()
             <select v-model="alertForm.operator2" class="select-sm">
               <option value="above">{{ t('above') }}</option>
               <option value="below">{{ t('below') }}</option>
+              <option value="cross_above">{{ t('cross above') }}</option>
+              <option value="cross_below">{{ t('cross below') }}</option>
             </select>
-            <input v-model.number="alertForm.threshold2" class="param-input" style="max-width:90px" type="number" />
+            <select
+              v-if="String(alertForm.operator2).startsWith('cross')"
+              v-model="alertForm.reference2"
+              class="select-sm"
+              style="max-width:110px"
+            >
+              <option value="price">{{ t('price') }}</option>
+              <option v-for="o in outputs" :key="o" :value="o" :disabled="o === alertForm.output2">{{ o }}</option>
+            </select>
+            <input
+              v-else
+              v-model.number="alertForm.threshold2"
+              class="param-input"
+              style="max-width:90px"
+              type="number"
+            />
           </template>
         </template>
+        <select v-model="alertForm.interval" class="select-sm" :title="t('bar interval')">
+          <option v-for="iv in intervals" :key="iv" :value="iv">{{ iv }}</option>
+        </select>
         <input
           v-model.number="alertForm.interval_seconds"
           class="param-input"

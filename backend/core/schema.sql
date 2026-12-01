@@ -1079,6 +1079,7 @@ CREATE TABLE IF NOT EXISTS agent_settings (
     max_tokens     INTEGER NOT NULL DEFAULT 2048,
     max_steps      INTEGER NOT NULL DEFAULT 16,
     turn_timeout   INTEGER NOT NULL DEFAULT 600,
+    default_model_key TEXT NOT NULL DEFAULT '',
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -1104,6 +1105,7 @@ ALTER TABLE agent_models ADD COLUMN IF NOT EXISTS price_out DOUBLE PRECISION NOT
 -- A per-project monthly token ceiling (0 = unlimited). Enforced before a turn
 -- is queued, so a runaway loop cannot spend without bound.
 ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS monthly_token_budget INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS default_model_key TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS agent_definitions (
     agent_key      TEXT PRIMARY KEY,
@@ -1323,6 +1325,7 @@ CREATE TABLE IF NOT EXISTS indicator_alerts (
     universe         TEXT NOT NULL DEFAULT '',
     params           JSONB NOT NULL DEFAULT '{}'::jsonb,
     rule             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    interval         TEXT NOT NULL DEFAULT '1d',
     status           TEXT NOT NULL DEFAULT 'running',
     last_checked_at  TIMESTAMPTZ,
     last_fingerprint TEXT NOT NULL DEFAULT '',
@@ -1531,6 +1534,7 @@ ALTER TABLE indicator_alerts ADD COLUMN IF NOT EXISTS indicator_version INTEGER;
 ALTER TABLE indicator_alerts ADD COLUMN IF NOT EXISTS next_check_at TIMESTAMPTZ;
 ALTER TABLE indicator_alerts ADD COLUMN IF NOT EXISTS channels JSONB NOT NULL DEFAULT '["browser"]'::jsonb;
 ALTER TABLE indicator_alerts ADD COLUMN IF NOT EXISTS interval_seconds INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE indicator_alerts ADD COLUMN IF NOT EXISTS interval TEXT NOT NULL DEFAULT '1d';
 
 CREATE TABLE IF NOT EXISTS rebalance_plan_orders (
     plan_id        TEXT NOT NULL REFERENCES rebalance_plans (plan_id) ON DELETE CASCADE,

@@ -331,6 +331,8 @@ export interface ActiveIndicator {
   precision?: number | null
   /** Empty means visible on every timeframe. */
   timeframes?: string[]
+  /** Empty means the chart's own interval; otherwise compute on this one. */
+  interval?: string
   outputColors?: Record<string, string>
 }
 

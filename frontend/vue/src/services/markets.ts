@@ -107,6 +107,10 @@ export const marketsApi = {
     api.get(`/markets/${encodeURIComponent(market)}/quality`, {
       params: { universe, interval, days },
     }),
+  instrumentQuality: (market: string, symbol: string, interval = '1d', days = 120) =>
+    api.get(`/markets/${encodeURIComponent(market)}/instruments/${encodeURIComponent(symbol)}/quality`, {
+      params: { interval, days },
+    }),
   historyStatus: (market: string, symbol: string, interval = '1d') =>
     api.get(`/markets/${encodeURIComponent(market)}/history`, {
       params: { symbol, interval },
@@ -154,5 +158,15 @@ export const marketsApi = {
   deleteInstrumentRules: (market: string, symbol: string) =>
     api.delete(`/markets/${encodeURIComponent(market)}/instrument-rules`, {
       params: { symbol },
+    }),
+  series: (
+    market: string,
+    symbol: string,
+    interval = '1d',
+    opts: { range?: string; start?: string; end?: string; points?: number } = {},
+  ) =>
+    api.get(`/markets/${encodeURIComponent(market)}/series`, {
+      params: { symbol, interval, ...opts },
+      timeout: 60000,
     }),
 }

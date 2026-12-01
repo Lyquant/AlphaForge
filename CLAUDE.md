@@ -867,10 +867,13 @@ KDJ/PSY A-share definitions).
 - `catalog.py` declares every indicator: key, category, parameters, outputs,
   panel (overlay or subpanel) and formula. The UI builds its parameter form
   from the catalog, so adding an indicator needs no frontend change.
-- `compute.py` computes over one instrument's adjusted bars: MA, EMA, WMA,
-  BOLL, MACD, RSI, KDJ, WR, CCI, ROC, PSY, MFI, BIAS, ATR, STD, OBV, Volume MA.
-  `STD` is a population standard deviation; `RSI`/`ATR` use Wilder smoothing;
-  `KDJ` uses TDX recursive smoothing.
+- `compute.py` computes over one instrument's adjusted bars: 65 indicators in
+  four categories — trend (MA/EMA/WMA/BOLL/MACD/Supertrend/Ichimoku/
+  linear-regression channel/pivot points…), momentum (RSI/KDJ/Stoch RSI/
+  KST/Vortex…), volatility (ATR/STD/historical volatility/Ulcer/Mass…) and
+  volume (OBV/AD/CMF/VWAP…). `STD` is a population standard deviation;
+  `RSI`/`ATR` use Wilder smoothing (shared ATR seed); `KDJ` uses TDX recursive
+  smoothing.
 - `GET /api/indicator/catalog`, `/symbols`, `/values` (all `read` scope).
   `/values` returns the bars it computed from, so the page can draw candles
   next to the indicator. A parameter name the indicator does not declare is a
@@ -884,21 +887,56 @@ KDJ/PSY A-share definitions).
   one pane per visible subpanel, per-instance color/params/visibility, and a
   layout persisted in `localStorage` per `market:symbol`. It is capped at 20
   instances; duplicates of the same key with different params are allowed.
+- **Research window.** Both value endpoints accept `range` (`1y/3y/5y/10y/all`)
+  and prepend a 600-bar warm-up before an explicit `start`, so a 250-bar
+  indicator is not NaN across a short window; `INDICATOR_MAX_BARS` defaults to
+  12000. The payload carries `times` (epoch ms), market-local intraday labels
+  and raw OHLC derived from the row `factor`. Downsampling aggregates buckets
+  (first open, max high, min low, last close, summed volume) and takes the
+  last indicator value; it never strides individual candles. `GET
+  /api/markets/{market}/series` returns the same bars without an indicator, for
+  comparison overlays and CSV export. Chart indicators may pin a higher
+  `interval` (true MTF, aligned forward onto the chart's bars).
+- **Alerts.** `above/below` compare an output with a constant;
+  `cross_above/cross_below` compare it with `price` or another output of the
+  same indicator. A rule holds 1–4 conditions with AND/OR, runs on its own
+  `interval` (default `1d`), and rejects lookahead outputs (Ichimoku `chikou`).
+  Universe alerts fingerprint the symbol, so every matching name reports once
+  per bar date.
 - **Chart chrome.** The chart has no left rail: market/interval and symbol search
   sit in a toolbar on the chart card, and each active indicator or strategy is a
   TradingView-style legend row floating over the chart's top-left as a
   transparent overlay (color, label/params, latest values; eye and a `⋯` menu
   with settings, move up/down, remove appear on hover). `Reset layout` lives in the
   legend header; the ECharts legend box is hidden so the two do not duplicate
-  each other. There is no manual date range: the chart opens on the latest bars
-  (the backend's per-interval lookback, capped at `INDICATOR_MAX_BARS`) with the
-  live quote polling, and replay keeps its own start-date picker.
+  each other. The chart opens on the latest bar of the selected range (1Y by
+  default; 3Y/5Y/All are presets) with live quotes, and replay keeps its own
+  start-date picker.
 - **Chart-page tools.** The chart page also carries TradingView-style bar
   replay (pick a start bar on the chart or by date, play/pause, step, speed, keyboard shortcuts; indicators still computed from full history) and a
   contextual signal-alert drawer for the focused indicator/symbol. The chart
   card can go fullscreen. Indicator formulas are Python/TDX-flavoured, not
   Pine Script: built-ins are pandas/numpy functions in `compute.py`; custom
   formulas use the tiny TDX language in `custom.py`.
+- **Chart research surface.** The toolbar carries the range preset, an
+  adjusted/raw price switch (raw OHLC is derived from `factor`), a log/percent
+  price axis (percent rebases on the first bar), corporate-action
+  markers (a step in the stored factor), a CSV export, a data table, a
+  comparison symbol (rebased onto the first aligned close), a factor overlay
+  (`GET /api/factor/{name}/series`, own pane) and a backtest overlay (`?run=`,
+  fills drawn as buy/sell arrows). A drawing layer (horizontal line, trend line,
+  rectangle, undo/clear) persists per `market:symbol:interval` in
+  `localStorage`; anchors are stored in price space so the raw/percent axes
+  agree. A statistics strip shows total return, annualised
+  volatility, Sharpe, max drawdown, skew, excess kurtosis and lag-1
+  autocorrelation for the loaded window. `→ Strategy` creates a blank strategy
+  seeded with the chart's market/universe/interval. A downsample badge reports
+  the bucket ratio, a data-quality badge reports gaps/staleness, and a stale
+  daily chart triggers a throttled history sync instead of silently staying old.
+- **Chart assistant writes.** `chart_action` is a client-side instruction: the
+  tool returns `{chart_action: {...}}` and `TabAssistantPanel` emits it once;
+  the chart applies add/remove indicator, range, comparison, factor, price mode
+  and event markers. It has no server-side effect.
 - **Timeframes and live quotes.** The chart's interval selector is driven by
   `MarketSpec.available_intervals`; `check_interval()` validates against that
   delivered set, not the wider modelled `intervals`. `cn_a`, `us`, `hk`,
@@ -933,18 +971,29 @@ KDJ/PSY A-share definitions).
   those fields, and the layout is stored as `{v:3, indicators}`.
   The Charts module (`/markets`) is indicator/signal research only:
   strategy overlays and the chart strategy tester were removed; backtests live
-  in Strategies. Each chart is a **session** in the sidebar (`?chart=<id>` plus
+  in Strategies. A completed run's fills can still be drawn on the chart
+  read-only (`GET /api/backtest/runs/{id}/overlay`), which is evidence, not an
+  in-chart strategy evaluation. Each chart is a **session** in the sidebar (`?chart=<id>` plus
   market/symbol/interval, persisted in `localStorage`): the Charts group's `+`
   opens another chart and each row carries its own close control.
 - **Custom indicators** (`custom.py`) are user formulas saved in
   `custom_indicators` under keys like `custom:dual_ema_spread`. The language
   is deliberately not the factor engine's: fields `OPEN/HIGH/LOW/CLOSE/VOL/
   AMOUNT`, functions `MA EMA SMA REF SUM STD MAX MIN HHV LLV COUNT ABS SQRT
-  LOG`, arithmetic and parentheses, literal windows 1–500. `SMA(X,N,M)` is
-  TDX-recursive, rolling windows use `min_periods=1`, and only the 17
-  built-ins stay pinned to the module's own conventions. Creating and
-  deleting need the `register` scope; the catalog lists them under
-  `category: custom`.
+  LOG IF`, arithmetic and parentheses, literal windows 1–500. `SMA(X,N,M)` is
+  TDX-recursive, rolling windows use `min_periods=1`, and only the built-ins
+  stay pinned to the module's own conventions. **Statements and outputs**:
+  `X = expr;` defines a variable (later statements may use it), `NAME: expr;`
+  declares a named output (up to 4), and a single bare expression is the
+  unnamed default; variables and outputs cannot be mixed in the same formula.
+  Comparisons (`< > <= >= == !=`), `AND/OR/NOT` and `IF(cond, a, b)` produce
+  0/1 series. Creating and deleting need the `register` scope; the catalog
+  lists them under `category: custom`.
+- **Data quality on the chart.** `GET /api/markets/{market}/instruments/{symbol}/quality`
+  compares the instrument's stored dates against the market's session union
+  (A-share daily uses `daily_bar` itself) and reports gaps, staleness, zero
+  volume and bad factor rows; the chart shows an amber badge when any is
+  present. `GET /api/markets/{market}/series` is the indicator-free bar read.
 
 ### Python script runtime — `backend/runtime/`
 

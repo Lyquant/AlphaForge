@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.auth_tokens import SCOPE_READ, require_scope
@@ -136,4 +137,99 @@ def screen(body: ScreenBody):
         "rows": rows,
         "total": total,
         "universe_size": len(values),
+    }
+
+
+_RANGE_DAYS = {"1y": 365, "3y": 365 * 3, "5y": 365 * 5, "10y": 365 * 10, "all": 0}
+
+
+@router.get("/{factor_name}/series", dependencies=[Depends(require_scope(SCOPE_READ))])
+def factor_series(
+    factor_name: str,
+    market: str = "cn_a",
+    universe: str = "all",
+    interval: str = "1d",
+    symbol: str = Query(..., min_length=1),
+    window: str | None = Query(None, alias="range"),
+    start: str | None = None,
+    end: str | None = None,
+):
+    """One factor's value for one symbol over time (chart overlay)."""
+    row = execute_one(
+        "SELECT expression, processors FROM factor_registry "
+        "WHERE factor_name=%s AND deleted_at IS NULL",
+        (factor_name,),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail=f"unknown factor '{factor_name}'")
+    expression = str(row.get("expression") or "")
+    processors = list(row.get("processors") or [])
+    try:
+        market_key = market_spec.get_market(market).key
+        interval = market_spec.check_interval(market_key, interval)
+        code = market_spec.normalize_symbol(market_key, symbol)
+        ast = compile_expression(expression)
+    except Exception as exc:  # noqa: BLE001 - bad market/symbol/expression is a 400
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        latest = market_bars.latest_bar_date(market_key, interval)
+    except Exception:  # noqa: BLE001 - an empty market still answers with a range
+        latest = None
+    end_date = date.fromisoformat(end) if end else (
+        latest if isinstance(latest, date) else date.fromisoformat(str(latest))
+        if latest else date.today()
+    )
+    if start:
+        start_date = date.fromisoformat(start)
+    else:
+        days = _RANGE_DAYS.get(str(window or "").strip().lower())
+        if days is None:
+            start_date = end_date - timedelta(days=400)
+        elif days == 0:
+            start_date = date(1990, 1, 1)
+        else:
+            start_date = end_date - timedelta(days=days)
+    available = set(market_spec.available_fields(market_key, interval))
+    wanted = (set(expression_fields(ast)) | {"close", "amount", "pct_chg"}) & available
+    try:
+        panel = load_panel(
+            market_key,
+            universe,
+            interval,
+            start=start_date,
+            end=end_date,
+            fields=wanted,
+            lookback=max(expression_lookback(ast), 20),
+            forward=0,
+        )
+        frame = panel.slice(evaluate_frame(ast, panel))
+        if processors:
+            frame = apply_processors(frame, processors)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if frame.empty or code not in frame.columns:
+        raise HTTPException(
+            status_code=404,
+            detail=f"factor '{factor_name}' has no value for '{code}' in that window",
+        )
+    series = frame[code]
+    index = series.index
+    times = [
+        int(pd.Timestamp(stamp).tz_localize("UTC").value // 1_000_000)
+        if pd.Timestamp(stamp).tzinfo is None
+        else int(pd.Timestamp(stamp).value // 1_000_000)
+        for stamp in index
+    ]
+    labels = [stamp.strftime("%Y-%m-%d") for stamp in index]
+    values = [None if value != value else float(value) for value in series.tolist()]
+    return {
+        "factor": factor_name,
+        "expression": expression,
+        "market": market_key,
+        "symbol": code,
+        "interval": interval,
+        "dates": labels,
+        "times": times,
+        "values": values,
     }
