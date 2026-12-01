@@ -31,6 +31,7 @@ export interface FactorPage {
   sort_dir?: 'asc' | 'desc'
   market?: string
   universe?: string
+  interval?: string
 }
 
 export const useFactorStore = defineStore('factors', () => {
@@ -60,6 +61,7 @@ export const useFactorStore = defineStore('factors', () => {
         sort_dir: page.sort_dir || f.sort_dir || 'asc',
         market: page.market || undefined,
         universe: page.universe || undefined,
+        interval: page.interval || undefined,
         q: f.q || undefined,
         status: f.status?.length ? f.status.join(',') : undefined,
         tier: f.tier?.length ? f.tier.join(',') : undefined,

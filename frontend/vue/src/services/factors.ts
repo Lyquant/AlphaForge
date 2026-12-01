@@ -54,6 +54,7 @@ export const factorsApi = {
       source?: string
       market?: string
       universe?: string
+      interval?: string
       sort_by?: string
       sort_dir?: string
       include_deleted?: boolean
@@ -66,8 +67,9 @@ export const factorsApi = {
     if (include_deleted) cleaned.include_deleted = true
     return api.get('/factor/', { params: cleaned })
   },
-  detail: (factorName: string) => api.get(`/factor/${encodeURIComponent(factorName)}`),
-  miningRuns: (params: { market?: string; universe?: string; limit?: number; offset?: number } = {}) =>
+  detail: (factorName: string, params: { market?: string; universe?: string; interval?: string } = {}) =>
+    api.get(`/factor/${encodeURIComponent(factorName)}`, { params }),
+  miningRuns: (params: { market?: string; universe?: string; interval?: string; limit?: number; offset?: number } = {}) =>
     api.get('/factor/mining/runs', { params }),
   screen: (body: {
     market: string
@@ -80,8 +82,8 @@ export const factorsApi = {
     min_amount?: number
   }) => api.post('/factor/screen', body, { timeout: 120000 }),
   // One call for the list page's IC columns; the detail endpoint is per factor.
-  metricsSummary: (market = '', universe = '') =>
-    api.get('/factor/metrics/summary', { params: { market, universe } }),
+  metricsSummary: (market = '', universe = '', interval = '1d') =>
+    api.get('/factor/metrics/summary', { params: { market, universe, interval } }),
   register: (params: RegisterFactorParams) => api.post('/factor/', null, { params }),
   updateStatus: (factorName: string, status: string) =>
     api.patch(`/factor/status/${encodeURIComponent(factorName)}`, null, { params: { status } }),
@@ -94,21 +96,75 @@ export const factorsApi = {
   undoDelete: (factorName: string) => api.post(`/factor/${encodeURIComponent(factorName)}/undo-delete`),
   changeLog: (factorName: string, limit = 50) =>
     api.get(`/factor/${encodeURIComponent(factorName)}/change-log`, { params: { limit } }),
+  versions: (factorName: string) =>
+    api.get(`/factor/${encodeURIComponent(factorName)}/versions`),
+  restoreVersion: (factorName: string, version: number) =>
+    api.post(`/factor/${encodeURIComponent(factorName)}/versions/${version}/restore`),
 
   submit: (factorName: string) => api.post(`/factor/${encodeURIComponent(factorName)}/submit`),
   review: (factorName: string, decision: 'approve' | 'reject', notes = '') =>
     api.post(`/factor/${encodeURIComponent(factorName)}/review`, null, { params: { decision, notes } }),
 
-  analysis: (factorName: string, market: string, universe: string, interval = '1d', forwardPeriod = 1) =>
+  analysis: (
+    factorName: string,
+    market: string,
+    universe: string,
+    interval = '1d',
+    forwardPeriod = 1,
+    neutralize = 'none',
+  ) =>
     api.get('/factor/analysis', {
-      params: { factor_name: factorName, market, universe, interval, forward_period: forwardPeriod },
+      params: {
+        factor_name: factorName,
+        market,
+        universe,
+        interval,
+        forward_period: forwardPeriod,
+        neutralize,
+      },
       timeout: 120000,
     }),
-  decayHistory: (factorName: string, market: string, universe: string, interval = '1d') =>
+  decayHistory: (factorName: string, market: string, universe: string, interval = '1d', neutralize = 'none') =>
     api.get(`/factor/${encodeURIComponent(factorName)}/decay-history`, {
-      params: { market, universe, interval },
+      params: { market, universe, interval, neutralize },
       timeout: 120000,
     }),
+  compare: (body: {
+    factor_names: string[]
+    market: string
+    universe: string
+    interval: string
+    start_date?: string
+    end_date?: string
+  }) => api.post('/factor/compare', body, { timeout: 120000 }),
+  orthogonalize: (body: {
+    factor_names: string[]
+    market: string
+    universe: string
+    interval: string
+    method?: 'sequential' | 'symmetric'
+    forward_period?: number
+    start_date?: string
+    end_date?: string
+  }) => api.post('/factor/orthogonalize', body, { timeout: 120000 }),
+  correlation: (params: {
+    factors: string
+    market?: string
+    universe?: string
+    interval?: string
+    method?: 'ic' | 'value'
+    start_date?: string
+    end_date?: string
+  }) => api.get('/factor/correlation', { params, timeout: 120000 }),
+  significance: (params: {
+    market?: string
+    universe?: string
+    interval?: string
+    batch_id?: string
+    alpha?: number
+    limit?: number
+    offset?: number
+  }) => api.get('/factor/significance', { params }),
 
   computeAll: (market: string, universe: string, interval = '1d') =>
     api.post('/factor/compute', null, { params: { market, universe, interval } }),
@@ -119,22 +175,30 @@ export const factorsApi = {
   computeProgress: () => api.get('/factor/compute/progress'),
   cancelCompute: () => api.post('/factor/compute/cancel'),
 
-  monitoring: (market = '', universe = '', limit = 100) =>
-    api.get('/factor/monitoring', { params: { market, universe, limit } }),
-  monitoringOverview: (market = '', universe = '', windows = '20,60,120') =>
-    api.get('/factor/monitoring/overview', { params: { market, universe, windows } }),
-  icSeries: (factorName: string, market = '', universe = '', limit = 500) =>
-    api.get('/factor/monitoring/ic-series', { params: { factor_name: factorName, market, universe, limit } }),
-  monitoringHistory: (factorName: string, market = '', universe = '', limit = 50) =>
-    api.get('/factor/monitoring/history', { params: { factor_name: factorName, market, universe, limit } }),
-  checkMonitoring: (factorName: string, market = '', universe = '') =>
-    api.post('/factor/monitoring/check', null, { params: { factor_name: factorName, market, universe } }),
-  checkAllMonitoring: (market = '', universe = '') =>
-    api.post('/factor/monitoring/check-all', null, { params: { market, universe } }),
-  listAlerts: (params?: { market?: string; universe?: string; status?: string; limit?: number }) =>
+  monitoring: (market = '', universe = '', interval = '1d', limit = 100) =>
+    api.get('/factor/monitoring', { params: { market, universe, interval, limit } }),
+  monitoringOverview: (market = '', universe = '', interval = '1d', windows = '20,60,120') =>
+    api.get('/factor/monitoring/overview', { params: { market, universe, interval, windows } }),
+  icSeries: (factorName: string, market = '', universe = '', interval = '1d', limit = 500) =>
+    api.get('/factor/monitoring/ic-series', {
+      params: { factor_name: factorName, market, universe, interval, limit },
+    }),
+  monitoringHistory: (factorName: string, market = '', universe = '', interval = '1d', limit = 50) =>
+    api.get('/factor/monitoring/history', {
+      params: { factor_name: factorName, market, universe, interval, limit },
+    }),
+  checkMonitoring: (factorName: string, market = '', universe = '', interval = '1d') =>
+    api.post('/factor/monitoring/check', null, {
+      params: { factor_name: factorName, market, universe, interval },
+    }),
+  checkAllMonitoring: (market = '', universe = '', interval = '1d') =>
+    api.post('/factor/monitoring/check-all', null, { params: { market, universe, interval } }),
+  listAlerts: (params?: { market?: string; universe?: string; interval?: string; status?: string; limit?: number }) =>
     api.get('/factor/monitoring/alerts', { params }),
-  acknowledgeAlert: (factorName: string, alertType?: string) =>
-    api.post('/factor/monitoring/alerts/acknowledge', null, { params: { factor_name: factorName, alert_type: alertType } }),
+  acknowledgeAlert: (factorName: string, alertType?: string, interval?: string) =>
+    api.post('/factor/monitoring/alerts/acknowledge', null, {
+      params: { factor_name: factorName, alert_type: alertType, interval },
+    }),
 
   favorites: (userId = 'default') => api.get('/factor/favorites', { params: { user_id: userId } }),
   addFavorite: (factorName: string, userId = 'default') =>

@@ -169,6 +169,29 @@ def test_ic_ingest_overwrites_when_batch_id_differs(client: TestClient):
     assert abs(metrics[0]["ic_mean"] - 0.05) < 1e-6, "later batch should overwrite earlier"
 
 
+def test_ic_ingest_scopes_by_interval(client: TestClient):
+    client.post("/api/factor/batch", json=_batch("test-ic-interval", [
+        {"factor_name": "ingest_interval_a", "expression": "$close"},
+    ]))
+
+    for interval, batch_id, ic_mean in (
+        ("1d", "ic-int-daily", 0.02),
+        ("1H", "ic-int-hourly", -0.09),
+    ):
+        resp = client.put("/api/factor/ingest_interval_a/ic", json={
+            "batch_id": batch_id,
+            "universe": "all",
+            "interval": interval,
+            "ic_mean": ic_mean,
+        })
+        assert resp.json()["status"] == "ingested", resp.text
+
+    daily = client.get("/api/factor/ingest_interval_a", params={"interval": "1d"}).json()
+    hourly = client.get("/api/factor/ingest_interval_a", params={"interval": "1H"}).json()
+    assert [row["ic_mean"] for row in daily["libraries"]] == pytest.approx([0.02])
+    assert [row["ic_mean"] for row in hourly["libraries"]] == pytest.approx([-0.09])
+
+
 def test_list_factor_exposes_provenance_fields(client: TestClient):
     client.post("/api/factor/batch", json=_batch("test-prov", [
         {

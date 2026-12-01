@@ -18,6 +18,7 @@ import FactorOverview from '../components/factors/FactorOverview.vue'
 import FactorAnalysis from '../components/factors/FactorAnalysis.vue'
 import FactorHealthPanel from '../components/factors/FactorHealthPanel.vue'
 import FactorPools from '../components/factors/FactorPools.vue'
+import FactorCompare from '../components/factors/FactorCompare.vue'
 import FactorBrowser from '../components/factors/FactorBrowser.vue'
 import FactorMining from '../components/factors/FactorMining.vue'
 import FactorCreateModal from '../components/factors/FactorCreateModal.vue'
@@ -29,6 +30,7 @@ import type {
   ComputeState,
   DecayPoint,
   FactorRow,
+  FactorVersionRow,
   HealthOverviewRow,
   IcSeriesPoint,
   MonitoringHistoryRow,
@@ -46,14 +48,14 @@ let autoSelectDone = false
 
 const view = computed(() => {
   const raw = String(route.query.view || '')
-  if (raw === 'pools' || raw === 'mining' || raw === 'screen') return raw
+  if (raw === 'pools' || raw === 'mining' || raw === 'screen' || raw === 'compare') return raw
   return 'library'
 })
 const universes = computed(() => marketsStore.universesFor(market.value).map(item => item.value))
 
 const detailTab = computed(() => {
   const tab = String(route.query.tab || '')
-  if (tab === 'overview' || tab === 'health' || tab === 'activity') return tab
+  if (tab === 'overview' || tab === 'health' || tab === 'activity' || tab === 'versions') return tab
   return 'analysis'
 })
 
@@ -133,6 +135,7 @@ const sortDir = ref<SortDir>(initialView.sortDir)
 let listTimer: ReturnType<typeof setTimeout> | null = null
 function refreshList() {
   return store.refresh(market.value, universe.value, {
+    interval: interval.value,
     limit: pageSize.value,
     offset: (page.value - 1) * pageSize.value,
     sort_by: sortKey.value,
@@ -446,6 +449,17 @@ const detailError = ref('')
 const detailMeta = ref<FactorRow | null>(null)
 const batchId = computed(() => String((detailMeta.value as any)?.batch_id || ''))
 
+// The factor's declared horizon is the default; changing it re-runs the
+// analysis against that forward window (the stored IC uses the declared one).
+const forwardPeriod = ref<number>(1)
+const neutralize = ref<'none' | 'industry' | 'size' | 'both'>('none')
+const forwardOptions = computed(() => {
+  const values = new Set([1, 5, 10, 20])
+  if (detailMeta.value?.forward_period) values.add(Number(detailMeta.value.forward_period))
+  if (forwardPeriod.value) values.add(Number(forwardPeriod.value))
+  return [...values].sort((a, b) => a - b)
+})
+
 interface ChangeLogEntry {
   id: number
   change_type: string
@@ -455,6 +469,10 @@ interface ChangeLogEntry {
   created_at: string | null
 }
 const changeLog = ref<ChangeLogEntry[]>([])
+const versions = ref<FactorVersionRow[]>([])
+const versionsLoading = ref(false)
+const restoringVersion = ref<number | null>(null)
+const icStale = ref(false)
 
 // Health state
 const healthRow = ref<HealthOverviewRow | null>(null)
@@ -475,6 +493,7 @@ async function loadHealthOverview() {
     const res = (await factorsApi.monitoringOverview(
       market.value,
       universe.value,
+      interval.value,
     )) as unknown as { factors?: HealthOverviewRow[] }
     const map: Record<string, HealthOverviewRow> = {}
     for (const row of res.factors || []) map[row.factor_name] = row
@@ -498,25 +517,60 @@ async function openDetail(name: string) {
   healthAlerts.value = []
   detailMeta.value = null
   changeLog.value = []
+  versions.value = []
+  icStale.value = false
   detailError.value = ''
   detailLoading.value = true
   healthLoading.value = true
+  versionsLoading.value = true
   disposeCharts()
 
   // Load them independently: a monitoring or change-log failure must not hide
   // the metadata and stats that did load.
-  const [metaR, overviewR, icR, historyR, alertsR, logR] = await Promise.allSettled([
-    factorsApi.detail(name) as unknown as Promise<{ factor: FactorRow }>,
-    factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
-    factorsApi.icSeries(name, market.value, universe.value, 500) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
-    factorsApi.monitoringHistory(name, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
-    factorsApi.listAlerts({ market: market.value, universe: universe.value, status: 'all', limit: 50 }) as unknown as Promise<{ alerts?: AlertRow[] }>,
+  const [metaR, overviewR, icR, historyR, alertsR, logR, versionsR] = await Promise.allSettled([
+    factorsApi.detail(name, {
+      market: market.value,
+      universe: universe.value,
+      interval: interval.value,
+    }) as unknown as Promise<{
+      factor: FactorRow
+      libraries?: Array<{ ic_stale?: boolean }>
+    }>,
+    factorsApi.monitoringOverview(
+      market.value,
+      universe.value,
+      interval.value,
+    ) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
+    factorsApi.icSeries(
+      name,
+      market.value,
+      universe.value,
+      interval.value,
+      500,
+    ) as unknown as Promise<{ series?: IcSeriesPoint[] }>,
+    factorsApi.monitoringHistory(
+      name,
+      market.value,
+      universe.value,
+      interval.value,
+      20,
+    ) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
+    factorsApi.listAlerts({
+      market: market.value,
+      universe: universe.value,
+      interval: interval.value,
+      status: 'all',
+      limit: 50,
+    }) as unknown as Promise<{ alerts?: AlertRow[] }>,
     factorsApi.changeLog(name, 50) as unknown as Promise<{ changes?: ChangeLogEntry[] }>,
+    factorsApi.versions(name) as unknown as Promise<{ versions?: FactorVersionRow[] }>,
   ])
   if (selected.value !== name) return
 
   if (metaR.status === 'fulfilled') {
     detailMeta.value = metaR.value.factor
+    forwardPeriod.value = Number(detailMeta.value?.forward_period || 1)
+    icStale.value = Boolean(metaR.value.libraries?.some(lib => lib.ic_stale))
     document.title = `${detailMeta.value?.factor || name} · AlphaForge`
   }
   if (overviewR.status === 'fulfilled') {
@@ -525,7 +579,10 @@ async function openDetail(name: string) {
     for (const row of list) map[row.factor_name] = row
     healthByName.value = map
     healthRow.value = list.find(r =>
-      r.factor_name === name && r.market === market.value && (r.universe || '') === universe.value,
+      r.factor_name === name
+      && r.market === market.value
+      && (r.universe || '') === universe.value
+      && (r.interval || '1d') === interval.value,
     ) ?? list.find(r => r.factor_name === name) ?? null
   }
   if (icR.status === 'fulfilled') healthIcSeries.value = icR.value.series || []
@@ -534,16 +591,32 @@ async function openDetail(name: string) {
     healthAlerts.value = (alertsR.value.alerts || []).filter(a =>
       a.factor_name === name
       && (!a.market || a.market === market.value)
-      && (!a.universe || a.universe === universe.value),
+      && (!a.universe || a.universe === universe.value)
+      && (!a.interval || a.interval === interval.value),
     )
   }
   if (logR.status === 'fulfilled') changeLog.value = logR.value.changes || []
+  if (versionsR.status === 'fulfilled') versions.value = versionsR.value.versions || []
+  versionsLoading.value = false
   healthLoading.value = false
   await nextTick()
   if (selected.value === name) renderHealthChart()
 
+  await loadAnalysis(name)
+}
+
+async function loadAnalysis(name: string) {
+  detailLoading.value = true
+  detailError.value = ''
   try {
-    const a = (await factorsApi.analysis(name, market.value, universe.value, interval.value)) as unknown as AnalysisResult
+    const a = (await factorsApi.analysis(
+      name,
+      market.value,
+      universe.value,
+      interval.value,
+      forwardPeriod.value,
+      neutralize.value,
+    )) as unknown as AnalysisResult
     if (selected.value !== name) return
     analysis.value = a
     decay.value = (a.decay || []).map(d => ({
@@ -564,6 +637,10 @@ async function openDetail(name: string) {
   }
 }
 
+function reloadAnalysis() {
+  if (selected.value) void loadAnalysis(selected.value)
+}
+
 function closeDetail() {
   document.title = `${t('Factor library')} · AlphaForge`
   clearLastFactor()
@@ -577,9 +654,33 @@ function closeDetail() {
   void router.replace({ query })
 }
 
-function setDetailTab(tab: 'overview' | 'analysis' | 'health' | 'activity') {
+function setDetailTab(tab: 'overview' | 'analysis' | 'health' | 'activity' | 'versions') {
   if (!selected.value) return
   void router.replace({ query: { ...route.query, factor: selected.value, tab } })
+}
+
+async function restoreVersion(version: number) {
+  const name = selected.value
+  if (!name || restoringVersion.value !== null) return
+  restoringVersion.value = version
+  try {
+    const result = (await factorsApi.restoreVersion(name, version)) as unknown as {
+      version: number
+      changed: boolean
+    }
+    addToast(
+      result.changed
+        ? t('Restored v{n} as v{m}', { n: version, m: result.version })
+        : t('This definition is already current'),
+      'success',
+    )
+    await refreshList()
+    await openDetail(name)
+  } catch (e: unknown) {
+    addToast((e as any)?.response?.data?.detail || t('Restore failed'), 'error')
+  } finally {
+    restoringVersion.value = null
+  }
 }
 
 function createStrategyFromFactor() {
@@ -599,7 +700,7 @@ function createStrategyFromFactor() {
 
 async function ackAlert(al: AlertRow) {
   try {
-    await factorsApi.acknowledgeAlert(al.factor_name, al.alert_type)
+    await factorsApi.acknowledgeAlert(al.factor_name, al.alert_type, interval.value)
     for (const row of healthAlerts.value) {
       if (row.factor_name === al.factor_name && row.alert_type === al.alert_type) {
         row.acknowledged = true
@@ -650,14 +751,32 @@ async function checkHealth() {
   if (!selected.value) return
   healthChecking.value = true
   try {
-    await factorsApi.checkMonitoring(selected.value, market.value, universe.value)
+    await factorsApi.checkMonitoring(
+      selected.value,
+      market.value,
+      universe.value,
+      interval.value,
+    )
     const [h, hist] = await Promise.all([
-      factorsApi.monitoringOverview(market.value, universe.value) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
-      factorsApi.monitoringHistory(selected.value, market.value, universe.value, 20) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
+      factorsApi.monitoringOverview(
+        market.value,
+        universe.value,
+        interval.value,
+      ) as unknown as Promise<{ factors?: HealthOverviewRow[] }>,
+      factorsApi.monitoringHistory(
+        selected.value,
+        market.value,
+        universe.value,
+        interval.value,
+        20,
+      ) as unknown as Promise<{ history?: MonitoringHistoryRow[] }>,
     ])
     const list = h.factors || []
     healthRow.value = list.find(r =>
-      r.factor_name === selected.value && r.market === market.value && (r.universe || '') === universe.value,
+      r.factor_name === selected.value
+      && r.market === market.value
+      && (r.universe || '') === universe.value
+      && (r.interval || '1d') === interval.value,
     ) ?? list.find(r => r.factor_name === selected.value) ?? null
     healthHistory.value = hist.history || []
   } catch {
@@ -676,16 +795,31 @@ function renderDetailCharts() {
     icChart?.dispose()
     icChart = echarts.init(icEl)
     const series = a.ic_series.slice(-120)
+    const rolling = new Map(
+      ((a as any).rolling_ic || []).map((point: any) => [point.date, point.ic]),
+    )
     icChart.setOption({
       grid: { left: 44, right: 12, top: 16, bottom: 24 },
       tooltip: { trigger: 'axis' },
       xAxis: { type: 'category', data: series.map(d => d.date), axisLabel: { fontSize: 9, hideOverlap: true } },
       yAxis: { type: 'value', axisLabel: { fontSize: 9 } },
-      series: [{
-        type: 'bar',
-        data: series.map(d => ({ value: +(d.ic * 100).toFixed(3), itemStyle: { color: d.ic >= 0 ? '#059669' : '#dc2626' } })),
-        barMaxWidth: 4,
-      }],
+      series: [
+        {
+          type: 'bar',
+          data: series.map(d => ({ value: +(d.ic * 100).toFixed(3), itemStyle: { color: d.ic >= 0 ? '#059669' : '#dc2626' } })),
+          barMaxWidth: 4,
+        },
+        {
+          name: t('Rolling mean'),
+          type: 'line',
+          showSymbol: false,
+          data: series.map((d) => {
+            const value = rolling.get(d.date)
+            return value == null ? null : +(Number(value) * 100).toFixed(4)
+          }),
+          lineStyle: { color: '#f59e0b', width: 1.6 },
+        },
+      ],
     })
   }
 
@@ -972,6 +1106,9 @@ watch([market, universe], () => {
   if (selected.value) void openDetail(selected.value)
 })
 watch(interval, () => {
+  page.value = 1
+  void refreshList()
+  void loadHealthOverview()
   if (selected.value) void openDetail(selected.value)
 })
 
@@ -1155,6 +1292,8 @@ onUnmounted(() => {
                 <h3>
                   {{ selected }}
                   <span class="badge gray">{{ detailMeta?.category || analysis?.category || '—' }}</span>
+                  <span v-if="detailMeta?.current_version" class="badge blue">v{{ detailMeta.current_version }}</span>
+                  <span v-if="icStale" class="badge amber" :title="t('IC from an older definition')">{{ t('stale IC') }}</span>
                 </h3>
                 <span class="sub mono">{{ detailMeta?.expression || analysis?.formula || '—' }}</span>
               </div>
@@ -1168,7 +1307,23 @@ onUnmounted(() => {
               <button class="tab-btn" :class="{ active: detailTab === 'analysis' }" @click="setDetailTab('analysis')">{{ t('IC analysis') }}</button>
               <button class="tab-btn" :class="{ active: detailTab === 'overview' }" @click="setDetailTab('overview')">{{ t('Overview') }}</button>
               <button class="tab-btn" :class="{ active: detailTab === 'health' }" @click="setDetailTab('health')">{{ t('Health') }}</button>
+              <button class="tab-btn" :class="{ active: detailTab === 'versions' }" @click="setDetailTab('versions')">{{ t('Versions') }}</button>
               <button class="tab-btn" :class="{ active: detailTab === 'activity' }" @click="setDetailTab('activity')">{{ t('Activity') }}</button>
+              <label v-if="detailTab === 'analysis'" class="forward-pick">
+                {{ t('Forward') }}
+                <select v-model.number="forwardPeriod" class="select-sm" @change="reloadAnalysis">
+                  <option v-for="p in forwardOptions" :key="p" :value="p">{{ t('{n}d', { n: p }) }}</option>
+                </select>
+              </label>
+              <label v-if="detailTab === 'analysis' && market === 'cn_a'" class="forward-pick">
+                {{ t('Neutralize') }}
+                <select v-model="neutralize" class="select-sm" @change="reloadAnalysis">
+                  <option value="none">{{ t('None') }}</option>
+                  <option value="industry">{{ t('Industry') }}</option>
+                  <option value="size">{{ t('Size') }}</option>
+                  <option value="both">{{ t('Both') }}</option>
+                </select>
+              </label>
             </div>
           </div>
 
@@ -1201,6 +1356,54 @@ onUnmounted(() => {
             @check="checkHealth"
             @ack="ackAlert"
           />
+
+          <div v-else-if="detailTab === 'versions'" class="card factor-versions">
+            <div class="detail-head">
+              <div>
+                <h3>{{ t('Definition versions') }}</h3>
+                <span class="sub">{{ t('{n} versions', { n: versions.length }) }}</span>
+              </div>
+            </div>
+            <div v-if="versionsLoading" class="placeholder"><p>{{ t('Loading versions…') }}</p></div>
+            <div v-else-if="!versions.length" class="sub">{{ t('No versions recorded yet.') }}</div>
+            <div v-else class="table-scroll">
+              <table class="af">
+                <thead>
+                  <tr>
+                    <th>{{ t('Version') }}</th>
+                    <th>{{ t('Expression') }}</th>
+                    <th>{{ t('Forward') }}</th>
+                    <th>{{ t('Note') }}</th>
+                    <th>{{ t('By') }}</th>
+                    <th>{{ t('Created') }}</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="v in versions" :key="v.version">
+                    <td class="mono">
+                      v{{ v.version }}
+                      <span v-if="v.version === detailMeta?.current_version" class="badge green">{{ t('current') }}</span>
+                    </td>
+                    <td class="mono ver-expr" :title="v.expression">{{ v.expression || '—' }}</td>
+                    <td>{{ t('{n}d', { n: v.forward_period }) }}</td>
+                    <td>{{ v.note || '—' }}</td>
+                    <td>{{ v.created_by || '—' }}</td>
+                    <td class="mono">{{ String(v.created_at || '').slice(0, 16).replace('T', ' ') || '—' }}</td>
+                    <td>
+                      <button
+                        class="btn btn-xs"
+                        :disabled="v.version === detailMeta?.current_version || restoringVersion !== null"
+                        @click="restoreVersion(v.version)"
+                      >
+                        {{ restoringVersion === v.version ? t('Restoring…') : t('Restore') }}
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
 
           <div v-else class="card factor-activity">
             <div class="detail-head">
@@ -1237,6 +1440,13 @@ onUnmounted(() => {
     />
 
     <FactorPools v-else-if="view === 'pools'" />
+
+    <FactorCompare
+      v-else-if="view === 'compare'"
+      :market="market"
+      :universe="universe"
+      :interval="interval"
+    />
 
     <!-- ═══ Create ═══ -->
     <FactorCreateModal
@@ -1282,6 +1492,9 @@ onUnmounted(() => {
 .factor-canvas-head { padding: 10px 12px; }
 .factor-canvas-head .detail-head { margin-bottom: 4px; }
 .factor-tabs { margin-top: 4px; }
+.forward-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--text2); }
+.forward-pick:first-of-type { margin-left: auto; }
+.ver-expr { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .factor-canvas-empty { padding: 28px 20px; text-align: center; }
 .factor-context { display: flex; flex-direction: column; gap: 5px; }
 .factor-context .wb-kv .select-sm { max-width: 110px; }

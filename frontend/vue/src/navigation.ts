@@ -102,6 +102,7 @@ export const modules: Module[] = [
     pages: [
       { key: 'Factors', label: 'Factor library', path: '/factors', icon: 'factors' },
       { key: 'Factors:screen', label: 'Screener', path: '/factors?view=screen', icon: 'factors' },
+      { key: 'Factors:compare', label: 'Compare', path: '/factors?view=compare', icon: 'factors' },
       { key: 'Factors:mining', label: 'Mining runs', path: '/factors?view=mining', icon: 'factors' },
       { key: 'Factors:pools', label: 'Factor pools', path: '/factors?view=pools', icon: 'factors' },
     ],

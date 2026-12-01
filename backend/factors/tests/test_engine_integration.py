@@ -185,10 +185,12 @@ def test_compute_single_persists_ic_metrics_and_timeseries(client: TestClient, s
     assert final["error"] is None, final
 
     metric = execute_one(
-        "SELECT * FROM factor_ic_metrics WHERE factor_name=%s AND market=%s AND universe=%s",
+        "SELECT * FROM factor_ic_metrics "
+        "WHERE factor_name=%s AND market=%s AND universe=%s AND interval='1d'",
         (name, MARKET, UNIVERSE),
     )
     assert metric is not None, "no factor_ic_metrics row written"
+    assert metric["interval"] == "1d"
     assert metric["ingest_batch_id"] == ""
     assert metric["symbol_count"] > 0
     assert metric["date_count"] > 0
@@ -197,7 +199,7 @@ def test_compute_single_persists_ic_metrics_and_timeseries(client: TestClient, s
 
     series = query(
         "SELECT date, ic_value FROM factor_ic_timeseries "
-        "WHERE factor_name=%s AND market=%s AND universe=%s ORDER BY date",
+        "WHERE factor_name=%s AND market=%s AND universe=%s AND interval='1d' ORDER BY date",
         (name, MARKET, UNIVERSE),
     )
     assert series, "no factor_ic_timeseries rows written"
@@ -330,7 +332,10 @@ def test_analysis_returns_frontend_contract(client: TestClient, seeded_csi300):
     assert isinstance(payload["ic_stats"], dict)
     assert isinstance(payload["ic_series"], list) and payload["ic_series"]
     assert isinstance(payload["ls_cumulative"], list) and payload["ls_cumulative"]
-    assert len(payload["group_summary"]) == 2
+    assert len(payload["group_summary"]) == 5
+    assert payload["stats"]["n_groups"] == 5
+    assert -1.0 <= payload["ic_stats"]["monotonicity"] <= 1.0
+    assert payload["stats"]["bars_per_year"] > 0
     assert payload["stats"]["total_dates"] > 0
 
 

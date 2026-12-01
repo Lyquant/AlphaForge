@@ -19,9 +19,12 @@ def _seed(rows):
 
     for factor_name, market, universe, ic_mean, ic_ir, hit, symbols in rows:
         execute(
-            "INSERT INTO factor_ic_metrics (factor_name, market, universe, ic_mean, ic_ir, "
-            "ic_positive_ratio, symbol_count, date_count) VALUES (%s, %s, %s, %s, %s, %s, %s, 100) "
-            "ON CONFLICT (factor_name, market, universe) DO UPDATE SET ic_mean=EXCLUDED.ic_mean",
+            "INSERT INTO factor_ic_metrics "
+            "(factor_name, market, universe, interval, ic_mean, ic_ir, "
+            "ic_positive_ratio, symbol_count, date_count) "
+            "VALUES (%s, %s, %s, '1d', %s, %s, %s, %s, 100) "
+            "ON CONFLICT (factor_name, market, universe, interval) "
+            "DO UPDATE SET ic_mean=EXCLUDED.ic_mean",
             (factor_name, market, universe, ic_mean, ic_ir, hit, symbols),
         )
 
@@ -49,6 +52,55 @@ def test_metrics_summary_filters_by_market(client):
     assert client.get("/api/factor/metrics/summary", params={"market": "us"}).json()[
         "metrics"
     ]["bulk_c"]["ic_mean"] == pytest.approx(0.03)
+
+
+def test_metrics_summary_scopes_by_interval(client):
+    # Same factor computed on 1d and 1H must not collapse into one row.
+    from backend.core.db import execute
+
+    for interval, ic_mean in (("1d", 0.04), ("1H", -0.02)):
+        execute(
+            "INSERT INTO factor_ic_metrics "
+            "(factor_name, market, universe, interval, ic_mean, ic_ir, "
+            "ic_positive_ratio, symbol_count, date_count) "
+            "VALUES (%s, %s, %s, %s, %s, 0.1, 0.5, 100, 100)",
+            ("bulk_interval", "cn_a", "all", interval, ic_mean),
+        )
+
+    daily = client.get(
+        "/api/factor/metrics/summary",
+        params={"market": "cn_a", "universe": "all", "interval": "1d"},
+    ).json()["metrics"]
+    hourly = client.get(
+        "/api/factor/metrics/summary",
+        params={"market": "cn_a", "universe": "all", "interval": "1H"},
+    ).json()["metrics"]
+    assert daily["bulk_interval"]["ic_mean"] == pytest.approx(0.04)
+    assert hourly["bulk_interval"]["ic_mean"] == pytest.approx(-0.02)
+
+
+def test_factor_list_scopes_ic_by_interval(client):
+    from backend.core.db import execute
+
+    execute(
+        "INSERT INTO factor_registry (factor_id, factor_name, expression) "
+        "VALUES ('FAC-INTERVAL', 'list_interval', '$close')"
+    )
+    for interval, ic_mean in (("1d", 0.04), ("1H", -0.02)):
+        execute(
+            "INSERT INTO factor_ic_metrics "
+            "(factor_name, market, universe, interval, ic_mean, ic_ir, "
+            "ic_positive_ratio, symbol_count, date_count) "
+            "VALUES (%s, 'cn_a', 'all', %s, %s, 0.1, 0.5, 100, 100)",
+            ("list_interval", interval, ic_mean),
+        )
+
+    resp = client.get(
+        "/api/factor/", params={"market": "cn_a", "universe": "all", "interval": "1H"}
+    )
+    assert resp.status_code == 200
+    row = next(r for r in resp.json()["factors"] if r["factor"] == "list_interval")
+    assert row["ic_mean"] == pytest.approx(-0.02)
 
 
 def test_metrics_summary_is_not_swallowed_by_the_factor_route(client):

@@ -64,10 +64,14 @@ function icClass(value: number | null) {
                 <tr><td class="lbl">{{ t('IC Std') }}</td><td>{{ fmtNum(analysis.ic_stats.ic_std, 4) }}</td></tr>
                 <tr><td class="lbl">{{ t('IC Range') }}</td><td>{{ fmtNum(analysis.ic_stats.ic_min, 4) }} ~ {{ fmtNum(analysis.ic_stats.ic_max, 4) }}</td></tr>
                 <tr><td class="lbl">{{ t('t-stat') }}</td><td>{{ fmtNum(analysis.ic_stats.t_stat) }}</td></tr>
+                <tr><td class="lbl">{{ t('Monotonicity') }}</td><td>{{ fmtNum(analysis.ic_stats.monotonicity) }}</td></tr>
                 <tr><td class="lbl">{{ t('Trading Days') }}</td><td>{{ analysis.stats.total_dates }}</td></tr>
                 <tr><td class="lbl">{{ t('Universe') }}</td><td>{{ t('{n} symbols', { n: analysis.symbol_count }) }}</td></tr>
                 <tr><td class="lbl">{{ t('LS Sharpe') }}</td><td>{{ fmtNum(analysis.stats.ls_sharpe) }}</td></tr>
                 <tr><td class="lbl">{{ t('Max Drawdown') }}</td><td class="neg">{{ fmtPct(analysis.stats.max_drawdown) }}</td></tr>
+                <tr><td class="lbl">{{ t('Group turnover') }}</td><td>{{ fmtPct(analysis.stats.turnover) }}</td></tr>
+                <tr><td class="lbl">{{ t('Long/short turnover') }}</td><td>{{ fmtPct(analysis.stats.ls_turnover) }}</td></tr>
+                <tr v-if="analysis.neutralize && analysis.neutralize !== 'none'"><td class="lbl">{{ t('Neutralized') }}</td><td>{{ t(analysis.neutralize) }}</td></tr>
               </tbody>
             </table>
             </div>
@@ -75,16 +79,35 @@ function icClass(value: number | null) {
         </div>
 
         <div v-if="analysis.group_summary?.length" class="card">
-          <h3>{{ t('Leg performance') }}</h3>
+          <h3>{{ t('Quantile groups') }}</h3>
           <div class="table-scroll">
           <table class="af">
-            <thead><tr><th>{{ t('Leg') }}</th><th>{{ t('Mean') }}</th><th>{{ t('Annualized') }}</th><th>{{ t('Sharpe') }}</th></tr></thead>
+            <thead><tr><th>{{ t('Group') }}</th><th>{{ t('Mean') }}</th><th>{{ t('Annualized') }}</th><th>{{ t('Sharpe') }}</th></tr></thead>
             <tbody>
               <tr v-for="g in analysis.group_summary" :key="g.group">
                 <td>{{ g.group }}</td>
                 <td :class="icClass(g.mean_return)">{{ fmtPct(g.mean_return) }}</td>
                 <td :class="icClass(g.annualized)">{{ fmtPct(g.annualized) }}</td>
                 <td>{{ fmtNum(g.sharpe) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <div v-if="analysis.yearly?.length" class="card">
+          <h3>{{ t('Yearly IC') }}</h3>
+          <div class="table-scroll">
+          <table class="af">
+            <thead><tr><th>{{ t('Year') }}</th><th class="num">{{ t('IC Mean') }}</th><th class="num">{{ t('IR') }}</th><th class="num">RankIC</th><th class="num">{{ t('Pos%') }}</th><th class="num">{{ t('Dates') }}</th></tr></thead>
+            <tbody>
+              <tr v-for="year in analysis.yearly" :key="year.year">
+                <td>{{ year.year }}</td>
+                <td class="num" :class="icClass(year.ic_mean)">{{ fmtNum(year.ic_mean, 4) }}</td>
+                <td class="num">{{ fmtNum(year.ir, 3) }}</td>
+                <td class="num">{{ fmtNum(year.rank_ic_mean, 4) }}</td>
+                <td class="num">{{ fmtPct(year.positive_ratio, 0) }}</td>
+                <td class="num">{{ year.n_dates }}</td>
               </tr>
             </tbody>
           </table>

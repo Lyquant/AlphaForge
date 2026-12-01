@@ -48,11 +48,12 @@ def test_pool_crud_versions_and_snapshots(client: TestClient):
     _factor("pool_f1", "$close/Ref($close,5)-1")
     _factor("pool_f2", "Std($close,10)")
 
-    created = client.post("/api/factor/pools", json=_body())
+    created = client.post("/api/factor/pools", json=_body(transform="orthogonalize_sequential"))
     assert created.status_code == 200, created.text
     pool = created.json()["pool"]
     pool_id = pool["pool_id"]
     assert pool["current_version"] == 1
+    assert pool["transform"] == "orthogonalize_sequential"
     assert len(pool["members"]) == 2
 
     listed = client.get("/api/factor/pools")
@@ -78,6 +79,7 @@ def test_pool_crud_versions_and_snapshots(client: TestClient):
 
     v1 = client.get(f"/api/factor/pools/{pool_id}?version=1").json()["pool"]
     assert v1["weighting"] == "equal"
+    assert v1["transform"] == "orthogonalize_sequential"
     assert {row["factor_name"] for row in v1["members"]} == {"pool_f1", "pool_f2"}
     assert all(row.get("expression") for row in v1["members"])
 
@@ -88,6 +90,52 @@ def test_pool_crud_versions_and_snapshots(client: TestClient):
 
     assert client.delete(f"/api/factor/pools/{pool_id}").status_code == 200
     assert client.get(f"/api/factor/pools/{pool_id}").status_code == 404
+
+
+def test_pool_transform_orthogonalises_members(monkeypatch):
+    index = pd.date_range("2026-01-01", periods=4, freq="B")
+    columns = [f"s{i}" for i in range(12)]
+    values = [[float(i + j) for i in range(12)] for j in range(4)]
+    close = pd.DataFrame(values, index=index, columns=columns)
+    panel = Panel(
+        market="cn_a",
+        fields={"close": close},
+        index=index,
+        columns=columns,
+        analysis_start=index[0],
+        analysis_end=index[-1],
+        universe="stocks",
+        interval="1d",
+    )
+    frames = [close.copy(), close.copy()]
+    calls = {"n": 0}
+
+    def fake_evaluate(_ast, _panel):
+        frame = frames[calls["n"] % len(frames)]
+        calls["n"] += 1
+        return frame
+
+    monkeypatch.setattr(pools, "load_panel", lambda *args, **kwargs: panel)
+    monkeypatch.setattr(pools, "evaluate_frame", fake_evaluate)
+    base = {
+        "market": "cn_a",
+        "universe": "stocks",
+        "interval": "1d",
+        "weighting": "equal",
+        "normalization": "cs_zscore",
+        "members": [
+            {"factor_name": "a", "expression": "$close", "weight": 1, "direction": "higher_is_long"},
+            {"factor_name": "b", "expression": "$close", "weight": 1, "direction": "higher_is_long"},
+        ],
+    }
+    _p, raw = pools.compute_pool_signal({**base, "transform": "none"})
+    calls["n"] = 0
+    _p, transformed = pools.compute_pool_signal(
+        {**base, "transform": "orthogonalize_sequential"}
+    )
+    assert not transformed.equals(raw)
+    # Identical members: sequential residualisation removes the second one.
+    assert transformed.abs().sum().sum() < raw.abs().sum().sum()
 
 
 def test_pool_validation_errors(client: TestClient):

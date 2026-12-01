@@ -31,7 +31,7 @@ function fmtDate(value: string | null | undefined) {
             <div>
               <h3>{{ t('Factor health') }}</h3>
               <span class="sub">
-                {{ healthRow ? `${healthRow.market || '—'} / ${healthRow.universe || '—'}` : t('this market') }}
+                {{ healthRow ? `${healthRow.market || '—'} / ${healthRow.universe || '—'} / ${healthRow.interval || '1d'}` : t('this market') }}
                 · {{ t('{series} IC points · {checks} checks recorded', { series: healthIcSeries.length, checks: healthHistory.length }) }}
                 <template v-if="healthIcSeries.length">· {{ t('stored through {date}', { date: healthIcSeries[healthIcSeries.length - 1]?.date || '—' }) }}</template>
               </span>
@@ -53,15 +53,15 @@ function fmtDate(value: string | null | undefined) {
               </div>
               <div class="stat-card">
                 <div class="stat-value">{{ fmtIC(healthRow.windows['20']?.ic_mean) }}</div>
-                <div class="stat-label">{{ t('IC · 20d') }}</div>
+                <div class="stat-label">{{ t('IC · {n} obs', { n: 20 }) }}</div>
               </div>
               <div class="stat-card">
                 <div class="stat-value">{{ fmtIC(healthRow.windows['60']?.ic_mean) }}</div>
-                <div class="stat-label">{{ t('IC · 60d') }}</div>
+                <div class="stat-label">{{ t('IC · {n} obs', { n: 60 }) }}</div>
               </div>
               <div class="stat-card">
                 <div class="stat-value" :class="(healthRow.drift['60'] ?? 0) >= 0 ? 'pos' : 'neg'">{{ fmtDrift(healthRow.drift['60']) }}</div>
-                <div class="stat-label">{{ t('Drift · 60d') }}</div>
+                <div class="stat-label">{{ t('Drift · {n} obs', { n: 60 }) }}</div>
               </div>
             </div>
 
@@ -73,7 +73,7 @@ function fmtDate(value: string | null | undefined) {
                   <thead><tr><th>{{ t('Window') }}</th><th class="num">{{ t('IC Mean') }}</th><th class="num">{{ t('ICIR') }}</th><th class="num">{{ t('Pos%') }}</th><th class="num">{{ t('Drift') }}</th></tr></thead>
                   <tbody>
                     <tr v-for="w in ['20','60','120']" :key="w">
-                      <td>{{ t('{n}d', { n: w }) }}</td>
+                      <td>{{ t('{n} obs', { n: w }) }}</td>
                       <td class="num">{{ fmtIC(healthRow.windows[w]?.ic_mean) }}</td>
                       <td class="num">{{ fmtIC(healthRow.windows[w]?.icir) }}</td>
                       <td class="num">{{ healthRow.windows[w]?.positive_ratio != null ? (healthRow.windows[w].positive_ratio * 100).toFixed(0) + '%' : '—' }}</td>

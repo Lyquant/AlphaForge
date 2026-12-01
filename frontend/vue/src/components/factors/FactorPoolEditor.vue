@@ -10,6 +10,7 @@ import {
   type PoolDirection,
   type PoolMember,
   type PoolNormalization,
+  type PoolTransform,
   type PoolWeighting,
 } from '../../services/factorPools'
 import { useToast } from '../../stores/toast'
@@ -25,6 +26,7 @@ const universe = ref(props.pool?.universe || 'all')
 const interval = ref(props.pool?.interval || '1d')
 const weighting = ref<PoolWeighting>(props.pool?.weighting || 'equal')
 const normalization = ref<PoolNormalization>(props.pool?.normalization || 'cs_zscore')
+const transform = ref<PoolTransform>(props.pool?.transform || 'none')
 const members = ref<PoolMember[]>(
   (props.pool?.members || []).map((member) => ({
     factor_name: member.factor_name,
@@ -72,6 +74,7 @@ async function save() {
       interval: interval.value,
       weighting: weighting.value,
       normalization: normalization.value,
+      transform: transform.value,
       members: members.value.map((member) => ({
         factor_name: member.factor_name,
         weight: Number(member.weight) || 0,
@@ -126,6 +129,14 @@ onMounted(searchFactors)
           <option value="cs_zscore">{{ t('cross-sectional z-score') }}</option>
           <option value="cs_rank">{{ t('cross-sectional rank') }}</option>
           <option value="minmax">{{ t('min-max') }}</option>
+        </select>
+      </label>
+      <label class="inline-field">
+        <span>{{ t('Transform') }}</span>
+        <select v-model="transform" class="select-sm">
+          <option value="none">{{ t('None') }}</option>
+          <option value="orthogonalize_sequential">{{ t('Orthogonalize (sequential)') }}</option>
+          <option value="orthogonalize_symmetric">{{ t('Orthogonalize (symmetric)') }}</option>
         </select>
       </label>
     </div>

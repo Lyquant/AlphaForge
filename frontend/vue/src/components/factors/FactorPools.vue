@@ -113,6 +113,12 @@ async function saved(pool: FactorPool) {
   openDetail(pool)
 }
 
+async function refreshDetail() {
+  if (!selectedId.value) return
+  await load()
+  await loadDetail(selectedId.value)
+}
+
 async function remove(pool: FactorPool) {
   if (!window.confirm(t('Delete the factor pool "{name}"?', { name: pool.name }))) return
   try {
@@ -173,6 +179,7 @@ onMounted(load)
           @delete="remove"
           @restore="restore"
           @create-strategy="createStrategy"
+          @refresh="refreshDetail"
         />
         <div v-else-if="selectedId && detailLoading" class="card pool-canvas-empty">
           <div class="placeholder"><p>{{ t('Loading the factor pool…') }}</p></div>
