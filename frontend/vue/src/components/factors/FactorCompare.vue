@@ -282,7 +282,7 @@ watch(() => [props.market, props.universe, props.interval], () => {
         </div>
         <div class="row-actions">
           <button class="btn btn-xs" :disabled="loading" @click="clearSelection">{{ t('Clear') }}</button>
-          <button class="btn btn-xs" :disabled="poolCreating || selected.length < 2" @click="createPool">
+          <button class="btn btn-xs" :disabled="poolCreating || selected.length < 2" @click="createPool()">
             {{ t('Create pool') }}
           </button>
           <select v-model="orthoMethod" class="select-sm" :disabled="orthoLoading">

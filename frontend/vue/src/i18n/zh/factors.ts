@@ -370,7 +370,7 @@ Object.assign(zh, {
   'Create pool': '创建因子池',
   Sequential: '顺序正交',
   Symmetric: '对称正交',
-  Orthogonalizing…: '正交化中…',
+  'Orthogonalizing…': '正交化中…',
   Orthogonalize: '正交化',
   'Orthogonalized factors': '正交化结果',
   periods: '期',
