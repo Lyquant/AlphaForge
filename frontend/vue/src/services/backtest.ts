@@ -86,4 +86,8 @@ export const backtestApi = {
       params: { symbol, points },
       timeout: 30000,
     }),
+  deploy: (
+    runId: string,
+    body: { name?: string; execution_mode?: string; account_id?: string; status?: string } = {},
+  ) => api.post(`/backtest/runs/${encodeURIComponent(runId)}/deploy`, body, { timeout: 30000 }),
 }

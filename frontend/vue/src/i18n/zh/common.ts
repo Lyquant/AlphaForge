@@ -178,6 +178,8 @@ Object.assign(zh, {
   'Show panel': '显示面板',
   'Collapse panel': '收起面板',
   'Expand panel': '展开面板',
+  'Show sidebar': '显示侧边栏',
+  'Hide sidebar': '隐藏侧边栏',
   Tester: '测试器',
   't-stat': 'T 值',
   threshold: '阈值',

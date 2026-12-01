@@ -384,7 +384,13 @@ table.af .empty { text-align: center; color: var(--text2); padding: 32px !import
   max-width: none;
 }
 .app-layout.content-hidden .drawer-resize { display: none; }
-.app-layout.content-hidden .drawer-head { padding-right: 104px; }
+.app-layout.content-hidden .drawer-head { padding-right: 132px; }
+
+
+/* The rail folds away completely: the canvas takes the whole window, and the
+   panel toggle in the top-right cluster brings it back. */
+.app-layout.rail-collapsed { --rail-w: 0px; }
+.app-layout.rail-collapsed .rail { display: none; }
 
 
 @media (max-width: 900px) {

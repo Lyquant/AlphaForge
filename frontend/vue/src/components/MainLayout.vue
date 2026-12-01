@@ -305,7 +305,10 @@ onUnmounted(() => {
 <template>
   <div
     class="app-layout"
-    :class="{ 'content-hidden': layout.contentHidden }"
+    :class="{
+      'content-hidden': layout.contentHidden,
+      'rail-collapsed': layout.railCollapsed,
+    }"
   >
 
     <aside class="rail">
@@ -424,6 +427,16 @@ onUnmounted(() => {
             <path d="M5.5 11.5a1.5 1.5 0 0 0 3 0" stroke="currentColor" stroke-width="1.2"/>
           </svg>
           <span v-if="unreadCount" class="rail-badge">{{ unreadCount > 9 ? '9+' : unreadCount }}</span>
+        </button>
+        <button
+          class="top-action"
+          :class="{ active: layout.railCollapsed }"
+          :title="layout.railCollapsed ? t('Show sidebar') : t('Hide sidebar')"
+          :aria-label="layout.railCollapsed ? t('Show sidebar') : t('Hide sidebar')"
+          :aria-pressed="layout.railCollapsed"
+          @click="layout.toggleRail()"
+        >
+          <PanelIcon side="left" :size="16" />
         </button>
         <button
           class="top-action"
@@ -560,7 +573,7 @@ onUnmounted(() => {
   min-height: var(--modulebar-h);
   min-width: 0;
   /* Right side is reserved for the notification/language cluster. */
-  padding-right: 76px;
+  padding-right: 104px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
 }
@@ -662,7 +675,7 @@ onUnmounted(() => {
 @media (max-width: 900px) {
   /* The session list is hidden with the icons, so the header switches sessions. */
   .content-head-switch { display: flex; align-self: center; padding-right: 8px; }
-  .content-head { padding-right: 72px; }
+  .content-head { padding-right: 100px; }
 }
 
 </style>

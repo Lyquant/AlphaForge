@@ -90,7 +90,7 @@ function openPage(page: Page) {
   align-items: center;
   gap: 10px;
   /* Right side is reserved for the shell's notification/language cluster. */
-  padding: 0 72px 0 16px;
+  padding: 0 100px 0 16px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
   min-width: 0;
@@ -154,7 +154,7 @@ function openPage(page: Page) {
 }
 @media (max-width: 768px) {
   .modulebar {
-    padding: 0 64px 0 10px;
+    padding: 0 92px 0 10px;
     gap: 6px;
   }
   .modulebar-title {
