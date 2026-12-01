@@ -381,28 +381,39 @@ def handle_data(context, data):
 '''
 
 
-def create_blank(*, origin: str = "ui", actor: str = "") -> dict:
+def create_blank(
+    *,
+    origin: str = "ui",
+    actor: str = "",
+    name: str = "",
+    market: str = "",
+    universe: str = "",
+    interval: str = "",
+    benchmark: str = "",
+) -> dict:
     """A valid, do-nothing strategy the assistant can rewrite immediately.
 
     Creating the row up front means a new tab already has an id, so it gets a
-    scoped assistant and a version history from its first second.
+    scoped assistant and a version history from its first second. A caller
+    (the chart, for instance) may pin the market/interval it was looking at.
     """
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    base = f"Untitled {stamp}"
-    name = base
+    requested = str(name or "").strip()
+    base = requested or f"Untitled {stamp}"
+    resolved = base
     suffix = 2
-    while get_strategy_by_name(name):
-        name = f"{base} ({suffix})"
+    while get_strategy_by_name(resolved):
+        resolved = f"{base} ({suffix})"
         suffix += 1
     spec = StrategySpec.from_dict(
         {
-            "name": name,
+            "name": resolved,
             "engine": "code",
             "code": BLANK_CODE,
-            "market": "cn_a",
-            "universe": "stocks",
-            "interval": "1d",
-            "benchmark": "600000.SH",
+            "market": str(market or "cn_a"),
+            "universe": str(universe or "stocks"),
+            "interval": str(interval or "1d"),
+            "benchmark": str(benchmark or "600000.SH"),
         }
     )
     return create_strategy(spec, origin=origin, actor=actor)

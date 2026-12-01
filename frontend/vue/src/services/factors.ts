@@ -67,6 +67,27 @@ export const factorsApi = {
     return api.get('/factor/', { params: cleaned })
   },
   detail: (factorName: string) => api.get(`/factor/${encodeURIComponent(factorName)}`),
+  series: (
+    factorName: string,
+    opts: {
+      market: string
+      symbol: string
+      universe?: string
+      interval?: string
+      range?: string
+      points?: number
+    },
+  ) =>
+    api.get(`/factor/${encodeURIComponent(factorName)}/series`, {
+      params: {
+        market: opts.market,
+        symbol: opts.symbol,
+        universe: opts.universe || undefined,
+        interval: opts.interval || '1d',
+        range: opts.range || undefined,
+      },
+      timeout: 120000,
+    }),
   miningRuns: (params: { market?: string; universe?: string; limit?: number; offset?: number } = {}) =>
     api.get('/factor/mining/runs', { params }),
   screen: (body: {

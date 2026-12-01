@@ -203,11 +203,20 @@ def create_strategy(body: StrategyBody, request: Request):
 
 
 @router.post("/blank", dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))])
-def create_blank_strategy(request: Request):
+def create_blank_strategy(request: Request, body: dict | None = None):
     """A new tab needs a strategy id before anything else: create the shell."""
     actor = request_identity(request).project_name or ""
+    payload = body or {}
     try:
-        row = service.create_blank(origin="ui", actor=actor)
+        row = service.create_blank(
+            origin="ui",
+            actor=actor,
+            name=str(payload.get("name") or ""),
+            market=str(payload.get("market") or ""),
+            universe=str(payload.get("universe") or ""),
+            interval=str(payload.get("interval") or ""),
+            benchmark=str(payload.get("benchmark") or ""),
+        )
     except StrategyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"strategy": row}

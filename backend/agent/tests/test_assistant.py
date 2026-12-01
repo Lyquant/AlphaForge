@@ -373,8 +373,12 @@ def test_scope_strings_keep_tabs_apart():
     assert assistant.parse_scope("strategy:st-1") == ("strategy", ["st-1"])
 
 
-def test_chart_tools_are_read_only():
-    """A chart tab's assistant must not be able to trade or write anywhere."""
+def test_chart_tools_cannot_trade_or_write_server_state():
+    """A chart tab's assistant must not trade or write server state.
+
+    ``chart_action`` only returns an instruction the open chart applies; it
+    has no server-side effect and cannot touch a strategy or an order.
+    """
     names = {item["function"]["name"] for item in assistant._chart_tool_specs()}
     assert names == {
         "get_bars",
@@ -383,11 +387,14 @@ def test_chart_tools_are_read_only():
         "get_quote",
         "get_coverage",
         "search_instruments",
+        "chart_action",
     }
     handlers = assistant.build_chart_tools("forex", "XAUUSD", "1d")
     assert set(handlers) == names
     for spec in assistant._chart_tool_specs():
         assert "strategy_id" not in (spec["function"]["parameters"].get("properties") or {})
+    result = handlers["chart_action"]({"type": "set_range", "range": "3y"})
+    assert result["chart_action"] == {"type": "set_range", "range": "3y"}
 
 
 def test_a_chart_thread_is_not_a_strategy_thread():

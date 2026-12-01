@@ -59,6 +59,13 @@ TOOLS: tuple[ToolInfo, ...] = (
     ToolInfo("list_indicators", "指标库", "内置指标及其参数", "chart", "read"),
     ToolInfo("get_quote", "实时报价", "当前标的的最新报价", "chart", "data"),
     ToolInfo("get_coverage", "数据覆盖", "已存储的 K 线数量与起止日期", "chart", "data"),
+    ToolInfo(
+        "chart_action",
+        "调整图表",
+        "在图表上添加/移除指标、切换区间、对比标的、因子与复权模式",
+        "chart",
+        "write",
+    ),
     # Analysis and knowledge are available to both modules.
     ToolInfo("analyze_series", "序列分析", "对一段行情计算收益、波动、回撤、分位数与相关性", "any", "data"),
     ToolInfo("search_knowledge", "检索资料", "检索本项目上传的研究笔记与文档", "any", "data"),

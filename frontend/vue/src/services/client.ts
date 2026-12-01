@@ -76,11 +76,23 @@ export function formatApiError(error: unknown): string {
   return err?.message || 'Unknown error'
 }
 
+// A packaged desktop shell loads the built app from its own origin, so the API
+// has to be absolute there; the browser keeps the same-origin relative path.
+const apiOrigin = ((import.meta.env.VITE_API_ORIGIN as string | undefined) || '').replace(/\/$/, '')
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: `${apiOrigin}/api`,
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' },
   withCredentials: true,
+})
+
+// The SSE helper already sends the token; REST has to as well when the server
+// requires one (a desktop client points at a shared, authenticated backend).
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('alphaforge.apiToken') || ''
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  return config
 })
 
 api.interceptors.response.use(

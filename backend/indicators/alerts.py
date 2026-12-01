@@ -17,11 +17,12 @@ from backend.core import activity, jobs
 from backend.core.db import execute, execute_one, query
 from backend.core.leader import INDICATOR_SCHEDULER, LeaderLock
 from backend.indicators import catalog, compute, custom
+from backend.markets import spec as market_spec
 from backend.markets import universes as universe_service
 
 logger = logging.getLogger(__name__)
 
-OPERATORS = ("above", "below")
+OPERATORS = ("above", "below", "cross_above", "cross_below")
 LOGICS = ("and", "or")
 CHANNELS = ("browser",)
 
@@ -42,13 +43,37 @@ def _definition(indicator_key: str):
     return definition.as_dict(), None
 
 
-def _condition(raw: dict, outputs: list[str]) -> dict:
+def _validate_params(definition: dict, params: dict) -> None:
+    known = {
+        str(param.get("name"))
+        for param in (definition.get("params") or [])
+        if isinstance(param, dict)
+    }
+    if not known:
+        return
+    unknown = sorted(set(params) - known)
+    if unknown:
+        raise AlertError(f"unknown parameter(s) {unknown}; expected {sorted(known)}")
+
+
+def _condition(raw: dict, outputs: list[str], lookahead: tuple[str, ...] = ()) -> dict:
     output = str(raw.get("output") or (outputs[0] if outputs else ""))
     if output not in outputs:
         raise AlertError(f"unknown output '{output}'; available: {outputs}")
+    if output in lookahead:
+        raise AlertError(f"output '{output}' reads future bars and cannot drive an alert")
     operator = str(raw.get("operator") or "above")
     if operator not in OPERATORS:
         raise AlertError(f"operator must be one of {list(OPERATORS)}")
+    if operator.startswith("cross"):
+        reference = str(raw.get("reference") or "price")
+        if reference != "price" and reference not in outputs:
+            raise AlertError(
+                f"unknown reference '{reference}'; use 'price' or one of {outputs}"
+            )
+        if reference == output:
+            raise AlertError("a cross condition needs another series to cross")
+        return {"output": output, "operator": operator, "reference": reference}
     raw_threshold = raw.get("threshold")
     if raw_threshold is None:
         raise AlertError("rule.threshold must be a number")
@@ -59,7 +84,9 @@ def _condition(raw: dict, outputs: list[str]) -> dict:
     return {"output": output, "operator": operator, "threshold": threshold}
 
 
-def normalize_rule(rule: dict | None, outputs: list[str]) -> dict:
+def normalize_rule(
+    rule: dict | None, outputs: list[str], lookahead: tuple[str, ...] = ()
+) -> dict:
     """Accept either the legacy single condition or a compound rule."""
     rule = dict(rule or {})
     raw_conditions = rule.get("conditions")
@@ -70,10 +97,10 @@ def normalize_rule(rule: dict | None, outputs: list[str]) -> dict:
         if logic not in LOGICS:
             raise AlertError(f"rule.logic must be one of {list(LOGICS)}")
         return {
-            "conditions": [_condition(item, outputs) for item in raw_conditions],
+            "conditions": [_condition(item, outputs, lookahead) for item in raw_conditions],
             "logic": logic,
         }
-    condition = _condition(rule, outputs)
+    condition = _condition(rule, outputs, lookahead)
     return condition
 
 
@@ -94,6 +121,7 @@ def create(
     rule: dict | None = None,
     channels: list[str] | None = None,
     interval_seconds: int = 300,
+    interval: str = "1d",
     indicator_version: int | None = None,
 ) -> dict:
     definition, _ = _definition(indicator_key)
@@ -101,9 +129,16 @@ def create(
     scope_symbol = "" if scope_universe else str(symbol or "").strip()
     if not scope_universe and not scope_symbol:
         raise AlertError("an alert needs a symbol or a universe")
+    bar_interval = str(interval or "1d").strip()
+    try:
+        market_spec.check_interval(market_spec.get_market(market or "cn_a").key, bar_interval)
+    except market_spec.MarketError as exc:
+        raise AlertError(str(exc)) from exc
     rule = dict(rule or {})
     outputs = [str(o) for o in (definition.get("outputs") or [])]
-    normalized = normalize_rule(rule, outputs)
+    lookahead = tuple(str(o) for o in (definition.get("lookahead_outputs") or []))
+    normalized = normalize_rule(rule, outputs, lookahead)
+    _validate_params(definition, params or {})
     selected_channels = [str(c) for c in (channels or ["browser"])]
     unknown = [c for c in selected_channels if c not in CHANNELS]
     if unknown:
@@ -115,8 +150,8 @@ def create(
     execute(
         "INSERT INTO indicator_alerts "
         "(alert_id, indicator_key, indicator_version, market, symbol, universe, params, rule, "
-        "channels, interval_seconds, next_check_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
+        "channels, interval_seconds, interval, next_check_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
         (
             alert_id,
             indicator_key,
@@ -128,6 +163,7 @@ def create(
             Jsonb(normalized),
             Jsonb(selected_channels),
             max(30, int(interval_seconds)),
+            bar_interval,
         ),
     )
     return get(alert_id) or {}
@@ -160,17 +196,38 @@ def count_alerts(status: str = "") -> int:
 
 
 def update(alert_id: str, **fields) -> dict | None:
-    allowed = {"status", "params", "rule", "symbol", "universe", "market", "channels", "interval_seconds"}
+    allowed = {
+        "status",
+        "params",
+        "rule",
+        "symbol",
+        "universe",
+        "market",
+        "channels",
+        "interval_seconds",
+        "interval",
+    }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
         return get(alert_id)
+    existing = get(alert_id)
+    if not existing:
+        return None
+    definition, _ = _definition(str(existing["indicator_key"]))
+    outputs = [str(o) for o in (definition.get("outputs") or [])]
+    lookahead = tuple(str(o) for o in (definition.get("lookahead_outputs") or []))
     if "rule" in values:
-        existing = get(alert_id)
-        if not existing:
-            return None
-        definition, _ = _definition(str(existing["indicator_key"]))
-        outputs = [str(o) for o in (definition.get("outputs") or [])]
-        values["rule"] = normalize_rule(values.get("rule"), outputs)
+        values["rule"] = normalize_rule(values.get("rule"), outputs, lookahead)
+    if "params" in values:
+        _validate_params(definition, dict(values.get("params") or {}))
+    if "interval" in values:
+        try:
+            market_spec.check_interval(
+                market_spec.get_market(str(values.get("market") or existing["market"])).key,
+                str(values["interval"] or "1d"),
+            )
+        except market_spec.MarketError as exc:
+            raise AlertError(str(exc)) from exc
     if "channels" in values:
         unknown = [c for c in values["channels"] if c not in CHANNELS]
         if unknown:
@@ -221,17 +278,21 @@ def count_events(alert_id: str = "") -> int:
 def _series(alert: dict, frame=None) -> tuple:
     indicator_key = str(alert["indicator_key"])
     definition, custom_row = _definition(indicator_key)
+    interval = str(alert.get("interval") or "1d")
     if frame is None:
-        frame = compute.load_bars(str(alert["symbol"]), None, None, market=alert["market"])
+        frame = compute.load_bars(
+            str(alert["symbol"]), None, None, market=alert["market"], interval=interval
+        )
     params = dict(alert.get("params") or {})
     if custom_row:
-        output = definition["outputs"][0]
         formula = custom_row["formula"]
         if alert.get("indicator_version"):
             version = custom.get_version(indicator_key, int(alert["indicator_version"]))
             if version:
                 formula = version["formula"]
-        return frame, {output: custom.evaluate(formula, frame)}
+        return frame, custom.evaluate_outputs(
+            formula, frame, default_name=definition["outputs"][0]
+        )
     return frame, compute.compute(indicator_key, frame, params)
 
 
@@ -248,13 +309,22 @@ def _mark_checked(alert: dict) -> None:
     )
 
 
+def _series_values(series):
+    if series is None:
+        return None
+    if hasattr(series, "to_numpy"):
+        return series.to_numpy()
+    return series
+
+
 def _apply(alert: dict, frame, values: dict) -> list[dict]:
     """Evaluate the rule and claim the fingerprint atomically.
 
-    Every condition is a state (``above`` / ``below`` its threshold). The rule
-    fires when the combined state turns true, which is identical to the old
-    crossing semantics for a single condition and lets compound rules express
-    "RSI below 30 AND close above MA20" without firing every bar.
+    ``above``/``below`` are states: the rule fires when the combined state
+    turns true, so a compound rule expresses "RSI below 30 AND close above
+    MA20" without firing every bar. ``cross_above``/``cross_below`` compare an
+    output with another series (price by default) on the last two aligned bars
+    and fire on the transition itself.
     """
     rule = dict(alert.get("rule") or {})
     conditions = rule_conditions(rule)
@@ -265,19 +335,42 @@ def _apply(alert: dict, frame, values: dict) -> list[dict]:
     parts: list[str] = []
     for condition in conditions:
         output = str(condition.get("output") or "")
-        series = values.get(output)
-        if series is None:
+        series = _series_values(values.get(output))
+        if series is None or len(series) < 2:
             return []
-        series = series.dropna()
-        if len(series) < 2:
-            return []
-        previous = float(series.iloc[-2])
-        latest = float(series.iloc[-1])
-        threshold = float(condition.get("threshold") or 0.0)
         operator = str(condition.get("operator") or "above")
-        latest_state.append(
-            latest > threshold if operator == "above" else latest < threshold
-        )
+        if operator.startswith("cross"):
+            reference = str(condition.get("reference") or "price")
+            other = (
+                _series_values(frame["close"])
+                if reference == "price"
+                else _series_values(values.get(reference))
+            )
+            if other is None:
+                return []
+            pairs = [
+                (float(series[i]), float(other[i]))
+                for i in range(min(len(series), len(other)))
+                if series[i] == series[i] and other[i] == other[i]
+            ]
+            if len(pairs) < 2:
+                return []
+            (prev_left, prev_right), (last_left, last_right) = pairs[-2], pairs[-1]
+            if operator == "cross_above":
+                crossed = last_left > last_right and prev_left <= prev_right
+            else:
+                crossed = last_left < last_right and prev_left >= prev_right
+            latest_state.append(crossed)
+            previous_state.append(False)
+            parts.append(f"{output} {operator} {reference} ({last_left:.4f})")
+            continue
+        clean = series[series == series]
+        if len(clean) < 2:
+            return []
+        previous = float(clean[-2])
+        latest = float(clean[-1])
+        threshold = float(condition.get("threshold") or 0.0)
+        latest_state.append(latest > threshold if operator == "above" else latest < threshold)
         previous_state.append(
             previous > threshold if operator == "above" else previous < threshold
         )
@@ -288,10 +381,12 @@ def _apply(alert: dict, frame, values: dict) -> list[dict]:
     if not combined or was:
         return []
     bar_date = frame.index[-1].strftime("%Y-%m-%d")
+    scope = str(alert.get("symbol") or alert.get("universe") or "")
     fingerprint = "|".join(
-        f"{c.get('output')}:{c.get('operator')}:{c.get('threshold')}" for c in conditions
+        f"{c.get('output')}:{c.get('operator')}:{c.get('threshold', c.get('reference'))}"
+        for c in conditions
     )
-    fingerprint = f"{fingerprint}:{bar_date}"
+    fingerprint = f"{scope}:{fingerprint}:{bar_date}"
     joiner = " AND " if logic == "and" else " OR "
     message = (
         f"{alert['indicator_key']} {joiner.join(parts)} "
@@ -383,7 +478,11 @@ def _check_group(alerts: list[dict]) -> list[dict]:
     first = alerts[0]
     try:
         frame = compute.load_bars(
-            str(first["symbol"]), None, None, market=first["market"]
+            str(first["symbol"]),
+            None,
+            None,
+            market=first["market"],
+            interval=str(first.get("interval") or "1d"),
         )
     except Exception:  # noqa: BLE001 - one symbol must not stop the others
         for alert in alerts:
@@ -402,10 +501,16 @@ def _check_group(alerts: list[dict]) -> list[dict]:
 
 
 def check_many(alerts: list[dict], concurrency: int = 4) -> list[dict]:
-    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for alert in alerts:
         for expanded in _expand_universe(alert):
-            groups[(str(expanded["market"]), str(expanded["symbol"]))].append(expanded)
+            groups[
+                (
+                    str(expanded["market"]),
+                    str(expanded["symbol"]),
+                    str(expanded.get("interval") or "1d"),
+                )
+            ].append(expanded)
     if not groups:
         return []
     fired: list[dict] = []

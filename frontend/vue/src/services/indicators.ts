@@ -172,8 +172,9 @@ export interface CustomIndicatorBody {
 
 export interface AlertCondition {
   output?: string
-  operator?: 'above' | 'below'
+  operator?: 'above' | 'below' | 'cross_above' | 'cross_below'
   threshold?: number
+  reference?: 'price' | string
 }
 
 export interface AlertRule extends AlertCondition {
@@ -190,6 +191,7 @@ export interface AlertBody {
   rule?: AlertRule
   channels?: string[]
   interval_seconds?: number
+  interval?: string
   indicator_version?: number
 }
 
@@ -237,6 +239,7 @@ export const indicatorsApi = {
     interval?: string
     start?: string
     end?: string
+    range?: string
     points?: number
     indicators: Array<{ id: string; key: string; params?: Record<string, number> }>
   }) =>
@@ -248,6 +251,7 @@ export const indicatorsApi = {
         interval: args.interval || '1d',
         start: args.start || undefined,
         end: args.end || undefined,
+        range: args.range || undefined,
         points: args.points || 800,
         indicators: args.indicators,
       },

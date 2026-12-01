@@ -22,10 +22,22 @@ logger = logging.getLogger(__name__)
 _DEFAULT_LOOKBACK_DAYS = 400
 # A 1m panel over 400 days is ~140k rows for a chart that shows thousands.
 _INTRADAY_LOOKBACK_DAYS = {"1m": 1, "5m": 7, "15m": 14, "30m": 30, "1H": 90, "4H": 365}
+_INTERVAL_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1H": 60, "4H": 240}
+# Chronological history for the deepest chart range; a bar cap that hid the
+# 1990s for a daily chart would silently truncate a long-horizon study.
+_MAX_BARS_DEFAULT = 12000
+_WARMUP_BARS = 600
 
 
 def _lookback_days(interval: str) -> int:
     return _INTRADAY_LOOKBACK_DAYS.get(interval, _DEFAULT_LOOKBACK_DAYS)
+
+
+def warmup_days(interval: str) -> int:
+    """Calendar days that hold enough bars to warm up a 250-bar indicator."""
+    minutes = _INTERVAL_MINUTES.get(interval)
+    per_bar = (7.0 if interval == "1w" else 1.0) if minutes is None else minutes / 1440.0
+    return int(_WARMUP_BARS * per_bar * 1.6) + 30
 
 
 class IndicatorError(ValueError):
@@ -226,7 +238,19 @@ def _wma_series(series: pd.Series, n: int, *, min_periods: int | None = None) ->
 
 
 def _atr_series(frame: pd.DataFrame, n: int) -> pd.Series:
-    return _wilder(_true_range(frame), n)
+    """Wilder ATR with the classic SMA seed, matching the published ``atr``.
+
+    Using the same seed everywhere means ``natr`` is exactly ``atr / close`` and
+    the ATR-consuming indicators warm up on the same bar as the standalone one.
+    """
+    n = max(1, int(n))
+    tr = _true_range(frame)
+    out = pd.Series(np.nan, index=tr.index, dtype=float)
+    if len(tr) >= n:
+        out.iloc[n - 1] = float(tr.iloc[:n].mean())
+        for i in range(n, len(tr)):
+            out.iloc[i] = (out.iloc[i - 1] * (n - 1) + float(tr.iloc[i])) / n
+    return out
 
 
 def _clv(frame: pd.DataFrame) -> pd.Series:
@@ -329,12 +353,13 @@ def _ichimoku(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
 
     tenkan = midline(int(p["tenkan"]))
     kijun = midline(int(p["kijun"]))
+    shift = int(p["kijun"])
     return {
         "tenkan": tenkan,
         "kijun": kijun,
-        "senkou_a": (tenkan + kijun) / 2.0,
-        "senkou_b": midline(int(p["senkou"])),
-        "chikou": frame["close"],
+        "senkou_a": ((tenkan + kijun) / 2.0).shift(shift),
+        "senkou_b": midline(int(p["senkou"])).shift(shift),
+        "chikou": frame["close"].shift(-shift),
     }
 
 
@@ -793,6 +818,118 @@ def _alphatrend(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
     }
 
 
+def _linreg_channel(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    mult = float(p["mult"])
+    close = frame["close"]
+    values = close.to_numpy(dtype=float)
+    index = close.index
+    mid = pd.Series(np.nan, index=index, dtype=float)
+    upper = pd.Series(np.nan, index=index, dtype=float)
+    lower = pd.Series(np.nan, index=index, dtype=float)
+    slope_series = pd.Series(np.nan, index=index, dtype=float)
+    x = np.arange(n, dtype=float)
+    x = x - x.mean()
+    sxx = float((x * x).sum())
+    for i in range(n - 1, len(values)):
+        window = values[i - n + 1 : i + 1]
+        if np.isnan(window).any() or sxx == 0:
+            continue
+        slope = float((x * (window - window.mean())).sum() / sxx)
+        intercept = float(window.mean())
+        residual = window - (intercept + slope * x)
+        sigma = float(np.sqrt((residual * residual).mean()))
+        fitted = intercept + slope * x[-1]
+        mid.iloc[i] = fitted
+        upper.iloc[i] = fitted + mult * sigma
+        lower.iloc[i] = fitted - mult * sigma
+        slope_series.iloc[i] = slope
+    return {"mid": mid, "upper": upper, "lower": lower, "slope": slope_series}
+
+
+def _hist_vol(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    log_return = np.log(frame["close"]).diff()
+    return {"hv": log_return.rolling(n, min_periods=n).std(ddof=0) * np.sqrt(252.0) * 100.0}
+
+
+def _momentum(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    return {"momentum": frame["close"] - frame["close"].shift(n)}
+
+
+def _stoch_rsi(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    k_period = int(p["k_period"])
+    d_period = int(p["d_period"])
+    rsi = _rsi(frame, {"window": n})["rsi"]
+    low = rsi.rolling(n, min_periods=n).min()
+    high = rsi.rolling(n, min_periods=n).max()
+    spread = (high - low).replace(0.0, np.nan)
+    stoch = (rsi - low) / spread * 100.0
+    k_line = stoch.rolling(k_period, min_periods=1).mean()
+    d_line = k_line.rolling(d_period, min_periods=1).mean()
+    return {"k": k_line, "d": d_line}
+
+
+def _vortex(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    prev_close = frame["close"].shift(1)
+    tr = _true_range(frame)
+    vm_plus = (frame["high"] - prev_close).abs()
+    vm_minus = (frame["low"] - prev_close).abs()
+    tr_sum = tr.rolling(n, min_periods=n).sum().replace(0.0, np.nan)
+    return {
+        "vi_plus": vm_plus.rolling(n, min_periods=n).sum() / tr_sum,
+        "vi_minus": vm_minus.rolling(n, min_periods=n).sum() / tr_sum,
+    }
+
+
+def _kst(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    close = frame["close"]
+    rocs = [close.pct_change(int(p[f"roc{index}"])).fillna(0.0) * 100.0 for index in range(1, 5)]
+    smoothed = [
+        rocs[0].rolling(int(p["sma1"]), min_periods=1).mean(),
+        rocs[1].rolling(int(p["sma2"]), min_periods=1).mean(),
+        rocs[2].rolling(int(p["sma3"]), min_periods=1).mean(),
+        rocs[3].rolling(int(p["sma4"]), min_periods=1).mean(),
+    ]
+    kst = smoothed[0] + 2 * smoothed[1] + 3 * smoothed[2] + 4 * smoothed[3]
+    return {"kst": kst, "signal": kst.rolling(int(p["signal"]), min_periods=1).mean()}
+
+
+def _ulcer(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    n = int(p["window"])
+    drawdown = frame["close"] / frame["close"].rolling(n, min_periods=1).max() - 1.0
+    return {"ulcer": np.sqrt((drawdown**2).rolling(n, min_periods=n).mean()) * 100.0}
+
+
+def _mass_index(frame: pd.DataFrame, p: dict) -> dict[str, pd.Series]:
+    span = int(p["ema"])
+    window = int(p["window"])
+    spread = frame["high"] - frame["low"]
+    first = spread.ewm(span=span, adjust=False).mean()
+    second = first.ewm(span=span, adjust=False).mean()
+    ratio = (first / second.replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
+    return {"mass": ratio.rolling(window, min_periods=window).sum()}
+
+
+def _pivot_points(frame: pd.DataFrame, _p: dict) -> dict[str, pd.Series]:
+    high = frame["high"].shift(1)
+    low = frame["low"].shift(1)
+    close = frame["close"].shift(1)
+    pivot = (high + low + close) / 3.0
+    return {
+        "p": pivot,
+        "r1": 2 * pivot - low,
+        "s1": 2 * pivot - high,
+        "r2": pivot + (high - low),
+        "s2": pivot - (high - low),
+        "r3": high + 2 * (pivot - low),
+        "s3": low - 2 * (high - pivot),
+    }
+
+
 _COMPUTERS: dict[str, Callable[[pd.DataFrame, dict], dict[str, pd.Series]]] = {
     "ma": _ma,
     "ema": _ema,
@@ -850,6 +987,15 @@ _COMPUTERS: dict[str, Callable[[pd.DataFrame, dict], dict[str, pd.Series]]] = {
     "nadaraya_watson": _nadaraya_watson,
     "divergence": _divergence,
     "alphatrend": _alphatrend,
+    "linreg_channel": _linreg_channel,
+    "hist_vol": _hist_vol,
+    "momentum": _momentum,
+    "stoch_rsi": _stoch_rsi,
+    "vortex": _vortex,
+    "kst": _kst,
+    "ulcer": _ulcer,
+    "mass_index": _mass_index,
+    "pivot_points": _pivot_points,
 }
 
 
@@ -892,8 +1038,15 @@ def load_bars(
     *,
     market: str = market_spec.DEFAULT_MARKET,
     interval: str = "1d",
+    lookback_days: int | None = None,
+    warmup_days: int = 0,
 ) -> pd.DataFrame:
-    """Load one instrument's adjusted bars, whatever market it belongs to."""
+    """Load one instrument's adjusted bars, whatever market it belongs to.
+
+    ``lookback_days=0`` means "everything stored"; ``warmup_days`` prepends
+    history so an indicator whose window starts at ``start`` is not NaN, and
+    the caller trims the warm-up rows out of the response.
+    """
     key = market_spec.get_market(market).key
     symbol = market_spec.normalize_symbol(key, symbol)
     if end is None:
@@ -902,7 +1055,14 @@ def load_bars(
         except MarketDataError:
             end = date.today()
     if start is None:
-        start = end - timedelta(days=_lookback_days(interval))
+        if lookback_days == 0:
+            start = date(1990, 1, 1)
+        else:
+            start = end - timedelta(
+                days=_lookback_days(interval) if lookback_days is None else lookback_days
+            )
+    if warmup_days > 0:
+        start = start - timedelta(days=int(warmup_days))
     if start > end:
         raise IndicatorError("start_date is after end_date")
 
@@ -917,7 +1077,7 @@ def load_bars(
     frame = frame.rename(columns={"trade_date": "ts"}).set_index("ts").sort_index()
     frame = frame.drop(columns=["symbol"])
     frame = frame.astype(float)
-    max_bars = int(os.getenv("INDICATOR_MAX_BARS", "4000"))
+    max_bars = int(os.getenv("INDICATOR_MAX_BARS", str(_MAX_BARS_DEFAULT)))
     if len(frame) > max_bars:
         frame = frame.tail(max_bars)
     return frame
