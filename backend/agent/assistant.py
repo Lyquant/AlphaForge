@@ -1337,6 +1337,35 @@ def _chart_tool_specs() -> list[dict]:
             "query": {"type": "string"},
             "limit": {"type": "integer"},
         }),
+        _tool(
+            "chart_action",
+            "Change what the chart displays. The client applies it after the turn; "
+            "return the action you want and it takes effect on the open chart.",
+            {
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "add_indicator",
+                        "remove_indicator",
+                        "set_range",
+                        "set_compare",
+                        "set_factor",
+                        "set_price_mode",
+                        "set_events",
+                    ],
+                },
+                "key": {"type": "string", "description": "Indicator key for add/remove."},
+                "params": {"type": "object", "description": "Indicator parameters."},
+                "panel": {"type": "string", "enum": ["overlay", "subpanel"]},
+                "interval": {"type": "string", "description": "Indicator timeframe override."},
+                "range": {"type": "string", "enum": ["1y", "3y", "5y", "all"]},
+                "symbol": {"type": "string", "description": "Comparison symbol."},
+                "factor": {"type": "string", "description": "Factor name to overlay."},
+                "mode": {"type": "string", "enum": ["adjusted", "raw"]},
+                "enabled": {"type": "boolean", "description": "For set_events."},
+            },
+            ["type"],
+        ),
     ]
 
 
@@ -1488,6 +1517,45 @@ def build_chart_tools(
             rows = market_instruments.search(key, query, limit)
         return {"market": key, "instruments": rows}
 
+    def chart_action(args: dict) -> dict:
+        action_type = str(args.get("type") or "").strip()
+        allowed = {
+            "add_indicator",
+            "remove_indicator",
+            "set_range",
+            "set_compare",
+            "set_factor",
+            "set_price_mode",
+            "set_events",
+        }
+        if action_type not in allowed:
+            raise ToolError(f"unknown action '{action_type}'; expected {sorted(allowed)}")
+        action: dict[str, Any] = {"type": action_type}
+        if args.get("key") is not None:
+            key = str(args.get("key") or "").strip()
+            if not key:
+                raise ToolError("key is required for this action")
+            action["key"] = key
+        if isinstance(args.get("params"), dict):
+            action["params"] = {
+                str(name): value for name, value in args["params"].items()
+            }
+        if args.get("panel") in ("overlay", "subpanel"):
+            action["panel"] = args["panel"]
+        if args.get("interval"):
+            action["interval"] = str(args["interval"])
+        if args.get("range") in ("1y", "3y", "5y", "all"):
+            action["range"] = args["range"]
+        if args.get("symbol"):
+            action["symbol"] = str(args["symbol"])
+        if args.get("factor"):
+            action["factor"] = str(args["factor"])
+        if args.get("mode") in ("adjusted", "raw"):
+            action["mode"] = args["mode"]
+        if "enabled" in args:
+            action["enabled"] = bool(args["enabled"])
+        return {"chart_action": action, "note": "The open chart applies this action."}
+
     return {
         "get_bars": get_bars,
         "get_indicator": get_indicator,
@@ -1495,6 +1563,7 @@ def build_chart_tools(
         "get_quote": get_quote,
         "get_coverage": get_coverage,
         "search_instruments": search_instruments,
+        "chart_action": chart_action,
     }
 
 

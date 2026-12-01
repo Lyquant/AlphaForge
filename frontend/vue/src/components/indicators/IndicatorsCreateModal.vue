@@ -28,8 +28,9 @@ const draft = defineModel<any>('draft', { required: true })
       </div>
       <div class="formula-help">
         {{ t('Fields') }} <span class="mono">OPEN HIGH LOW CLOSE VOL AMOUNT</span> ·
-        {{ t('functions') }} <span class="mono">MA(X,N) EMA(X,N) SMA(X,N,M) REF(X,N) SUM STD MAX MIN HHV LLV COUNT ABS SQRT LOG</span> ·
-        {{ t('arithmetic') }} <span class="mono">+ - * / ( )</span>. {{ t('Windows are literals, 1–500.') }}
+        {{ t('functions') }} <span class="mono">MA(X,N) EMA(X,N) SMA(X,N,M) REF(X,N) SUM STD MAX MIN HHV LLV COUNT ABS SQRT LOG IF(C,A,B)</span> ·
+        {{ t('arithmetic') }} <span class="mono">+ - * / ( ) &lt; &gt; &lt;= &gt;= == != AND OR NOT</span> ·
+        {{ t('variables') }} <span class="mono">MID = MA(CLOSE,20); HI: HIGH; LO: LOW</span>. {{ t('Windows are literals, 1–500.') }}
       </div>
       <div v-if="createError" class="form-error">{{ createError }}</div>
       <template #footer>

@@ -107,6 +107,10 @@ export const marketsApi = {
     api.get(`/markets/${encodeURIComponent(market)}/quality`, {
       params: { universe, interval, days },
     }),
+  instrumentQuality: (market: string, symbol: string, interval = '1d', days = 120) =>
+    api.get(`/markets/${encodeURIComponent(market)}/instruments/${encodeURIComponent(symbol)}/quality`, {
+      params: { interval, days },
+    }),
   historyStatus: (market: string, symbol: string, interval = '1d') =>
     api.get(`/markets/${encodeURIComponent(market)}/history`, {
       params: { symbol, interval },
@@ -143,4 +147,14 @@ export const marketsApi = {
   checkFeed: (id: string) => api.post(`/markets/feeds/${encodeURIComponent(id)}/check`, null, { timeout: 30000 }),
   quote: (market: string, symbols: string[]) =>
     api.get('/markets/quote', { params: { market, symbols: symbols.join(',') }, timeout: 20000 }),
+  series: (
+    market: string,
+    symbol: string,
+    interval = '1d',
+    opts: { range?: string; start?: string; end?: string; points?: number } = {},
+  ) =>
+    api.get(`/markets/${encodeURIComponent(market)}/series`, {
+      params: { symbol, interval, ...opts },
+      timeout: 60000,
+    }),
 }

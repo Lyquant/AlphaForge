@@ -38,10 +38,33 @@ const props = withDefaults(
 )
 const emit = defineEmits<{
   (event: 'open-run', runId: string): void
+  (event: 'chart-action', action: Record<string, any>): void
 }>()
 
 const drawer = useDrawerStore()
 const state = ref<AssistantState | null>(null)
+// chart_action is a client-side instruction: the server returns the action and
+// the open chart applies it once, when the tool result first appears.
+const appliedChartActions = new Set<number>()
+watch(
+  () => state.value?.steps || [],
+  (steps) => {
+    for (const step of steps) {
+      if (step.kind !== 'tool_result' || appliedChartActions.has(step.id)) continue
+      let parsed: any = null
+      try {
+        parsed = JSON.parse(step.content || '{}')
+      } catch {
+        continue
+      }
+      const action = parsed?.chart_action
+      if (!action || typeof action !== 'object') continue
+      appliedChartActions.add(step.id)
+      emit('chart-action', action)
+    }
+  },
+  { deep: true },
+)
 // A project can run several sessions at once: one chat per task.
 const sessions = ref<AgentSession[]>([])
 const activeSessionId = ref('')

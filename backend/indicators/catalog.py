@@ -65,6 +65,9 @@ class Indicator:
     outputs: tuple[str, ...]
     panel: str = SUBPANEL
     formula: str = ""
+    # Outputs that read bars after the plotting bar (Ichimoku's chikou span).
+    # They are fine on a chart but must never drive an alert or a backtest.
+    lookahead_outputs: tuple[str, ...] = ()
 
     @property
     def defaults(self) -> dict[str, int | float]:
@@ -81,6 +84,7 @@ class Indicator:
             "panel": self.panel,
             "formula": self.formula,
             "defaults": self.defaults,
+            "lookahead_outputs": list(self.lookahead_outputs),
         }
 
 
@@ -299,7 +303,8 @@ CATALOG: tuple[Indicator, ...] = (
         label="Ichimoku",
         category=TREND,
         description=(
-            "Ichimoku cloud lines, unshifted: tenkan, kijun, senkou A/B and the close (chikou)."
+            "Ichimoku cloud: tenkan, kijun, senkou A/B projected forward by the "
+            "kijun period, and the chikou span drawn back by the same period."
         ),
         params=(
             Param("tenkan", "Tenkan period", 9, 2, 250),
@@ -310,8 +315,10 @@ CATALOG: tuple[Indicator, ...] = (
         panel=OVERLAY,
         formula=(
             "TENKAN = (HHV(N1)+LLV(N1))/2; KIJUN = (HHV(N2)+LLV(N2))/2; "
-            "SENKOU_A = (TENKAN+KIJUN)/2; SENKOU_B = (HHV(N3)+LLV(N3))/2"
+            "SENKOU_A = (TENKAN+KIJUN)/2 shifted +N2; SENKOU_B = (HHV(N3)+LLV(N3))/2 "
+            "shifted +N2; CHIKOU = CLOSE shifted -N2"
         ),
+        lookahead_outputs=("chikou",),
     ),
     Indicator(
         key="donchian",
@@ -395,7 +402,7 @@ CATALOG: tuple[Indicator, ...] = (
         description="Average directional index with the plus and minus directional indicators.",
         params=(_window(default=14),),
         outputs=("adx", "plus_di", "minus_di"),
-        formula="DX = 100*|+DI - -DI|/(+DI + -DI); ADX = SMA(DX, N)",
+        formula="DX = 100*|+DI - -DI|/(+DI + -DI); ADX = Wilder(DX, N)",
     ),
     Indicator(
         key="stoch",
@@ -716,6 +723,112 @@ CATALOG: tuple[Indicator, ...] = (
         outputs=("alphatrend", "direction"),
         panel=OVERLAY,
         formula="UP = L - K*ATR(N); DOWN = H + K*ATR(N); the line follows the side MFI picks",
+    ),
+    Indicator(
+        key="linreg_channel",
+        label="Linear regression channel",
+        category=TREND,
+        description=(
+            "Rolling OLS of close on time: fitted mid line, ±k residual-sigma "
+            "bands and the per-bar slope."
+        ),
+        params=(
+            _window(default=100, minimum=10, maximum=250),
+            Param("mult", "Band width (sigma)", 2, 0.5, 5, 0.5),
+        ),
+        outputs=("mid", "upper", "lower", "slope"),
+        panel=OVERLAY,
+        formula="CLOSE = a + b*t over N bars; MID = a+b*(N-1); BAND = MID ± k*std(resid)",
+    ),
+    Indicator(
+        key="hist_vol",
+        label="Historical volatility",
+        category=VOLATILITY,
+        description="Annualised standard deviation of log returns over the window (252 bars/year).",
+        params=(_window(default=20, minimum=2, maximum=250),),
+        outputs=("hv",),
+        formula="HV = std(ln(C_t/C_{t-1}), N) * sqrt(252) * 100",
+    ),
+    Indicator(
+        key="momentum",
+        label="Momentum",
+        category=MOMENTUM,
+        description="Close minus the close N bars ago (a price difference, not a percentage).",
+        params=(_window(default=10, minimum=1, maximum=250),),
+        outputs=("momentum",),
+        formula="MOM = C - C[N]",
+    ),
+    Indicator(
+        key="stoch_rsi",
+        label="Stochastic RSI",
+        category=MOMENTUM,
+        description="The stochastic oscillator applied to RSI instead of price.",
+        params=(
+            Param("window", "RSI period", 14, 2, 100),
+            Param("k_period", "K smoothing", 3, 1, 100),
+            Param("d_period", "D smoothing", 3, 1, 100),
+        ),
+        outputs=("k", "d"),
+        formula="STOCH = 100*(RSI - LLV(RSI,N))/(HHV(RSI,N)-LLV(RSI,N)); K=SMA(STOCH); D=SMA(K)",
+    ),
+    Indicator(
+        key="vortex",
+        label="Vortex",
+        category=TREND,
+        description="Vortex indicator: directional movement normalised by true range.",
+        params=(_window(default=14, minimum=2, maximum=250),),
+        outputs=("vi_plus", "vi_minus"),
+        formula="VI+ = sum(|H-LC|,N)/sum(TR,N); VI- = sum(|L-LC|,N)/sum(TR,N)",
+    ),
+    Indicator(
+        key="kst",
+        label="Know Sure Thing",
+        category=MOMENTUM,
+        description="Weighted sum of four smoothed ROC series with a signal line.",
+        params=(
+            Param("roc1", "ROC 1", 10, 1, 250),
+            Param("roc2", "ROC 2", 15, 1, 250),
+            Param("roc3", "ROC 3", 20, 1, 250),
+            Param("roc4", "ROC 4", 30, 1, 250),
+            Param("sma1", "SMA 1", 10, 1, 250),
+            Param("sma2", "SMA 2", 10, 1, 250),
+            Param("sma3", "SMA 3", 10, 1, 250),
+            Param("sma4", "SMA 4", 15, 1, 250),
+            Param("signal", "Signal", 9, 1, 250),
+        ),
+        outputs=("kst", "signal"),
+        formula="KST = SMA(ROC1)+2*SMA(ROC2)+3*SMA(ROC3)+4*SMA(ROC4); SIGNAL=SMA(KST)",
+    ),
+    Indicator(
+        key="ulcer",
+        label="Ulcer index",
+        category=VOLATILITY,
+        description="Root-mean-square drawdown from the rolling high, in percent.",
+        params=(_window(default=14, minimum=2, maximum=250),),
+        outputs=("ulcer",),
+        formula="DD = C/HHV(C,N)-1; UI = sqrt(mean(DD^2,N))*100",
+    ),
+    Indicator(
+        key="mass_index",
+        label="Mass index",
+        category=VOLATILITY,
+        description="Sum of the high-low range ratio of two EMAs; a reversal-width gauge.",
+        params=(
+            Param("ema", "EMA span", 9, 2, 100),
+            Param("window", "Sum window", 25, 2, 250),
+        ),
+        outputs=("mass",),
+        formula="R = EMA(H-L,9)/EMA(EMA(H-L,9),9); MASS = sum(R,25)",
+    ),
+    Indicator(
+        key="pivot_points",
+        label="Pivot points",
+        category=TREND,
+        description="Classic floor-trader pivots from the previous bar's high, low and close.",
+        params=(),
+        outputs=("p", "r1", "s1", "r2", "s2", "r3", "s3"),
+        panel=OVERLAY,
+        formula="P=(H+L+C)/3; R1=2P-L; S1=2P-H; R2=P+(H-L); S2=P-(H-L); R3=H+2(P-L); S3=L-2(H-P)",
     ),
 )
 

@@ -11,7 +11,7 @@ export interface ChartTab {
 }
 
 const STORAGE_KEY = '{{SECRET_3ptlj4wz}}'
-const MAX_TABS = 12
+const MAX_TABS = 24
 
 let seq = 0
 

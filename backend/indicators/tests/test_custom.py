@@ -102,3 +102,57 @@ def test_duplicate_names_get_distinct_keys():
 def test_panel_must_be_known():
     with pytest.raises(IndicatorError):
         custom.create_custom("Bad panel", "MA(CLOSE,5)", panel="sideways")
+
+
+def test_comparisons_and_if(bars):
+    out = custom.evaluate("IF(CLOSE > 25, 1, 0)", bars)
+    assert out.iloc[0] == 0.0
+    assert out.iloc[-1] == 1.0
+
+
+def test_logic_operators(bars):
+    out = custom.evaluate("CLOSE > 20 AND CLOSE < 30", bars)
+    assert out.iloc[0] == 0.0
+    assert out.sum() > 0
+    out = custom.evaluate("NOT (CLOSE > 20)", bars)
+    assert out.iloc[0] == 1.0
+
+
+def test_variables_and_named_outputs(bars):
+    formula = "FAST = MA(CLOSE,3); SLOW = MA(CLOSE,10); FAST: FAST; SLOW: SLOW"
+    outputs = custom.evaluate_outputs(formula, bars)
+    assert set(outputs) == {"FAST", "SLOW"}
+    assert outputs["FAST"].iloc[-1] > outputs["SLOW"].iloc[-1]
+    assert custom.output_names(formula, "fallback") == ["FAST", "SLOW"]
+
+
+def test_bare_expression_uses_the_default_name(bars):
+    outputs = custom.evaluate_outputs("CLOSE - OPEN", bars, default_name="spread")
+    assert list(outputs) == ["spread"]
+
+
+def test_unknown_variable_is_rejected(bars):
+    with pytest.raises(IndicatorError):
+        custom.evaluate("X + 1", bars)
+
+
+def test_duplicate_assignment_is_rejected(bars):
+    with pytest.raises(IndicatorError):
+        custom.parse("X = 1; X = 2; X")
+
+
+def test_mixing_named_outputs_and_a_bare_expression_is_rejected(bars):
+    with pytest.raises(IndicatorError):
+        custom.parse("A: 1; CLOSE")
+
+
+def test_more_than_four_outputs_is_rejected(bars):
+    with pytest.raises(IndicatorError):
+        custom.parse("A: 1; B: 2; C: 3; D: 4; E: 5")
+
+
+def test_definition_lists_named_outputs(bars):
+    definition = custom.as_definition(
+        {"indicator_key": "custom:dual", "name": "Dual", "formula": "HI: HIGH; LO: LOW"}
+    )
+    assert definition["outputs"] == ["HI", "LO"]

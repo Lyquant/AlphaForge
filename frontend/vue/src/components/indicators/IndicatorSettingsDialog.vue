@@ -75,6 +75,7 @@ function reset() {
     opacity: 1,
     precision: null,
     timeframes: [],
+    interval: '',
     outputColors: {},
   }
 }
@@ -96,6 +97,7 @@ function apply() {
     opacity: Math.min(1, Math.max(0.2, Number(draft.value.opacity) || 1)),
     precision: draft.value.precision === null ? null : Number(draft.value.precision),
     timeframes: [...(draft.value.timeframes || [])],
+    interval: draft.value.interval || '',
     outputColors: { ...(draft.value.outputColors || {}) },
   })
 }
@@ -134,6 +136,13 @@ function apply() {
           <select v-model="draft.panel" class="select-sm">
             <option value="overlay">{{ t('Overlay on price') }}</option>
             <option value="subpanel">{{ t('Own panel') }}</option>
+          </select>
+        </label>
+        <label class="param-cell">
+          <span>{{ t('Timeframe') }}</span>
+          <select v-model="draft.interval" class="select-sm">
+            <option value="">{{ t('Chart timeframe') }}</option>
+            <option v-for="iv in intervals" :key="iv" :value="iv">{{ iv }}</option>
           </select>
         </label>
       </div>
