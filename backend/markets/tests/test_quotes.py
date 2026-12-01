@@ -185,13 +185,15 @@ def test_paper_bars_use_realtime_price(monkeypatch):
     assert bars["600000.SH"].close == pytest.approx(99.0)
 
 
-def test_disabled_feed_returns_no_quotes(client: TestClient):
+def test_disabled_feed_falls_back_to_the_default_data_source(client: TestClient):
     feed = client.post(
         "/api/markets/feeds",
         json={"name": "off", "market": "cn_a", "enabled": False},
     ).json()["feed"]
     quotes.clear_cache()
-    assert quotes.snapshot("cn_a", ["600000.SH"]) == {}
+    resolved = quotes.enabled_feed("cn_a")
+    assert resolved and resolved["provider"] == "broker"
+    assert resolved["is_default"] is True
     assert feed["enabled"] is False
 
 

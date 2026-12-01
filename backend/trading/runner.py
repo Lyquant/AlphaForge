@@ -55,7 +55,11 @@ def account_feed(account: dict) -> dict | None:
 
     market = str(account.get("market") or "cn_a")
     try:
-        return quotes.resolve_feed(market, str(account.get("quote_feed_id") or ""))
+        return quotes.resolve_feed(
+            market,
+            str(account.get("quote_feed_id") or ""),
+            broker_id=str(account.get("broker_id") or ""),
+        )
     except Exception:  # noqa: BLE001 - valuation falls back to the close
         return None
 
@@ -235,10 +239,19 @@ def _place_fill(
         reason="rebalance",
         multiplier=float(multiplier),
         position_effect=str(position_effect or ""),
+        connection_id=str(account.get("broker_id") or ""),
+        execution_environment=str(account.get("environment") or "paper"),
     )
-    from backend.trading.adapters import adapter_for
+    from backend.trading import gateway
 
-    return adapter_for(account).fill(order_id, quantity=quantity, price=price, fee=cost)
+    return gateway.record_fill(
+        order_id,
+        quantity=quantity,
+        price=price,
+        fee=cost,
+        trade_date=day,
+        broker_order_id=order_id,
+    )
 
 
 def step(account_id: str, *, trade_date=None) -> dict:
@@ -259,14 +272,17 @@ def step(account_id: str, *, trade_date=None) -> dict:
         )
         if not locked:
             raise TradingError(f"unknown account '{account_id}'")
+        locked = service.attach_connection(locked) or locked
         return _step_locked(locked, prepared)
 
 
 def _prepare_step(account: dict, trade_date=None) -> dict:
     account_id = account["account_id"]
     instance_id = account.get("instance_id") or ""
-    if account["mode"] != "paper":
-        raise TradingError("only paper accounts can be stepped")
+    if str(account.get("environment") or "paper") != "paper":
+        raise TradingError("only internal paper accounts can be stepped")
+    if not account.get("executable"):
+        raise TradingError("the account's broker connection is not executable")
     if account["status"] != "active":
         raise TradingError(f"account is {account['status']}")
     if not instance_id and not account.get("strategy_id"):
@@ -343,8 +359,10 @@ def _prepare_step(account: dict, trade_date=None) -> dict:
 def _step_locked(account: dict, prepared: dict) -> dict:
     account_id = account["account_id"]
     instance_id = account.get("instance_id") or ""
-    if account["mode"] != "paper":
-        raise TradingError("only paper accounts can be stepped")
+    if str(account.get("environment") or "paper") != "paper":
+        raise TradingError("only internal paper accounts can be stepped")
+    if not account.get("executable"):
+        raise TradingError("the account's broker connection is not executable")
     if account["status"] != "active":
         raise TradingError(f"account is {account['status']}")
     if prepared.get("version") != int(account.get("version") or 0):

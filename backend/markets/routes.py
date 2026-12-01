@@ -278,6 +278,21 @@ def market_tick_coverage(market: str, symbol: str = Query(..., min_length=1)):
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
+@router.get("/{market}/data-source", dependencies=[Depends(require_scope(SCOPE_READ))])
+def market_data_source(market: str):
+    """Which source currently serves this market's quotes and bars."""
+    market_spec = _market(market)
+    from backend.trading import broker_data
+
+    broker = broker_data.capabilities(market_spec.key)
+    return {
+        "market": market_spec.key,
+        "broker": broker,
+        "quotes": "broker" if broker.get("quotes") else "vendor",
+        "bars": "broker" if broker.get("bars") else "vendor",
+    }
+
+
 @router.get("/{market}/coverage", dependencies=[Depends(require_scope(SCOPE_READ))])
 def market_coverage(market: str, interval: str = "1d"):
     market_spec = _market(market)

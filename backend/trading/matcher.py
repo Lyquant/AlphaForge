@@ -141,15 +141,19 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
     preview = service.get_account(account_id)
     if not preview:
         raise MatchError(f"unknown account '{account_id}'")
-    if preview["mode"] != "paper":
-        raise MatchError("only paper accounts can match orders")
+    if str(preview.get("environment") or "paper") != "paper":
+        raise MatchError("only internal paper accounts can match orders")
     if preview["status"] != "active":
         raise MatchError(f"account is {preview['status']}; resume it before matching orders")
     market_hint = preview.get("market") or "cn_a"
     preview_orders = pending_orders(account_id)
     next_bar_map = _next_bar_map(preview_orders, market_hint)
     live = quotes.snapshot_for(
-        quotes.resolve_feed(market_hint, str(preview.get("quote_feed_id") or "")),
+        quotes.resolve_feed(
+            market_hint,
+            str(preview.get("quote_feed_id") or ""),
+            broker_id=str(preview.get("broker_id") or ""),
+        ),
         [str(p["symbol"]) for p in service.list_positions(account_id)],
     )
 
@@ -160,8 +164,9 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
         )
         if not account:
             raise MatchError(f"unknown account '{account_id}'")
-        if account["mode"] != "paper":
-            raise MatchError("only paper accounts can match orders")
+        account = service.attach_connection(account) or account
+        if str(account.get("environment") or "paper") != "paper":
+            raise MatchError("only internal paper accounts can match orders")
         if account["status"] != "active":
             raise MatchError(f"account is {account['status']}; resume it before matching orders")
 
@@ -376,12 +381,15 @@ def match_account(account_id: str, *, trade_date: date | None = None) -> dict:
             elif side == "sell" and current_qty > 0:
                 _locked(bar_date)[symbol] = _locked(bar_date).get(symbol, 0.0) - quantity
 
-            service.fill_order(
+            from backend.trading import gateway
+
+            gateway.record_fill(
                 order["order_id"],
                 quantity=quantity,
                 price=price,
                 fee=fee,
                 trade_date=bar_date,
+                broker_order_id=str(order.get("broker_order_id") or order["order_id"]),
             )
             if instance_id:
                 current = positions.get(order["symbol"])
@@ -500,8 +508,8 @@ def submit_manual_order(
     account = service.get_account(account_id)
     if not account:
         raise MatchError(f"unknown account '{account_id}'")
-    if account["mode"] != "paper":
-        raise MatchError("only paper accounts accept manual orders")
+    if str(account.get("environment") or "paper") != "paper":
+        raise MatchError("only internal paper accounts accept manual orders")
     if account["status"] != "active":
         raise MatchError(f"account is {account['status']}; resume it before ordering")
     if side not in ("buy", "sell"):

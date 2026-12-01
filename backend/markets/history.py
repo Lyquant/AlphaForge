@@ -16,17 +16,13 @@ import os
 import threading
 import time
 import uuid
-from bisect import bisect_right
 from datetime import date, timedelta
 from typing import cast
 
-import pandas as pd
-
 from backend.core import jobs, worker
 from backend.core.db import execute, execute_one, query
-from backend.core.market_db import market_query
 from backend.markets import bars, instruments, spec, store, universes
-from backend.markets.providers import binance, eastmoney, exness, gate, registry
+from backend.markets.providers import binance, eastmoney, registry
 
 logger = logging.getLogger(__name__)
 
@@ -231,12 +227,17 @@ def _symbols(feed: dict, start: date, end: date) -> list[str]:
 
     provider = str(feed["provider"])
     try:
-        if provider == "exness":
-            rows = exness.list_instruments(limit=limit)
-        elif provider == "binance":
-            rows = binance.list_instruments(limit=limit)
+        from backend.markets.providers.bar import bar_provider
+
+        if provider == "broker":
+            from backend.trading import broker_data
+
+            rows = broker_data.list_instruments(
+                market, limit=limit, broker_id=str(feed.get("broker_id") or "")
+            )
         else:
-            rows = eastmoney.list_instruments(market, limit=limit)
+            adapter = bar_provider(provider)
+            rows = adapter.list_instruments(market, limit) if adapter else []
         instruments.upsert_instruments(rows)
         seen = set(resolved)
         for row in rows:
@@ -257,7 +258,18 @@ def _ensure_instrument(feed: dict, symbol: str) -> dict:
         return record
     provider = str(feed["provider"])
     market_spec = spec.get_market(market)
-    if provider == "exness":
+    if provider == "broker":
+        row = {
+            "market": market,
+            "symbol": symbol,
+            "name": symbol,
+            "exchange_id": "",
+            "currency": market_spec.currency,
+            "market_type": "spot",
+            "source": "broker",
+            "meta": {},
+        }
+    elif provider == "exness":
         row = {
             "market": market,
             "symbol": symbol,
@@ -295,28 +307,9 @@ def _ensure_instrument(feed: dict, symbol: str) -> dict:
 
 
 def _daily_factors(market: str, symbol: str, start: date, end: date) -> dict[date, float]:
-    """Adjustment factor per trade date from the daily store of the same market."""
-    key = spec.get_market(market).key
-    if key == "cn_a":
-        rows = market_query(
-            "SELECT trade_date, factor FROM public.daily_bar "
-            "WHERE ts_code=%s AND factor IS NOT NULL AND factor > 0 "
-            "AND trade_date BETWEEN %s AND %s ORDER BY trade_date",
-            (symbol, start, end),
-        )
-    else:
-        rows = query(
-            "SELECT (b.ts AT TIME ZONE 'UTC')::date AS trade_date, b.factor "
-            "FROM market_bars b JOIN market_instruments i ON i.instrument_id = b.instrument_id "
-            "WHERE i.market=%s AND i.symbol=%s AND b.interval='1d' AND b.factor > 0 "
-            "AND b.ts >= %s::date AND b.ts < (%s::date + 1) ORDER BY b.ts",
-            (key, symbol, start, end),
-        )
-    return {
-        row["trade_date"]: float(row["factor"])
-        for row in rows
-        if row.get("trade_date") and row.get("factor")
-    }
+    from backend.markets.providers import adjusted
+
+    return adjusted.daily_factors(market, symbol, start, end)
 
 
 def _fetch_eastmoney_intraday(
@@ -327,55 +320,35 @@ def _fetch_eastmoney_intraday(
     start: date,
     end: date,
 ):
-    """Raw intraday bars adjusted with the daily factor chain of that market."""
-    raw = eastmoney.fetch_intraday(secid, start, end, interval, market)
-    if raw.empty:
-        raise eastmoney.ProviderError(f"eastmoney returned no {interval} bars for {symbol}")
-    factors = _daily_factors(
-        market, symbol, raw["trade_date"].min() - timedelta(days=10), raw["trade_date"].max()
+    from backend.markets.providers import adjusted
+
+    return adjusted.fetch_eastmoney_intraday(
+        market, symbol, secid, interval, start, end, factor_fn=_daily_factors
     )
-    days = sorted(factors)
-
-    def factor_for(day: date) -> float:
-        if not days:
-            return 1.0
-        position = bisect_right(days, day) - 1
-        return factors[days[position if position >= 0 else 0]]
-
-    factor = raw["trade_date"].map(factor_for)
-    frame = pd.DataFrame(index=raw.index)
-    frame["factor"] = factor
-    for column in ("open", "high", "low", "close"):
-        frame[column] = raw[column]
-        frame[f"adj_{column}"] = raw[column] * factor
-    frame["adjusted_close"] = raw["close"] * factor
-    frame["volume"] = raw["volume"]
-    frame["amount"] = raw["amount"] * factor
-    frame["pre_close"] = frame["adjusted_close"].shift(1)
-    frame["pct_chg"] = (frame["adjusted_close"] / frame["pre_close"] - 1.0) * 100.0
-    return frame
 
 
 def _fetch_frame(feed: dict, symbol: str, start: date, end: date):
     _ensure_instrument(feed, symbol)
     market = str(feed["market"])
-    provider = str(feed["provider"])
-    if provider == "exness":
-        return exness.fetch_daily(symbol, start, end, interval=str(feed["interval"]))
-    if provider == "binance":
-        return binance.fetch_daily(symbol, start, end, interval=str(feed["interval"]))
-    if provider == "gate":
-        return gate.fetch_daily(symbol, start, end, interval=str(feed["interval"]))
+    provider_key = str(feed["provider"])
+    from backend.markets.providers.bar import bar_provider
+    from backend.markets.providers.base import BarRequest
+
+    provider = bar_provider(provider_key)
+    if provider is None:
+        raise HistoryError(f"no bar provider registered for '{provider_key}'")
     record = instruments.get_instrument(market, symbol) or {}
-    secid = eastmoney.secid_for(
-        market,
-        symbol,
-        exchange_id=str(record.get("exchange_id") or ""),
-        meta=record.get("meta") or {},
+    return provider.fetch_bars(
+        BarRequest(
+            market=market,
+            symbol=symbol,
+            start=start,
+            end=end,
+            interval=str(feed.get("interval") or "1d"),
+            exchange_id=str(record.get("exchange_id") or ""),
+            meta={**(record.get("meta") or {}), "broker_id": str(feed.get("broker_id") or "")},
+        )
     )
-    if str(feed.get("interval") or "1d") != "1d":
-        return _fetch_eastmoney_intraday(market, symbol, secid, str(feed["interval"]), start, end)
-    return eastmoney.fetch_daily(secid, start, end)
 
 
 def enqueue(feed_id: str, *, start: date | None = None, end: date | None = None) -> dict:
@@ -389,7 +362,24 @@ def enqueue(feed_id: str, *, start: date | None = None, end: date | None = None)
     end = end or date.today()
     start = start or (end - timedelta(days=int(feed["lookback_days"])))
 
-    if market == "cn_a":
+    try:
+        from backend.trading import broker_data
+
+        source = broker_data.bar_source(market, str(feed.get("interval") or "1d"))
+    except Exception:  # noqa: BLE001 - broker tables are optional
+        source = None
+    if (
+        source
+        and source.get("is_default")
+        and market == "cn_a"
+        and str(feed.get("interval") or "1d") == "1d"
+    ):
+        source = None
+    if source:
+        feed = {**feed, **source}
+        provider = str(source["provider"])
+
+    if market == "cn_a" and provider != "broker":
         from backend.datafeed import sync as datafeed_sync
 
         datasets = ["daily", "adj_factor"]
@@ -418,6 +408,7 @@ def enqueue(feed_id: str, *, start: date | None = None, end: date | None = None)
             "provider": provider,
             "symbols": symbols,
             "interval": str(feed["interval"]),
+            "broker_id": str(feed.get("broker_id") or ""),
         },
         priority=200,
     )
@@ -436,7 +427,15 @@ def enqueue_symbols(
     market_spec = spec.get_market(market)
     key = market_spec.key
     interval = spec.check_interval(key, interval)
-    if key == "cn_a" and interval == "1d":
+    try:
+        from backend.trading import broker_data
+
+        source = broker_data.bar_source(key, interval)
+    except Exception:  # noqa: BLE001 - broker tables are optional
+        source = None
+    if source and source.get("is_default") and key == "cn_a" and interval == "1d":
+        source = None
+    if key == "cn_a" and interval == "1d" and source is None:
         raise HistoryError("A-share daily history is maintained by the Data module")
     clean = [spec.normalize_symbol(key, symbol) for symbol in symbols if str(symbol).strip()]
     if not clean:
@@ -452,7 +451,9 @@ def enqueue_symbols(
     provider = str(
         feed.get("provider") or (market_spec.providers[0] if market_spec.providers else "")
     )
-    if key == "cn_a":
+    if source:
+        provider = str(source["provider"])
+    elif key == "cn_a":
         provider = "eastmoney"
     if not provider:
         raise HistoryError(f"no history provider for market '{key}'")
@@ -472,6 +473,7 @@ def enqueue_symbols(
                 "provider": provider,
                 "symbols": clean,
                 "interval": interval,
+                "broker_id": str((source or {}).get("broker_id") or ""),
             },
             priority=60,
             dedupe_key=dedupe,
@@ -529,11 +531,16 @@ def run_claimed(job: dict, ctx: jobs.JobContext) -> None:
             "provider": provider,
             "interval": str(params.get("interval") or "1d"),
             "symbols": "",
+            "broker_id": str(params.get("broker_id") or ""),
         }
     else:
         requested = params.get("interval")
         if requested and str(requested) != str(feed.get("interval") or "1d"):
             feed = {**feed, "interval": str(requested)}
+        if params.get("provider"):
+            feed = {**feed, "provider": str(params["provider"])}
+        if params.get("broker_id"):
+            feed = {**feed, "broker_id": str(params.get("broker_id"))}
     written = 0
     failed = 0
     error = ""

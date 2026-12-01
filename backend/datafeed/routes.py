@@ -139,8 +139,18 @@ def list_datasets():
 
 @router.get("/sources", dependencies=[Depends(require_scope(SCOPE_READ))])
 def list_sources():
-    """Status of every registered upstream source."""
-    return {"sources": provider_status(), "chain": resolve_provider_chain()}
+    """Status of every registered upstream source, across both planes."""
+    from backend.markets.providers import bar
+
+    return {
+        "sources": provider_status(),
+        "chain": resolve_provider_chain(),
+        "planes": {
+            "dataset": provider_status(),
+            "bars": bar.provider_status(),
+        },
+        "market_providers": bar.provider_status(),
+    }
 
 
 @router.get("/runs", dependencies=[Depends(require_scope(SCOPE_READ))])

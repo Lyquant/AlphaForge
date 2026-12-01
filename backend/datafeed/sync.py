@@ -304,35 +304,59 @@ def sync_index_daily(provider, start: str, end: str, code: str) -> int:
 # ── Orchestration ────────────────────────────────────────────────────
 
 
-def _run_dataset(dataset: str, provider, mode: str, start: str | None, end: str | None) -> int:
+def _sync_daily_dataset(provider, mode: str, start: str | None, end: str | None) -> int:
     from backend.datafeed.config import get_data_setting
 
-    if dataset == "daily":
-        symbols = known_symbols()
-        watermark = _watermark("daily")
-        if mode == "full":
-            fetch_start = start or "2016-09-19"
-        elif watermark is not None:
-            overlap = int(get_data_setting("sync.overlap_days", 30))
-            fetch_start = (watermark - dt.timedelta(days=overlap)).isoformat()
-        else:
-            fetch_start = start or "2016-09-19"
-        fetch_end = end or dt.date.today().isoformat()
-        return sync_daily(provider, fetch_start, fetch_end, symbols)
-    if dataset == "stock_basic":
-        return sync_stock_basic(provider)
-    if dataset == "namechange":
-        return sync_namechange(provider)
-    if dataset == "trade_cal":
-        fetch_start = start or (dt.date.today() - dt.timedelta(days=365)).isoformat()
-        fetch_end = end or dt.date.today().isoformat()
-        return sync_trade_cal(provider, fetch_start, fetch_end)
-    if dataset == "index_daily":
-        code = get_data_setting("market.benchmark", "000300.SH")
-        fetch_start = start or (dt.date.today() - dt.timedelta(days=365)).isoformat()
-        fetch_end = end or dt.date.today().isoformat()
-        return sync_index_daily(provider, fetch_start, fetch_end, code)
-    raise ValueError(f"dataset '{dataset}' has no sync implementation")
+    symbols = known_symbols()
+    watermark = _watermark("daily")
+    if mode == "full":
+        fetch_start = start or "2016-09-19"
+    elif watermark is not None:
+        overlap = int(get_data_setting("sync.overlap_days", 30))
+        fetch_start = (watermark - dt.timedelta(days=overlap)).isoformat()
+    else:
+        fetch_start = start or "2016-09-19"
+    fetch_end = end or dt.date.today().isoformat()
+    return sync_daily(provider, fetch_start, fetch_end, symbols)
+
+
+def _sync_stock_basic_dataset(provider, mode: str, start: str | None, end: str | None) -> int:
+    return sync_stock_basic(provider)
+
+
+def _sync_namechange_dataset(provider, mode: str, start: str | None, end: str | None) -> int:
+    return sync_namechange(provider)
+
+
+def _sync_trade_cal_dataset(provider, mode: str, start: str | None, end: str | None) -> int:
+    fetch_start = start or (dt.date.today() - dt.timedelta(days=365)).isoformat()
+    fetch_end = end or dt.date.today().isoformat()
+    return sync_trade_cal(provider, fetch_start, fetch_end)
+
+
+def _sync_index_daily_dataset(provider, mode: str, start: str | None, end: str | None) -> int:
+    from backend.datafeed.config import get_data_setting
+
+    code = get_data_setting("market.benchmark", "000300.SH")
+    fetch_start = start or (dt.date.today() - dt.timedelta(days=365)).isoformat()
+    fetch_end = end or dt.date.today().isoformat()
+    return sync_index_daily(provider, fetch_start, fetch_end, code)
+
+
+DATASET_SYNCERS = {
+    "daily": _sync_daily_dataset,
+    "stock_basic": _sync_stock_basic_dataset,
+    "namechange": _sync_namechange_dataset,
+    "trade_cal": _sync_trade_cal_dataset,
+    "index_daily": _sync_index_daily_dataset,
+}
+
+
+def _run_dataset(dataset: str, provider, mode: str, start: str | None, end: str | None) -> int:
+    handler = DATASET_SYNCERS.get(dataset)
+    if handler is None:
+        raise ValueError(f"dataset '{dataset}' has no sync implementation")
+    return handler(provider, mode, start, end)
 
 
 def run_sync(
@@ -420,11 +444,20 @@ def run_sync(
     )
     if error and computed == 0:
         status = "failed"
+    from backend.datafeed import completeness
+
+    gaps = completeness.adjusted_gaps(days=30)
+    if gaps.get("gaps"):
+        jobs.log_job(
+            job_id,
+            f"daily completeness: {len(gaps['gaps'])} under-filled day(s)",
+        )
     store.record_run(
         f"data-sync-{dt.datetime.now(dt.UTC).strftime('%Y%m%d-%H%M')}",
         computed,
         source_chain[0] if source_chain else "",
-        f"datasets={len(datasets)} ok={computed} skipped={skipped}",
+        f"datasets={len(datasets)} ok={computed} skipped={skipped} "
+        f"daily_gaps={gaps.get('gap_count', 0)}",
     )
     logger.info("data sync finished: %d ok, %d skipped", computed, skipped)
     return status
@@ -491,6 +524,7 @@ def _sync_worker(
 
 
 __all__ = [
+    "DATASET_SYNCERS",
     "dataset_state",
     "enqueue_sync",
     "finish_run",

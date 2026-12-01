@@ -9,7 +9,7 @@ touched five modules in one day). The tuples below are now the single source:
 
 This registry stays declarative and imports no provider module, so
 ``markets.spec`` can read it without a cycle. Credential *values* never live
-here — only the environment variable names (see also trading/brokers.py,
+here — only the environment variable names (see also trading/brokers/,
 which registers execution-only brokers).
 
 The two feed tables stay separate by design: ``history_feeds`` (queued,

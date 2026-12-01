@@ -123,7 +123,7 @@ PostgreSQL-only scale:
 | Run deployment | `POST /api/backtest/runs/{id}/deploy`, `backtest/routes.py` | One-click paper deployment of a completed run: pins its `source_version`, carries its sweep overrides, creates the instance (and binds a paper account when one is supplied) without editing the strategy source. |
 | Order lifecycle | `trade_order_intents`, `trade_orders`, `trade_fills`, `strategy_positions` | intent → pending → partial/filled/cancelled; account and strategy positions are separate. |
 | Paper matching | `trading/matcher.py`, `/api/trading/accounts/{id}/match` | Pending orders fill on the next bar's open, with limits, participation caps, reservations and expiry. |
-| Plan modes | `notify_only / paper / paper_pending` | `paper_pending` submits orders for the matcher instead of filling inside the request. |
+| Plan modes | `notify_only / paper / paper_pending / live_pending` | `paper_pending` submits orders for the matcher instead of filling inside the request; `live_pending` is reserved for an installed live adapter and is validated against the account's derived mode. |
 | Indicator versions | `custom_indicator_versions`, `custom.py` | Every formula update appends a version; alerts bind to the version at creation. |
 | Templates | `strategies/templates.py`, `GET /api/strategy/templates` | Momentum, reversal, MA cross, breakout, RSI. |
 | Authoring contract | `strategies/contracts.py`, `GET /api/strategy/contract` | Machine-readable API surface; the editor renders it. |
@@ -131,7 +131,7 @@ PostgreSQL-only scale:
 | Equity snapshots | `strategy_equity_snapshots`, `trading/snapshots.py` | One row per paper step; `GET /api/trading/accounts/{id}/equity`. |
 | Rebalance plans | `rebalance_plans`, `rebalance_plan_orders`, `trading/plans.py` | `planned → approved → executed`; per-order rows track filled/skipped/notified. |
 | Portfolio plans | `portfolio_plans`, `portfolio_plan_legs`, `trading/portfolio_plans.py` | One header, one account-level plan per leg; approval and best-effort execution. |
-| Broker adapters | `trading/adapters.py` | `BrokerAdapter` boundary; paper implemented, live must be written explicitly. |
+| Broker adapters | `trading/brokers/` + `trading/gateway.py` | Explicit `BrokerAdapter` registry (paper/exness today, planned venues listed); gateway translates venue DTOs into the local ledger; live adapters must be written explicitly. |
 | Position reservations | `position_reservations`, `trading/reservations.py` | Reserved shares are never sold by a paper step. |
 | Indicator signal alerts | `indicator_alerts`, `indicator_alert_events`, `indicators/alerts.py` | Version-bound single-symbol or universe alerts; 1–4 AND/OR conditions; scheduler and in-app notifications. |
 | User Python scripts | `python_scripts`, `script_runs`, `script_alerts`, `backend/runtime/` | Sandboxed indicator and strategy scripts with versions, validation, activation, backtests and per-run alerts; process isolation by default, optional bubblewrap. |
@@ -533,6 +533,11 @@ share one definition.
   dataset sync. Configured in Settings → Data / Data module under
   “Historical data”. Backtests read only the resulting `daily_bar` /
   `market_bars`; they never read quote feeds.
+- `providers/base.py` + `providers/bar.py` — the canonical `BarProvider`
+  protocol (`fetch_bars(BarRequest)`, `list_instruments`) and its wrappers.
+  `markets/history.py` no longer branches on provider keys; adding a provider
+  is one wrapper plus one registry row. `providers/adjusted.py` holds the
+  Eastmoney intraday factor-chain adjustment so the HTTP client stays DB-free.
 - `providers/binance.py` — crypto spot daily bars and 24h quotes from
   `data-api.binance.vision` (the main `api.binance.com` host is blocked from
   this network, the public market-data host is not). Symbols map between
@@ -600,6 +605,10 @@ takes the rest once the token allows it.
 - A sync writes the mirror layer (TuShare-shaped raw tables) and derives the
   adjusted layer (`daily_bar`) in the same run, so the factor engine and the
   `.bin` exporter keep working unchanged.
+- `DATASET_SYNCERS` maps a dataset name to its sync function, so adding a
+  dataset does not grow an `if` chain. `completeness.py` compares each day's
+  symbol count with the trailing median; `/api/data/health` and the sync-run
+  note report under-filled days.
 - Jobs reuse `backend/core/jobs.py` (claim, `worker_id` fencing, heartbeat,
   reaper, cancel) with `job_type='sync'` — the same table as the compute jobs.
 - The scheduler is AlphaForge's own thread (`schedule.time`, default 18:20);
@@ -1138,9 +1147,14 @@ of work, not a configuration flag.
   instances, pending approvals, approved/executing plans, pending orders,
   failed portfolio plans) and a 20-row instance snapshot, without fanning out
   quote requests. The Trading UI lands on Operations (the fleet view); its
-  Paper/Live switch filters accounts, instances, orders and plans. Live is
-  visible but locked: no broker adapter exists, and creating a live account is
-  rejected with an explicit error. Accounts is administration. Instance rows
+  Paper/Live switch filters accounts, instances, orders and plans. The mode is
+  **derived from the account's broker connection**, never stored on the
+  account: `broker_accounts.environment` is one of `paper` / `demo` / `live`
+  and `trade_accounts_view` projects it to `mode` (`paper` for paper/demo,
+  `live` for live). A live/demo account can be configured before an adapter is
+  installed; it is marked non-executable until `adapter_key` resolves to an
+  installed adapter and the environment is verified. Accounts is
+  administration. Instance rows
   open a Trading instance detail (Overview / Plans / Orders / Positions /
   Activity); Plans and Orders are also global cross-instance views, with
   `instance_id` filters on `/api/trading/plans|orders|audit`. `trade_audit`
@@ -1159,8 +1173,8 @@ of work, not a configuration flag.
   `get_position` and `data.current()` share one price universe and match the
   backtest; execution still uses raw prices. `g` and child state do not persist
   between steps. Fills use `COALESCE(raw_close, close)` — a broker quotes raw
-  prices, the adjusted series is research-only. Guardrails: paper
-  mode only, account must be `active`, `max_order_value` per order,
+  prices, the adjusted series is research-only. Guardrails: internal paper
+  environment only, account must be `active`, `max_order_value` per order,
   `max_positions`, T+1 sell locks (same-day buys are not sellable), and every
   decision (fill or skip, with reason) goes to `trade_audit`.
   `scripts/run_trader.py` drives due running instances from a
@@ -1174,10 +1188,32 @@ of work, not a configuration flag.
   `GET /api/trading/accounts/{id}/statement.csv` exports trades and cash flows.
   `account_snapshot()` reports realized (replayed from fills), unrealized,
   total P&L and net-deposit-adjusted return.
-- `adapters.py` defines the execution boundary: `PaperAdapter` fills through
-  the order/fill tables; `adapter_for(account)` raises for live/third-party
-  brokers because no live adapter is installed. `describe_broker()` reports
-  capabilities without ever exposing a credential.
+- `brokers/` is the execution plugin layer. `base.py` defines the
+  `BrokerAdapter` protocol and canonical DTOs (`BrokerOrderRequest`,
+  `BrokerOrder`, `BrokerFill`, `BrokerAccount`, `BrokerPosition`) plus an error
+  taxonomy (`BrokerRejected` / `BrokerUnknownState` / …). `registry.py` is the
+  explicit supported list (`available` / `data_only` / `planned`); a planned
+  provider cannot be connected. `default.py` (Eastmoney/Binance data + internal paper fills), `paper.py` and
+  `exness.py` are the first implementations; a live broker adds one module and
+  one registry row.
+  `adapters.py` is a compatibility facade.
+- **A configured broker is also the preferred market-data source.** When a
+  real connection has `quotes` / `bars` capability and `use_for_data` is on, it
+  becomes the market's quote/bar source ahead of the vendor feeds. The shared
+  `Eastmoney (default)` connection (`is_default`, public endpoint, optional
+  `EASTMONEY_API_KEY`, data-only)
+  fills the gap when no real broker and no explicit quote feed is configured;
+  it is seeded at startup, can be deleted (the deletion is remembered in `system_settings`) and restored from Accounts with **Restore default data source**. `trading/broker_data.py` owns
+  this resolution; accounts prefer their own broker, then an explicitly bound
+  quote feed, then the market default. `broker_accounts.use_for_data` /
+  `data_priority` control precedence. A-share daily bars still come from the
+  Data module unless a real (non-default) broker with bar capability exists.
+- `gateway.py` is the only place adapter DTOs are written to
+  `trade_orders`/`trade_fills`; it owns the client order id and the
+  unknown-state rule (query, never retry). `connections.py` owns
+  `broker_accounts` config only. `reconcile.py` compares a venue snapshot with
+  the local mirror and writes `reconcile_mismatch` / `reconcile_applied` audit
+  rows; the paper adapter reconciles against itself.
 - `portfolio_plans.py` groups account-level plans under one header. Approval
   and execution are best-effort across legs (cross-account execution is not
   atomic) and each leg records its own status/error.
@@ -1220,14 +1256,22 @@ of work, not a configuration flag.
   bars, then expires. Buys that cannot all be funded are scaled by one common
   factor instead of starving the names later in the list, and a holding past its
   `stock_basic.delist_date` is closed at its last close (run warnings say so).
-- `brokers.py` holds the broker/exchange connections configured from
+- `connections.py` holds the broker/exchange connections configured from
   **Settings → Accounts** (QuantDinger's Accounts concept). **Secrets are never
-  stored**: a connection records only the environment variable name that holds
-  its key (`credential_env`), so the database and git stay clean and rotating a
-  key needs no redeploy. `check()` reports configuration completeness and says
-  plainly that no live adapter is installed — a configured broker must never
-  look like a working one. A startup seed creates the internal `Paper`
-  connection.
+  stored**: a connection records only the environment variable names that hold
+  its keys (`credential_env`), so the database and git stay clean and rotating
+  a key needs no redeploy. A connection owns one immutable `environment`
+  (`paper` / `demo` / `live`) and one registered provider; `check()` probes the
+  adapter and reports data and trading capability separately. A startup seed
+  creates one shared `Eastmoney (default)` connection (`is_default`, public
+  Eastmoney/Binance data, internal paper fills); every paper account references
+  it, while a real broker connection is 1:1 with its local account. The
+  account's paper/live mode is derived from the connection. A connection used by an account cannot change its
+  venue/environment or be deleted; an account with positions/fills cannot be
+  re-pointed. Plans, orders and fills snapshot `connection_id` and
+  `execution_environment` so history does not change when a connection does.
+  `POST /api/trading/accounts/{id}/reconcile|sync` expose reconciliation and
+  fill import; `/api/trading/broker-providers` exposes the registry.
 
 
 ### Route order (critical)

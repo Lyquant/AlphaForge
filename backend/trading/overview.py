@@ -24,23 +24,28 @@ def snapshot() -> dict:
     feeds = {
         str(account["account_id"]): str(account.get("quote_feed_id") or "") for account in accounts
     }
-    by_feed: dict[tuple[str, str], set[str]] = defaultdict(set)
+    brokers = {
+        str(account["account_id"]): str(account.get("broker_id") or "") for account in accounts
+    }
+    by_feed: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     for row in rows:
         account_id = str(row["account_id"])
         market = str(row.get("market") or "cn_a")
         positions[account_id].append(row)
-        by_feed[(market, feeds.get(account_id, ""))].add(str(row["symbol"]))
+        by_feed[(market, feeds.get(account_id, ""), brokers.get(account_id, ""))].add(
+            str(row["symbol"])
+        )
 
-    live: dict[tuple[str, str], dict] = {}
+    live: dict[tuple[str, str, str], dict] = {}
     marks: dict[str, dict] = {}
-    for (market, feed_id), symbols in by_feed.items():
+    for (market, feed_id, broker_id), symbols in by_feed.items():
         codes = sorted(symbols)
         try:
-            live[(market, feed_id)] = quotes.snapshot_for(
-                quotes.resolve_feed(market, feed_id), codes
+            live[(market, feed_id, broker_id)] = quotes.snapshot_for(
+                quotes.resolve_feed(market, feed_id, broker_id=broker_id), codes
             )
         except Exception:  # noqa: BLE001 - valuation falls back to the close
-            live[(market, feed_id)] = {}
+            live[(market, feed_id, broker_id)] = {}
         try:
             day = market_bars.latest_bar_date(market)
             marks[market] = market_bars.raw_bars(market, day, codes)
@@ -58,7 +63,10 @@ def snapshot() -> dict:
         ruleset = execution.ruleset_for(account, list(held))
         prices: dict[str, float] = {}
         for symbol, row in held.items():
-            quote = (live.get((market, feeds.get(account_id, ""))) or {}).get(symbol) or {}
+            quote = (
+                live.get((market, feeds.get(account_id, ""), brokers.get(account_id, "")))
+                or {}
+            ).get(symbol) or {}
             price = quote.get("price")
             if price is None or float(price) <= 0:
                 bar = (marks.get(market) or {}).get(symbol)
@@ -126,14 +134,14 @@ def snapshot() -> dict:
 def fleet(mode: str = "") -> dict:
     """Fleet counts for the Trading Operations page (no quote fan-out)."""
     accounts = query(
-        "SELECT count(*) AS n, COALESCE(SUM(cash), 0) AS cash FROM trade_accounts "
+        "SELECT count(*) AS n, COALESCE(SUM(cash), 0) AS cash FROM trade_accounts_view "
         "WHERE (%s = '' OR mode = %s)",
         (mode, mode),
     )
     account_row = accounts[0] if accounts else {"n": 0, "cash": 0}
     status_rows = query(
         "SELECT i.status, count(*) AS n FROM strategy_instances i "
-        "LEFT JOIN trade_accounts a ON a.account_id=i.account_id "
+        "LEFT JOIN trade_accounts_view a ON a.account_id=i.account_id "
         "WHERE (%s = '' OR a.mode = %s OR ((i.account_id = '' OR a.account_id IS NULL) AND %s = 'paper')) "
         "GROUP BY i.status",
         (mode, mode, mode),
@@ -141,26 +149,26 @@ def fleet(mode: str = "") -> dict:
     by_status = {str(row["status"]): int(row["n"]) for row in status_rows}
     due_row = query(
         "SELECT count(*) AS n FROM strategy_instances i "
-        "LEFT JOIN trade_accounts a ON a.account_id=i.account_id "
+        "LEFT JOIN trade_accounts_view a ON a.account_id=i.account_id "
         "WHERE i.status='running' AND i.next_run_at IS NOT NULL AND i.next_run_at <= NOW() "
         "AND (%s = '' OR a.mode = %s OR ((i.account_id = '' OR a.account_id IS NULL) AND %s = 'paper'))",
         (mode, mode, mode),
     )
     unassigned_row = query(
         "SELECT count(*) AS n FROM strategy_instances i "
-        "LEFT JOIN trade_accounts a ON a.account_id=i.account_id "
+        "LEFT JOIN trade_accounts_view a ON a.account_id=i.account_id "
         "WHERE i.status='running' AND (i.account_id='' OR a.account_id IS NULL) AND (%s = '' OR %s = 'paper')",
         (mode, mode),
     )
     order_row = query(
         "SELECT count(*) AS n FROM trade_orders o "
-        "JOIN trade_accounts a ON a.account_id=o.account_id "
+        "JOIN trade_accounts_view a ON a.account_id=o.account_id "
         "WHERE o.status IN ('pending','partial') AND (%s = '' OR a.mode = %s)",
         (mode, mode),
     )
     plan_rows = query(
         "SELECT p.status, count(*) AS n FROM rebalance_plans p "
-        "JOIN trade_accounts a ON a.account_id=p.account_id "
+        "JOIN trade_accounts_view a ON a.account_id=p.account_id "
         "WHERE p.status IN ('planned','approved','executing') AND (%s = '' OR a.mode = %s) "
         "GROUP BY p.status",
         (mode, mode),
@@ -170,7 +178,7 @@ def fleet(mode: str = "") -> dict:
         "SELECT count(*) AS n FROM portfolio_plans p WHERE p.status='failed' AND ("
         "%s = '' OR EXISTS ("
         "  SELECT 1 FROM portfolio_plan_legs l "
-        "  JOIN trade_accounts a ON a.account_id=l.account_id "
+        "  JOIN trade_accounts_view a ON a.account_id=l.account_id "
         "  WHERE l.portfolio_plan_id=p.portfolio_plan_id AND a.mode=%s"
         "))",
         (mode, mode),
@@ -179,14 +187,14 @@ def fleet(mode: str = "") -> dict:
 
     recent_activity = query(
         "SELECT a.id, a.account_id, a.instance_id, a.action, a.symbol, a.detail, a.created_at "
-        "FROM trade_audit a LEFT JOIN trade_accounts acc ON acc.account_id=a.account_id "
+        "FROM trade_audit a LEFT JOIN trade_accounts_view acc ON acc.account_id=a.account_id "
         "WHERE (%s = '' OR acc.mode = %s) ORDER BY a.id DESC LIMIT 8",
         (mode, mode),
     )
     recent_plans = query(
         "SELECT p.plan_id, p.account_id, p.strategy_id, p.status, p.execution_mode, "
         "       p.trade_date, p.created_at, a.name AS account_name "
-        "FROM rebalance_plans p JOIN trade_accounts a ON a.account_id=p.account_id "
+        "FROM rebalance_plans p JOIN trade_accounts_view a ON a.account_id=p.account_id "
         "WHERE (%s = '' OR a.mode = %s) "
         "ORDER BY p.created_at DESC LIMIT 5",
         (mode, mode),
@@ -196,7 +204,7 @@ def fleet(mode: str = "") -> dict:
         "       i.execution_mode, i.status, i.account_id, i.last_run_at, i.next_run_at, "
         "       a.name AS account_name, s.strategy_name "
         "FROM strategy_instances i "
-        "LEFT JOIN trade_accounts a ON a.account_id=i.account_id "
+        "LEFT JOIN trade_accounts_view a ON a.account_id=i.account_id "
         "LEFT JOIN strategies s ON s.strategy_id=i.source_id "
         "WHERE (%s = '' OR a.mode = %s OR ((i.account_id = '' OR a.account_id IS NULL) AND %s = 'paper')) "
         "ORDER BY CASE i.status WHEN 'running' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, "

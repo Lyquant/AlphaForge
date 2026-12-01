@@ -19,6 +19,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -63,6 +64,9 @@ class ProviderError(RuntimeError):
 
 
 def _get(url: str, params: dict, timeout: int = TIMEOUT, retries: int = RETRIES) -> dict:
+    api_key = os.environ.get("EASTMONEY_API_KEY", "").strip()
+    if api_key:
+        params = {**params, "apikey": api_key}
     query = urllib.parse.urlencode(params)
     request = urllib.request.Request(f"{url}?{query}", headers={"User-Agent": USER_AGENT})
     last: Exception | None = None

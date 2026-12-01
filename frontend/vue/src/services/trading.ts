@@ -4,8 +4,14 @@ export interface TradeAccount {
   account_id: string
   name: string
   mode: string
+  environment: string
   broker: string
   broker_id: string
+  connection_id: string
+  connection_name: string
+  connection_status: string
+  ledger_source: string
+  executable: boolean
   quote_feed_id: string
   market: string
   instance_id: string
@@ -82,7 +88,7 @@ export const tradingApi = {
     initial_cash?: number
     strategy_id?: string
     instance_id?: string
-    broker_id?: string
+    connection_id?: string
     quote_feed_id?: string
     max_order_value?: number
     max_positions?: number
@@ -90,6 +96,10 @@ export const tradingApi = {
   updateAccount: (id: string, body: Record<string, unknown>) =>
     api.patch(`/trading/accounts/${encodeURIComponent(id)}`, body),
   removeAccount: (id: string) => api.delete(`/trading/accounts/${encodeURIComponent(id)}`),
+  reconcile: (id: string, apply = true) =>
+    api.post(`/trading/accounts/${encodeURIComponent(id)}/reconcile`, null, { params: { apply } }),
+  syncFills: (id: string) =>
+    api.post(`/trading/accounts/${encodeURIComponent(id)}/sync`, null),
   adjustCash: (id: string, amount: number, note = '') =>
     api.post(`/trading/accounts/${encodeURIComponent(id)}/cash`, { amount, note }),
   statement: (id: string) =>

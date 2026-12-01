@@ -18,7 +18,7 @@ from backend.markets.errors import MarketDataError
 from backend.strategies import service as strategy_service
 from backend.trading import execution, reservations, service, snapshots
 
-MODES = ("notify_only", "paper", "paper_pending")
+MODES = ("notify_only", "paper", "paper_pending", "live_pending")
 
 
 class PlanError(ValueError):
@@ -105,8 +105,11 @@ def create(
     account = service.get_account(account_id)
     if not account:
         raise PlanError(f"unknown account '{account_id}'")
-    if account["mode"] != "paper":
-        raise PlanError("only paper accounts can create plans")
+    if not account.get("executable"):
+        raise PlanError(
+            f"account '{account_id}' is not executable: "
+            f"{account.get('connection_status') or 'no broker connection'}"
+        )
     if account["status"] != "active":
         raise PlanError(f"account is {account['status']}; resume it before planning")
     instance_id = account.get("instance_id") or ""
@@ -114,6 +117,16 @@ def create(
         raise PlanError("the account has no strategy or instance attached")
     if execution_mode not in MODES:
         raise PlanError(f"execution_mode must be one of {list(MODES)}")
+    environment = str(account.get("environment") or "paper")
+    allowed_modes = (
+        ("notify_only", "paper", "paper_pending")
+        if environment == "paper"
+        else ("notify_only", "live_pending")
+    )
+    if execution_mode not in allowed_modes:
+        raise PlanError(
+            f"execution_mode for a {environment} account must be one of {list(allowed_modes)}"
+        )
     if instance_id:
         from backend.strategies import instances as instances_service
 
@@ -191,8 +204,8 @@ def create(
     execute(
         "INSERT INTO rebalance_plans "
         "(plan_id, account_id, strategy_id, instance_id, execution_mode, trade_date, "
-        "target, orders, note) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "target, orders, note, connection_id, execution_environment) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             plan_id,
             account_id,
@@ -203,6 +216,8 @@ def create(
             Jsonb(target),
             Jsonb(orders),
             note,
+            str(account.get("broker_id") or ""),
+            str(account.get("environment") or "paper"),
         ),
     )
     for seq, order in enumerate(orders):
@@ -386,10 +401,21 @@ def _execute_stored_orders(account: dict, plan: dict) -> dict:
             reason="plan",
             multiplier=float(order.get("multiplier") or 1.0),
             position_effect=str(order.get("position_effect") or ""),
+            connection_id=str(plan.get("connection_id") or account.get("broker_id") or ""),
+            execution_environment=str(
+                plan.get("execution_environment") or account.get("environment") or "paper"
+            ),
         )
-        from backend.trading.adapters import adapter_for
+        from backend.trading import gateway
 
-        adapter_for(account).fill(order_id, quantity=quantity, price=price, fee=fee)
+        gateway.record_fill(
+            order_id,
+            quantity=quantity,
+            price=price,
+            fee=fee,
+            trade_date=day,
+            broker_order_id=order_id,
+        )
         execute(
             "UPDATE rebalance_plan_orders SET status='filled', order_id=%s, "
             "actual_quantity=%s, actual_price=%s, updated_at=NOW() "
@@ -487,6 +513,10 @@ def _submit_stored_orders(account: dict, plan: dict) -> list[dict]:
             reason="plan",
             multiplier=float(order.get("multiplier") or 1.0),
             position_effect=str(order.get("position_effect") or ""),
+            connection_id=str(plan.get("connection_id") or account.get("broker_id") or ""),
+            execution_environment=str(
+                plan.get("execution_environment") or account.get("environment") or "paper"
+            ),
         )
         execute(
             "UPDATE rebalance_plan_orders SET status='submitted', order_id=%s, "
@@ -524,16 +554,44 @@ def execute_plan(plan_id: str) -> dict:
         )
         if not account:
             raise PlanError(f"unknown account '{claimed['account_id']}'")
+        account = service.attach_connection(account) or account
         if account["status"] != "active":
             raise PlanError(f"account is {account['status']}; resume it before executing plans")
+        if str(claimed.get("connection_id") or "") and str(
+            claimed.get("connection_id")
+        ) != str(account.get("broker_id") or ""):
+            raise PlanError(
+                "the account's broker connection changed after this plan was created; "
+                "create a new plan"
+            )
+        if str(claimed.get("execution_environment") or "") and str(
+            claimed.get("execution_environment")
+        ) != str(account.get("environment") or ""):
+            raise PlanError(
+                "the account's execution environment changed after this plan was created"
+            )
         final_status = "executed"
         if claimed["execution_mode"] in ("paper", "paper_pending"):
+            if str(account.get("environment") or "paper") != "paper":
+                raise PlanError(
+                    "paper execution is only available for an internal paper account"
+                )
             if claimed["execution_mode"] == "paper":
                 result["step"] = _execute_stored_orders(account, claimed)
                 result["executed"] = True
             else:
                 result["submitted"] = _submit_stored_orders(account, claimed)
                 final_status = "submitted"
+        elif claimed["execution_mode"] == "live_pending":
+            from backend.trading.adapters import BrokerAdapterError, adapter_for
+
+            try:
+                adapter_for(account)
+            except BrokerAdapterError as exc:
+                raise PlanError(str(exc)) from exc
+            raise PlanError(
+                "live execution is not implemented yet; the connection has no live adapter"
+            )
         else:
             execute(
                 "UPDATE rebalance_plan_orders SET status='notified', updated_at=NOW() "

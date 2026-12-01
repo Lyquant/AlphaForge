@@ -29,6 +29,8 @@ const props = defineProps<{
   pct: (value: number | null | undefined) => string
   runStep: () => void
   matchOrders: () => void
+  reconcileAccount: () => void
+  syncFills: () => void
   startEdit: () => void
   setStatus: (status: string) => void
   removeAccount: () => void
@@ -64,10 +66,10 @@ watch(
             <div>
               <h3>{{ snapshot.account.name }}</h3>
               <span class="sub">
-                {{ t(snapshot.account.mode) }} · {{ t(snapshot.account.status) }} ·
+                {{ t(snapshot.account.mode) }} · {{ snapshot.account.environment || 'paper' }} · {{ t(snapshot.account.status) }} ·
                 {{ marketLabel(snapshot.account.market) }}
                 <template v-if="currencyLabel(snapshot.account.market)">({{ currencyLabel(snapshot.account.market) }})</template>
-                · {{ t('broker') }} {{ brokerName(snapshot.account.broker_id) }}
+                · {{ t('broker') }} {{ brokerName(snapshot.account.connection_id || snapshot.account.broker_id) }}
               </span>
               <span class="sub identity-line">
                 {{ t('instance') }} {{ instanceName(snapshot.account.instance_id) }} ·
@@ -79,6 +81,8 @@ watch(
                 {{ busy ? t('Running…') : t('Rebalance at close') }}
               </button>
               <button class="btn btn-sm" :disabled="busy || !accountActive" :title="accountActive ? '' : pausedHint" @click="matchOrders">{{ t('Match pending') }}</button>
+              <button class="btn btn-sm" :disabled="busy" @click="reconcileAccount">{{ t('Reconcile') }}</button>
+              <button class="btn btn-sm" :disabled="busy" @click="syncFills">{{ t('Sync fills') }}</button>
               <button class="btn btn-sm" :disabled="busy" @click="startEdit">{{ t('Edit') }}</button>
               <button
                 class="btn btn-sm"

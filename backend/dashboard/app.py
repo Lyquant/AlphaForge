@@ -114,10 +114,12 @@ async def lifespan(app: FastAPI):
     start_health_monitor()
 
     try:
-        from backend.trading.brokers import seed_defaults
+        from backend.trading.brokers import seed_data_defaults, seed_defaults
 
         if seed_defaults():
             logger.info("Seeded the default paper broker connection")
+        if seed_data_defaults():
+            logger.info("Seeded the shared Eastmoney data connection")
     except Exception as e:
         logger.warning("Broker seed skipped: %s", e)
 

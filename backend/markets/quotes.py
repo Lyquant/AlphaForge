@@ -1,12 +1,12 @@
 """Realtime quote feeds — configuration, caching and per-market snapshots.
 
-Market data vendors are deliberately separate from broker connections
-(``broker_accounts``): a quote feed only reads prices, never places orders.
-Credentials are never stored — a feed records the environment variable name.
+Quote resolution now includes broker connections: a real broker with quote
+capability is preferred for its market, then an explicitly enabled quote feed,
+then the shared Eastmoney data connection. Credentials are never stored — a
+feed records environment variable names.
 
-The Eastmoney adapter is intentionally the only provider for now. It is an
-undocumented public endpoint, so every failure is isolated per symbol and
-reported on the feed instead of producing a partial price.
+Eastmoney is an undocumented public endpoint; every failure is isolated per
+symbol and reported instead of producing a partial price.
 """
 
 from __future__ import annotations
@@ -233,6 +233,18 @@ def clear_cache() -> None:
 
 def enabled_feed(market: str) -> dict | None:
     key = spec.get_market(market).key
+    try:
+        from backend.trading import broker_data
+    except Exception:  # noqa: BLE001 - broker tables may not exist yet
+        broker_data = None  # type: ignore[assignment]
+
+    # A real configured broker wins over a vendor feed. The shared Eastmoney
+    # default only fills the gap when no vendor feed is configured.
+    if broker_data is not None:
+        broker_feed = broker_data.quote_source(key, include_default=False)
+        if broker_feed:
+            return broker_feed
+
     now = time.time()
     with _feed_lock:
         hit = _feed_cache.get(key)
@@ -246,7 +258,11 @@ def enabled_feed(market: str) -> dict | None:
     feed = _row(row)
     with _feed_lock:
         _feed_cache[key] = (now, feed)
-    return feed
+    if feed:
+        return feed
+    if broker_data is not None:
+        return broker_data.quote_source(key)
+    return None
 
 
 def _secid(market: str, symbol: str) -> str:
@@ -262,6 +278,10 @@ def _secid(market: str, symbol: str) -> str:
 
 def _fetch_one(feed: dict, symbol: str) -> dict:
     provider = str(feed["provider"])
+    if provider == "broker":
+        from backend.trading import broker_data
+
+        return broker_data.fetch_quote(feed, symbol)
     if provider == "binance":
         quote = binance.fetch_quote(symbol, str(feed.get("endpoint") or binance.BASE_URL))
     elif provider == "gate":
@@ -316,6 +336,16 @@ def _fetch_with_fallback(feed: dict, symbol: str) -> dict:
 
 def _write_status(feed: dict, error: str, quote_at: datetime | None = None) -> None:
     feed_id = str(feed["feed_id"])
+    if feed_id.startswith("broker:"):
+        broker_id = feed_id.split(":", 1)[1]
+        execute(
+            "UPDATE broker_accounts SET last_success_at=CASE WHEN %s THEN NOW() "
+            "ELSE last_success_at END, last_error=%s, "
+            "consecutive_failures=CASE WHEN %s THEN 0 ELSE consecutive_failures + 1 END, "
+            "updated_at=NOW() WHERE broker_id=%s",
+            (not error, error[:MAX_ERROR_LENGTH], not error, broker_id),
+        )
+        return
     now = time.time()
     interval = STATUS_WRITE_INTERVAL if not error else ERROR_STATUS_INTERVAL
     with _quote_lock:
@@ -406,19 +436,27 @@ def snapshot_for(
     return quotes
 
 
-def resolve_feed(market: str, feed_id: str) -> dict | None:
-    """The account-bound feed for ``market``, else the market's enabled feed.
+def resolve_feed(market: str, feed_id: str, broker_id: str = "") -> dict | None:
+    """Resolve the quote source for an account.
 
-    An empty or unknown ``feed_id`` falls back to the global feed, so accounts
-    created before the binding existed keep their behaviour. A bound feed is
-    used regardless of the market-wide enabled flag: the binding is the
-    account's own choice.
+    Priority: an explicit quote-feed binding, then the account's own broker if
+    it has quote capability, then the market's preferred source (a configured
+    broker, else the enabled vendor feed).
     """
     key = spec.get_market(market).key
     if feed_id:
         feed = get_feed(str(feed_id))
         if feed and str(feed["market"]) == key:
             return feed
+    if broker_id:
+        try:
+            from backend.trading import broker_data
+
+            broker_feed = broker_data.quote_source(key, broker_id=broker_id)
+        except Exception:  # noqa: BLE001
+            broker_feed = None
+        if broker_feed:
+            return broker_feed
     return enabled_feed(key)
 
 

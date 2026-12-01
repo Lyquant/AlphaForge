@@ -39,6 +39,12 @@ def run_instance_plan(instance_id: str, *, mode: str | None = None) -> dict:
     if account["status"] != "active":
         instances.record_run(instance_id)
         return {"instance_id": instance_id, "skipped": f"account is {account['status']}"}
+    if not account.get("executable"):
+        instances.record_run(instance_id)
+        return {
+            "instance_id": instance_id,
+            "skipped": "account's broker connection is not executable",
+        }
     plan_mode = mode or DEFAULT_PLAN_MODE
     try:
         plan = plans.create(
@@ -60,7 +66,16 @@ def run_instance_plan(instance_id: str, *, mode: str | None = None) -> dict:
 
 
 def tick(*, mode: str | None = None, limit: int = 20, progress=None) -> dict:
-    """One runtime pass: match fills first, then plan every claimed instance."""
+    """One runtime pass: reconcile brokers, match fills, then plan due instances."""
+    from backend.trading import reconcile
+
+    for account in service.list_accounts():
+        if account.get("ledger_source") != "broker" or not account.get("executable"):
+            continue
+        try:
+            reconcile.reconcile_account(account["account_id"], apply=True)
+        except Exception as exc:  # noqa: BLE001 - one venue must not stop the tick
+            logger.warning("reconcile failed for %s: %s", account["account_id"], exc)
     matched = matcher.match_all()
     due = instances.claim_due(limit)
     created: list[dict] = []

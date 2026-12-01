@@ -63,6 +63,18 @@ def report(
     factor = factor.reindex(index=index, columns=symbols) if factor is not None else None
 
     trading_days = len(index)
+    present_by_day = close.notna().sum(axis=1)
+    median_present = float(present_by_day.median()) if trading_days else 0.0
+    underfilled = [
+        {
+            "date": str(stamp.date()),
+            "symbols": int(present_by_day.loc[stamp]),
+            "median": median_present,
+            "missing": max(0, int(round(median_present - float(present_by_day.loc[stamp])))),
+        }
+        for stamp in index
+        if median_present and float(present_by_day.loc[stamp]) < median_present * 0.98
+    ]
     rows: list[dict[str, Any]] = []
     for symbol in symbols:
         series = close[symbol]
@@ -109,6 +121,7 @@ def report(
             "stale_symbols": len(stale),
             "zero_volume_days": zero_volume,
             "bad_factor_days": bad_factor,
+            "underfilled_days": underfilled,
             "first_date": str(index[0].date()) if trading_days else None,
             "last_date": str(index[-1].date()) if trading_days else None,
         },

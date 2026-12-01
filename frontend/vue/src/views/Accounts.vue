@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { t } from '../i18n'
 import { brokersApi } from '../services/brokers'
 import type { BrokerBody, BrokerOption, BrokerRow } from '../services/brokers'
@@ -10,7 +10,7 @@ const { addToast } = useToast()
 
 const rows = ref<BrokerRow[]>([])
 const brokerOptions = ref<BrokerOption[]>([])
-const modes = ref<string[]>(['paper', 'live'])
+const environments = ref<string[]>(['paper', 'demo', 'live'])
 const markets = ref<string[]>([])
 const loading = ref(false)
 const loadError = ref('')
@@ -20,13 +20,18 @@ const editing = ref<string | null>(null)
 const checks = ref<Record<string, { ok: boolean; detail: string }>>({})
 
 const form = ref<BrokerBody>(blank())
+const hasDefault = computed(() => rows.value.some(row => row.is_default))
 
 function blank(): BrokerBody {
   return {
     name: '',
     broker: 'paper',
     market: 'cn_a',
-    mode: 'paper',
+    environment: 'paper',
+    adapter_key: 'paper',
+    external_account_ref: '',
+    use_for_data: true,
+    data_priority: 0,
     credential_env: '',
     endpoint: '',
     note: '',
@@ -44,8 +49,24 @@ function marketLabel(value: string) {
   return codeLabel('market', value)
 }
 
-function modeLabel(value: string) {
-  return codeLabel('mode', value)
+function onBrokerChange() {
+  const option = brokerOptions.value.find(item => item.value === form.value.broker)
+  if (form.value.broker === 'paper') {
+    form.value.environment = 'paper'
+    form.value.adapter_key = 'paper'
+    form.value.use_for_data = false
+    return
+  }
+  if (option?.markets?.length && !option.markets.includes(form.value.market)) {
+    form.value.market = option.markets[0]
+  }
+  if (form.value.environment === 'paper') form.value.environment = 'demo'
+  form.value.adapter_key = form.value.broker
+  form.value.use_for_data = true
+}
+
+function environmentLabel(value: string) {
+  return codeLabel('environment', value)
 }
 
 function errorText(error: unknown, fallback: string) {
@@ -60,7 +81,7 @@ async function load() {
     const res = (await brokersApi.list()) as any
     rows.value = res.brokers || []
     brokerOptions.value = res.brokers_available || []
-    modes.value = res.modes || modes.value
+    environments.value = res.environments || environments.value
     markets.value = res.markets || markets.value
   } catch (e: any) {
     loadError.value = errorText(e, 'Failed to load broker accounts')
@@ -81,7 +102,11 @@ function startEdit(row: BrokerRow) {
     name: row.name,
     broker: row.broker,
     market: row.market,
-    mode: row.mode,
+    environment: row.environment,
+    adapter_key: row.adapter_key,
+    external_account_ref: row.external_account_ref,
+    use_for_data: row.use_for_data,
+    data_priority: row.data_priority,
     credential_env: row.credential_env,
     endpoint: row.endpoint,
     note: row.note,
@@ -121,6 +146,16 @@ async function toggle(row: BrokerRow) {
   }
 }
 
+async function restoreDefault() {
+  try {
+    await brokersApi.restoreDefault()
+    addToast(t('Default data source restored'), 'success')
+    await load()
+  } catch (e: any) {
+    addToast(errorText(e, 'Could not restore the default data source'), 'error')
+  }
+}
+
 async function remove(row: BrokerRow) {
   if (!window.confirm(t('Delete connection "{name}"?', { name: row.name }))) return
   try {
@@ -135,7 +170,7 @@ async function remove(row: BrokerRow) {
 async function check(row: BrokerRow) {
   try {
     const res = (await brokersApi.check(row.broker_id)) as any
-    checks.value = { ...checks.value, [row.broker_id]: { ok: res.ok, detail: res.detail } }
+    checks.value = { ...checks.value, [row.broker_id]: { ok: res.trading_ok, detail: res.detail } }
   } catch (e: any) {
     checks.value = {
       ...checks.value,
@@ -151,6 +186,9 @@ onMounted(load)
   <div>
     <div class="page-toolbar">
       <div class="header-actions">
+        <button v-if="!hasDefault" class="btn btn-sm" :disabled="busy" @click="restoreDefault">
+          {{ t('Restore default data source') }}
+        </button>
         <button class="btn btn-primary btn-sm" @click="startCreate">{{ t('New connection') }}</button>
       </div>
     </div>
@@ -178,8 +216,8 @@ onMounted(load)
         </div>
         <div class="field">
           <label>{{ t('Broker') }}</label>
-          <select v-model="form.broker" class="select-sm">
-            <option v-for="b in brokerOptions" :key="b.value" :value="b.value">{{ b.label }}</option>
+          <select v-model="form.broker" class="select-sm" @change="onBrokerChange">
+            <option v-for="b in brokerOptions" :key="b.value" :value="b.value" :disabled="b.status === 'planned'">{{ b.label }}{{ b.status === 'planned' ? ' · not supported' : '' }}</option>
           </select>
         </div>
         <div class="field">
@@ -189,10 +227,22 @@ onMounted(load)
           </select>
         </div>
         <div class="field">
-          <label>{{ t('Mode') }}</label>
-          <select v-model="form.mode" class="select-sm">
-            <option v-for="m in modes" :key="m" :value="m">{{ modeLabel(m) }}</option>
+          <label>{{ t('Environment') }}</label>
+          <select v-model="form.environment" class="select-sm">
+            <option v-for="m in environments" :key="m" :value="m">{{ environmentLabel(m) }}</option>
           </select>
+        </div>
+        <div class="field">
+          <label>{{ t('External account ref (optional)') }}</label>
+          <input v-model="form.external_account_ref" class="param-input mono" placeholder="88****21" />
+        </div>
+        <div class="field">
+          <label>{{ t('Use for market data') }}</label>
+          <input v-model="form.use_for_data" type="checkbox" :disabled="form.environment === 'paper'" />
+        </div>
+        <div class="field">
+          <label>{{ t('Data priority') }}</label>
+          <input v-model.number="form.data_priority" class="param-input" type="number" min="0" step="1" />
         </div>
         <div class="field">
           <label>{{ t('Credential env var') }}</label>
@@ -212,11 +262,11 @@ onMounted(load)
         </div>
       </div>
 
-      <div v-if="form.mode === 'live'" class="notice warn">
-        {{ t('No live broker adapter is installed. A live connection can be stored for configuration, but it cannot place orders or run a live account.') }}
+      <div v-if="form.environment !== 'paper'" class="notice warn">
+        {{ t('No live broker adapter is installed. A demo/live connection can be stored for configuration, but it cannot place orders until an adapter is installed and the environment is verified.') }}
       </div>
       <div class="sub" style="margin:8px 0 10px">
-        {{ t('A live connection must name the environment variable holding its key. The paper broker needs none — its fills happen inside this system.') }}
+        {{ t('A demo/live connection must name the environment variable holding its key. The paper broker needs none — its fills happen inside this system.') }}
       </div>
       <button class="btn btn-primary btn-sm" :disabled="busy" @click="save">
         {{ busy ? t('Saving…') : editing ? t('Update') : t('Add connection') }}
@@ -230,11 +280,21 @@ onMounted(load)
         <div v-for="row in rows" :key="row.broker_id" class="conn-row">
           <div class="conn-main">
             <span class="conn-name">{{ row.name }}</span>
-            <span class="badge blue">{{ marketLabel(row.market) }}</span>
-            <span class="badge gray">{{ modeLabel(row.mode) }}</span>
+            <span class="badge blue">{{ row.is_default ? t('all markets') : marketLabel(row.market) }}</span>
+            <span class="badge gray">{{ row.is_default ? t('public data') : environmentLabel(row.environment) }}</span>
+            <span class="badge" :class="row.trading_ok ? 'green' : 'amber'">{{ row.trading_ok ? t('tradable') : t('not tradable') }}</span>
+            <span class="badge" :class="row.provider_status === 'available' ? 'green' : row.provider_status === 'data_only' ? 'blue' : 'gray'">{{ row.provider_status }}</span>
+            <span v-if="row.data_capabilities?.quotes" class="badge blue">{{ t('quotes') }}</span>
+            <span v-if="row.data_capabilities?.bars" class="badge blue">{{ t('bars') }}</span>
+            <span v-if="row.use_for_data && row.environment !== 'paper'" class="badge green">{{ t('data source') }}</span>
+            <span v-if="row.is_default" class="badge blue">{{ t('default') }}</span>
+            <span v-if="row.account_count" class="badge gray">{{ row.account_count }} {{ t('Accounts') }}</span>
             <span class="badge" :class="row.status === 'active' ? 'green' : 'gray'">{{ t(row.status) }}</span>
             <span class="conn-broker">{{ row.broker_label }}</span>
             <span v-if="row.credential_env" class="mono conn-credential">{{ row.credential_env }}</span>
+            <span v-if="row.credential_fields?.length" class="sub-label muted">
+              {{ row.credential_fields.map(f => f.name).join(', ') }}
+            </span>
             <span class="sub-label" :class="row.credentials_present ? 'ok' : 'muted'">{{ row.credentials_hint }}</span>
           </div>
           <div v-if="row.note" class="conn-note">{{ row.note }}</div>
@@ -244,7 +304,12 @@ onMounted(load)
             <button class="btn btn-xs" @click="toggle(row)">
               {{ row.status === 'active' ? t('Disable') : t('Enable') }}
             </button>
-            <button class="btn btn-xs btn-danger" @click="remove(row)">{{ t('Delete') }}</button>
+            <button
+              class="btn btn-xs btn-danger"
+              :disabled="row.account_count > 0"
+              :title="row.account_count > 0 ? t('Connections used by an account cannot be deleted') : ''"
+              @click="remove(row)"
+            >{{ t('Delete') }}</button>
           </div>
         </div>
       </div>

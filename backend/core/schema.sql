@@ -1964,6 +1964,16 @@ ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS environment_verified_at TIM
 ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_check_at TIMESTAMPTZ;
 ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_check_ok BOOLEAN;
 ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS markets JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_probe_at TIMESTAMPTZ;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_probe_ok BOOLEAN;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS last_success_at TIMESTAMPTZ;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS use_for_data BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS data_priority INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_broker_accounts_default ON broker_accounts (is_default) WHERE is_default;
+UPDATE broker_accounts SET use_for_data = FALSE WHERE broker = 'paper';
 
 -- Existing rows: paper broker → internal paper; a real broker in paper mode
 -- was a broker simulation (demo); live stays live.
@@ -1987,6 +1997,9 @@ BEGIN
 END $$;
 ALTER TABLE broker_accounts DROP COLUMN IF EXISTS mode;
 UPDATE broker_accounts SET adapter_key = broker WHERE adapter_key = '';
+UPDATE broker_accounts
+   SET environment_source = 'verified', environment_verified_at = COALESCE(environment_verified_at, NOW())
+ WHERE environment = 'paper' AND environment_source = 'declared';
 ALTER TABLE broker_accounts DROP CONSTRAINT IF EXISTS broker_accounts_environment_check;
 ALTER TABLE broker_accounts ADD CONSTRAINT broker_accounts_environment_check
     CHECK (environment IN ('paper', 'demo', 'live'));
@@ -2022,8 +2035,20 @@ ALTER TABLE rebalance_plans ADD COLUMN IF NOT EXISTS connection_id TEXT NOT NULL
 ALTER TABLE rebalance_plans ADD COLUMN IF NOT EXISTS execution_environment TEXT NOT NULL DEFAULT '';
 ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS connection_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS execution_environment TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS client_order_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS broker_order_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS broker_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS ack_at TIMESTAMPTZ;
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS last_sync_at TIMESTAMPTZ;
+ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_trade_orders_client
+    ON trade_orders (client_order_id) WHERE client_order_id <> '';
 ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS connection_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS execution_environment TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS broker_fill_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS broker_order_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE trade_fills ADD COLUMN IF NOT EXISTS raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 DROP VIEW IF EXISTS trade_accounts_view;
 CREATE VIEW trade_accounts_view AS

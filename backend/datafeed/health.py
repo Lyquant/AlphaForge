@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from backend.datafeed import catalog, store
+from backend.datafeed import catalog, completeness, store
 from backend.datafeed.providers.registry import provider_status
 from backend.datafeed.sync import dataset_state
 
@@ -52,6 +52,7 @@ def health_report() -> dict:
         "adjusted": adjusted,
         "datasets": reports,
         "sources": provider_status(),
+        "daily_completeness": completeness.report(),
         "summary": {
             "datasets_total": len(reports),
             "datasets_ready": len(ready),

@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 
 from backend.markets import instruments, store
-from backend.trading import runner, service
+from backend.trading import brokers, runner, service
 
 
 @pytest.fixture
@@ -84,7 +84,7 @@ def test_update_account_fields(account):
     assert updated["status"] == "paused"
     # Unknown fields are ignored rather than written into SQL.
     ignored = service.update_account(account["account_id"], broker="evil")
-    assert ignored["broker"] == "paper"
+    assert ignored["broker"] == "default"
 
 
 def test_positions_upsert_and_remove(account):
@@ -153,7 +153,11 @@ def test_step_rejects_unknown_account():
         runner.step("acc-does-not-exist")
 
 
-def test_account_snapshot_values_numeric_positions():
+def test_account_snapshot_values_numeric_positions(monkeypatch):
+    from backend.markets import quotes
+
+    monkeypatch.setattr(quotes, "snapshot", lambda *args, **kwargs: {})
+    monkeypatch.setattr(quotes, "snapshot_for", lambda *args, **kwargs: {})
     account = service.create_account("us-snapshot", initial_cash=50_000.0, market="us")
     try:
         instruments.upsert_instruments([{"market": "us", "symbol": "AAPL", "name": "Apple"}])
@@ -280,6 +284,34 @@ def test_fleet_mode_separates_paper_and_live(account):
     assert live["totals"]["accounts"] == 0
 
 
-def test_live_account_is_rejected_without_an_adapter():
-    with pytest.raises(service.TradingError, match="live broker adapter"):
-        service.create_account("test-live", mode="live")
+def test_live_account_is_configured_but_not_executable_without_an_adapter():
+    connection = brokers.create_broker(
+        "Exness live",
+        broker="exness",
+        market="forex",
+        environment="live",
+        credential_env="EXNESS_API_KEY,EXNESS_PRIVATE_KEY,EXNESS_ACCOUNT_ID",
+    )
+    account = service.create_account(
+        "test-live", market="forex", broker_id=connection["broker_id"]
+    )
+    try:
+        fetched = service.get_account(account["account_id"])
+        assert fetched["mode"] == "live"
+        assert fetched["environment"] == "live"
+        assert fetched["executable"] is False
+        assert float(fetched["cash"]) == 0.0
+    finally:
+        service.delete_account(account["account_id"])
+        brokers.delete_broker(connection["broker_id"])
+
+
+def test_repointing_an_account_with_positions_is_rejected(account):
+    other = brokers.create_broker("Paper Alt", broker="paper", environment="paper")
+    try:
+        service.set_position(account["account_id"], "cn_a", "600000.SH", 100, 10.0, 10.0)
+        with pytest.raises(service.TradingError, match="cannot change the broker connection"):
+            service.update_account(account["account_id"], broker_id=other["broker_id"])
+    finally:
+        service.remove_position(account["account_id"], "cn_a", "600000.SH")
+        brokers.delete_broker(other["broker_id"])

@@ -97,7 +97,7 @@ def search(
         )
 
     accounts = query(
-        "SELECT account_id, name, market, mode FROM trade_accounts "
+        "SELECT account_id, name, market, mode FROM trade_accounts_view "
         "WHERE name ILIKE %s ORDER BY name LIMIT %s",
         (like, limit),
     )

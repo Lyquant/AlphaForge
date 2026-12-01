@@ -134,7 +134,7 @@ const form = ref({
   initial_cash: 1_000_000,
   strategy_id: '',
   instance_id: '',
-  broker_id: '',
+  connection_id: '',
   quote_feed_id: '',
   max_order_value: 100_000,
   max_positions: 20,
@@ -145,7 +145,7 @@ const editForm = ref({
   cash: 0,
   strategy_id: '',
   instance_id: '',
-  broker_id: '',
+  connection_id: '',
   quote_feed_id: '',
   max_order_value: 100_000,
   max_positions: 20,
@@ -155,7 +155,22 @@ function feedsFor(market: string) {
   return quoteFeeds.value.filter(f => f.market === market)
 }
 
+function environmentLabel(value: string) {
+  const key = `environment.${value}`
+  const label = t(key)
+  return label === key ? value : label
+}
+
+function brokersFor(market: string) {
+  return brokers.value.filter(
+    b => b.status === 'active' && (b.environment === 'paper' || !b.market || b.market === market)
+  )
+}
+
 const selected = computed(() => modeAccounts.value.find(a => a.account_id === selectedId.value) || null)
+const selectedConnection = computed(() =>
+  brokers.value.find(b => b.broker_id === form.value.connection_id) || null
+)
 const accountActive = computed(() => selected.value?.status === 'active')
 const pausedHint = computed(() =>
   selected.value && selected.value.status !== 'active'
@@ -255,7 +270,7 @@ function startEdit() {
     cash: Number(account.cash || 0),
     strategy_id: account.strategy_id || '',
     instance_id: account.instance_id || '',
-    broker_id: account.broker_id || '',
+    connection_id: account.connection_id || account.broker_id || '',
     quote_feed_id: (account as any).quote_feed_id || '',
     max_order_value: Number(account.max_order_value || 0),
     max_positions: Number(account.max_positions || 1),
@@ -821,6 +836,33 @@ async function waitForJob(jobId: string): Promise<any> {
   throw new Error(t('The trading job timed out'))
 }
 
+async function reconcileAccount() {
+  if (!selectedId.value) return
+  try {
+    const res: any = await tradingApi.reconcile(selectedId.value, true)
+    addToast(
+      res.differences?.length
+        ? t('Reconciled {n} difference(s)', { n: res.differences.length })
+        : t('Reconciled: no differences'),
+      res.differences?.length ? 'warning' : 'success',
+    )
+    await load()
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not reconcile the account'), 'error')
+  }
+}
+
+async function syncFills() {
+  if (!selectedId.value) return
+  try {
+    const res: any = await tradingApi.syncFills(selectedId.value)
+    addToast(t('Imported {n} fill(s)', { n: res.fills || 0 }), 'success')
+    await load()
+  } catch (e: any) {
+    addToast(e?.response?.data?.detail || t('Could not sync fills'), 'error')
+  }
+}
+
 async function adjustCash(sign: 1 | -1) {
   const amount = Number(cashAmount.value) * sign
   if (!selectedId.value || !amount) return
@@ -991,6 +1033,7 @@ function brokerName(id: string) {
   if (!id) return '—'
   return brokers.value.find(b => b.broker_id === id)?.name || id
 }
+
 
 function orderReferencePrice(order: TradeOrder) {
   const price = order.stop_price ?? order.limit_price ?? order.price
@@ -1223,10 +1266,12 @@ function closeInstance() {
               </select>
             </div>
             <div class="field">
-              <label>{{ t('Broker') }}</label>
-              <select v-model="form.broker_id" class="select-sm wide">
-                <option value="">{{ t('— default —') }}</option>
-                <option v-for="b in brokers" :key="b.broker_id" :value="b.broker_id">{{ b.name }}</option>
+              <label>{{ t('Broker connection') }}</label>
+              <select v-model="form.connection_id" class="select-sm wide">
+                <option value="">{{ t('— internal paper —') }}</option>
+                <option v-for="b in brokersFor(form.market)" :key="b.broker_id" :value="b.broker_id">
+                  {{ b.name }} · {{ environmentLabel(b.environment) }}{{ b.trading_ok ? '' : ' · ' + t('not tradable') }}
+                </option>
               </select>
             </div>
             <div class="field">
@@ -1252,7 +1297,10 @@ function closeInstance() {
             </div>
             <button class="btn btn-primary btn-sm" :disabled="busy" @click="createAccount">{{ t('Create') }}</button>
           </div>
-          <div class="sub" style="margin-top:6px">
+          <div v-if="selectedConnection && selectedConnection.environment !== 'paper'" class="notice warn" style="margin-top:6px">
+            {{ t('This demo/live account is configured but not executable until an adapter is installed and the environment is verified. Its local cash stays at 0.') }}
+          </div>
+          <div v-else class="sub" style="margin-top:6px">
             {{ t("Paper accounts fill at the close of the latest trade date with the strategy's cost model. No order leaves the system.") }}
           </div>
         </div>
@@ -1295,10 +1343,12 @@ function closeInstance() {
               </select>
             </div>
             <div class="field">
-              <label>{{ t('Broker') }}</label>
-              <select v-model="editForm.broker_id" class="select-sm wide">
-                <option value="">{{ t('— default —') }}</option>
-                <option v-for="b in brokers" :key="b.broker_id" :value="b.broker_id">{{ b.name }}</option>
+              <label>{{ t('Broker connection') }}</label>
+              <select v-model="editForm.connection_id" class="select-sm wide">
+                <option value="">{{ t('— internal paper —') }}</option>
+                <option v-for="b in brokersFor(editForm.market)" :key="b.broker_id" :value="b.broker_id">
+                  {{ b.name }} · {{ environmentLabel(b.environment) }}{{ b.trading_ok ? '' : ' · ' + t('not tradable') }}
+                </option>
               </select>
             </div>
             <div class="field">
@@ -1393,6 +1443,8 @@ function closeInstance() {
           :pct="pct"
           :run-step="runStep"
           :match-orders="matchOrders"
+          :reconcile-account="reconcileAccount"
+          :sync-fills="syncFills"
           :start-edit="startEdit"
           :set-status="setStatus"
           :remove-account="removeAccount"

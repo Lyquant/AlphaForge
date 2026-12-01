@@ -9,12 +9,29 @@ export interface BrokerRow {
   name: string
   broker: string
   broker_label: string
+  provider_status: string
+  markets: string[]
+  use_for_data: boolean
+  data_priority: number
+  is_default: boolean
+  data_capabilities: { quotes: boolean; bars: boolean; bar_intervals: string[] }
+  credential_fields: { name: string; label: string; required: boolean; secret: boolean }[]
   market: string
-  mode: string
+  environment: string
+  environment_label: string
+  adapter_key: string
+  adapter_installed: boolean
+  external_account_ref: string
   credential_env: string
   endpoint: string
   status: string
   note: string
+  mode: string
+  live: boolean
+  data_ok: boolean
+  trading_ok: boolean
+  verified: boolean
+  account_count: number
   credentials_present: boolean
   credentials_hint: string
   created_at: string | null
@@ -24,13 +41,20 @@ export interface BrokerRow {
 export interface BrokerOption {
   value: string
   label: string
+  markets: string[]
+  status: string
+  environments: string[]
 }
 
 export interface BrokerBody {
   name: string
   broker: string
   market: string
-  mode: string
+  environment: string
+  adapter_key?: string
+  external_account_ref?: string
+  use_for_data?: boolean
+  data_priority?: number
   credential_env?: string
   endpoint?: string
   note?: string
@@ -46,4 +70,5 @@ export const brokersApi = {
     api.delete(`/trading/brokers/${encodeURIComponent(id)}`, { ...QUIET_CONFIG, ...config }),
   check: (id: string) =>
     api.post(`/trading/brokers/${encodeURIComponent(id)}/check`, null, QUIET_CONFIG),
+  restoreDefault: () => api.post('/trading/brokers/default-data', null, QUIET_CONFIG),
 }

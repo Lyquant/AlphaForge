@@ -64,14 +64,14 @@ def _enqueue_trade(
 
 class AccountBody(BaseModel):
     name: str
-    mode: str = "paper"
     market: str = "cn_a"
     initial_cash: float = 1_000_000.0
     strategy_id: str = ""
     instance_id: str = ""
     max_order_value: float = 100_000.0
     max_positions: int = 20
-    broker_id: str = ""
+    connection_id: str = ""
+    broker_id: str = ""  # legacy alias for connection_id
     quote_feed_id: str = ""
 
 
@@ -84,7 +84,8 @@ class AccountUpdate(BaseModel):
     cash: float | None = None
     max_order_value: float | None = None
     max_positions: int | None = None
-    broker_id: str | None = None
+    connection_id: str | None = None
+    broker_id: str | None = None  # legacy alias for connection_id
     quote_feed_id: str | None = None
 
 
@@ -154,30 +155,29 @@ def create_account(body: AccountBody):
         raise HTTPException(status_code=400, detail="account name must not be empty")
     if service.get_account_by_name(body.name):
         raise HTTPException(status_code=409, detail="an account with that name already exists")
-    if body.mode not in ("paper", "live"):
-        raise HTTPException(status_code=400, detail="mode must be 'paper' or 'live'")
-    if body.mode == "live":
-        raise HTTPException(
-            status_code=400,
-            detail="no live broker adapter is installed; create a paper account",
-        )
     market, strategy_id = _resolve_scope(body.market, body.strategy_id, body.instance_id)
     try:
         account = service.create_account(
             body.name,
-            mode=body.mode,
             initial_cash=body.initial_cash,
             market=market,
             strategy_id=strategy_id,
             instance_id=body.instance_id,
             max_order_value=body.max_order_value,
             max_positions=body.max_positions,
-            broker_id=body.broker_id,
+            broker_id=body.connection_id or body.broker_id,
             quote_feed_id=body.quote_feed_id,
         )
     except TradingError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    service.audit(account["account_id"], "account_created", {"initial_cash": body.initial_cash})
+    service.audit(
+        account["account_id"],
+        "account_created",
+        {
+            "initial_cash": body.initial_cash,
+            "connection_id": account.get("broker_id") or "",
+        },
+    )
     return {"account": account}
 
 
@@ -226,7 +226,11 @@ def update_account(account_id: str, body: AccountUpdate):
         cash=body.cash,
         max_order_value=body.max_order_value,
         max_positions=body.max_positions,
-        broker_id=body.broker_id,
+        broker_id=(
+            body.connection_id
+            if body.connection_id is not None
+            else body.broker_id
+        ),
         quote_feed_id=body.quote_feed_id,
     )
     if body.status:
@@ -273,6 +277,32 @@ def adjust_account_cash(account_id: str, body: CashAdjustment):
     except service.TradingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"account": account}
+
+
+@router.post("/accounts/{account_id}/reconcile", dependencies=[Depends(require_scope(SCOPE_TRADE))])
+def reconcile_account(account_id: str, apply: bool = False):
+    """Compare the venue snapshot with the local mirror (optionally apply it)."""
+    from backend.trading import reconcile
+
+    try:
+        return reconcile.reconcile_account(account_id, apply=apply)
+    except Exception as exc:  # noqa: BLE001 - surface a broker/account error
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/accounts/{account_id}/sync", dependencies=[Depends(require_scope(SCOPE_TRADE))])
+def sync_account(account_id: str):
+    """Pull fills from the venue and persist any missing ones."""
+    from backend.trading import gateway
+
+    account = service.get_account(account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail=f"unknown account '{account_id}'")
+    try:
+        fills = gateway.sync_fills(account)
+    except Exception as exc:  # noqa: BLE001 - surface a broker error
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"account_id": account_id, "fills": len(fills)}
 
 
 @router.delete("/accounts/{account_id}", dependencies=[Depends(require_scope(SCOPE_TRADE))])
@@ -551,21 +581,31 @@ class BrokerBody(BaseModel):
     name: str
     broker: str = "paper"
     market: str = "cn_a"
-    mode: str = "paper"
+    environment: str | None = None
+    adapter_key: str = ""
+    external_account_ref: str = ""
     credential_env: str = ""
     endpoint: str = ""
     note: str = ""
+    mode: str = ""  # legacy alias for environment
+    use_for_data: bool | None = None
+    data_priority: int = 0
 
 
 class BrokerUpdate(BaseModel):
     name: str | None = None
     broker: str | None = None
     market: str | None = None
-    mode: str | None = None
+    environment: str | None = None
+    adapter_key: str | None = None
+    external_account_ref: str | None = None
     credential_env: str | None = None
     endpoint: str | None = None
     status: str | None = None
     note: str | None = None
+    mode: str | None = None  # legacy alias for environment
+    use_for_data: bool | None = None
+    data_priority: int | None = None
 
 
 @router.get("/brokers", dependencies=[Depends(require_scope(SCOPE_READ))])
@@ -574,11 +614,38 @@ def list_brokers():
     return {
         "brokers": brokers.list_brokers(),
         "brokers_available": [
-            {"value": key, "label": label} for key, label in brokers.BROKER_LABELS.items()
+            {
+                "value": provider["key"],
+                "label": provider["label"],
+                "markets": provider["markets"],
+                "status": provider["status"],
+                "environments": provider["environments"],
+            }
+            for provider in brokers.list_providers()
+            if provider["status"] != "internal"
         ],
+        "environments": list(brokers.ENVIRONMENTS),
         "modes": list(brokers.MODES),
         "markets": list(brokers.MARKETS),
+        "providers": brokers.list_providers(),
     }
+
+
+@router.get("/broker-providers", dependencies=[Depends(require_scope(SCOPE_READ))])
+def list_broker_providers():
+    """Every registered integration and whether it can be connected."""
+    return {"providers": brokers.list_providers()}
+
+
+@router.post("/brokers/default-data", dependencies=[Depends(require_scope(SCOPE_TRADE))])
+def restore_default_data():
+    """Restore the shared Eastmoney data connection after it was deleted."""
+    try:
+        record = brokers.restore_data_default()
+    except brokers.BrokerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    service.audit("", "broker_default_restored", {"broker_id": record["broker_id"]})
+    return {"broker": record}
 
 
 @router.post("/brokers", dependencies=[Depends(require_scope(SCOPE_TRADE))])
@@ -589,14 +656,27 @@ def create_broker(body: BrokerBody):
             body.name,
             broker=body.broker,
             market=body.market,
-            mode=body.mode,
+            environment=body.environment,
+            adapter_key=body.adapter_key,
+            external_account_ref=body.external_account_ref,
             credential_env=body.credential_env,
             endpoint=body.endpoint,
             note=body.note,
+            mode=body.mode,
+            use_for_data=body.use_for_data,
+            data_priority=body.data_priority,
         )
     except brokers.BrokerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    service.audit("", "broker_created", {"name": record["name"], "mode": record["mode"]})
+    service.audit(
+        "",
+        "broker_created",
+        {
+            "broker_id": record["broker_id"],
+            "name": record["name"],
+            "environment": record["environment"],
+        },
+    )
     return {"broker": record}
 
 
@@ -605,16 +685,24 @@ def update_broker(broker_id: str, body: BrokerUpdate):
     try:
         record = brokers.update_broker(broker_id, **body.model_dump(exclude_none=True))
     except brokers.BrokerError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if record is None:
         raise HTTPException(status_code=404, detail=f"unknown broker connection '{broker_id}'")
-    service.audit("", "broker_updated", {"name": record["name"], "status": record["status"]})
+    service.audit(
+        "",
+        "broker_updated",
+        {"broker_id": broker_id, "name": record["name"], "status": record["status"]},
+    )
     return {"broker": record}
 
 
 @router.delete("/brokers/{broker_id}", dependencies=[Depends(require_scope(SCOPE_TRADE))])
 def delete_broker(broker_id: str):
-    if not brokers.delete_broker(broker_id):
+    try:
+        deleted = brokers.delete_broker(broker_id)
+    except brokers.BrokerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail=f"unknown broker connection '{broker_id}'")
     service.audit("", "broker_deleted", {"broker_id": broker_id})
     return {"status": "deleted", "broker_id": broker_id}

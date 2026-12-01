@@ -14,7 +14,7 @@ import uuid
 from backend.core.db import execute, execute_one, query
 from backend.trading import plans, service
 
-MODES = ("notify_only", "paper", "paper_pending")
+MODES = ("notify_only", "paper", "paper_pending", "live_pending")
 
 
 class PortfolioPlanError(ValueError):

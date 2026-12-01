@@ -359,20 +359,21 @@ def handle_data(context, data):
 参考 QuantDinger 的 Accounts 概念：在这里登记执行端要用的券商或交易所连接（`broker_accounts` 表），交易账户再引用其中一条。
 
 - **密钥不落库**：连接只记录保存密钥的**环境变量名**（如 `BROKER_CITIC_KEY`），值留在进程环境或密钥管理器里。数据库和 git 里永远没有密文，换钥匙也不用改表。
-- 字段：name、broker（paper / 中信 / 华泰 / 国信 / 东方财富 / CTP）、market、mode（paper / live）、credential_env、endpoint、status、note。
-- **Check** 只做配置完备性检查：paper 直接 ready；live 检查环境变量是否存在，并明确报告「没有安装对应的实盘适配器」——配置过的连接不能假装能用。
-- 交易账户可选绑定一条连接（创建时下拉选择），页面详情里显示；真正下单仍只有 paper。
+- 字段：name、broker/adapter_key（注册表 key）、market、environment（paper / demo / live）、credential_env、endpoint、status、note。只有注册表里 `available` / `data_only` 的接入商可以创建连接；`planned` 的只展示、不可连接。
+- **配置即行情源**：真实券商连接若声明了 `quotes`/`bars` 能力且 `use_for_data=true`，该市场的实时行情与历史 K 线优先走券商 API；否则优先显式 `quote_feeds` / `history_feeds`，最后回退到启动时自动创建的共享 `Eastmoney (default)` 连接（公开接口即可用，可选填 `EASTMONEY_API_KEY`，仅行情，可删除；删除状态会被记住，可在 Accounts 页点“恢复默认行情源”重建）。账户优先用自己的券商，其次显式行情源，最后市场默认。A 股日线仍由 Data 模块维护，只有真实（非默认）券商的 bars 能力才会覆盖。
+- **Check** 调用接入商适配器的 `probe()`：paper 直接 ready；Exness 验证签名与 access point，但明确报告只支持行情、没有交易适配器。结果分为 `data_ok` / `trading_ok` / `verified`。
+- 交易账户只存连接 id；模拟/实盘 mode 由连接的 environment 派生（paper/demo → paper，live → live）。demo/live 账户可以配置，但在适配器安装并验证前 `executable=false`、本地现金为 0。
 - 权限：读取 `read`，增删改与检查 `trade`。
 
 ### Trading（交易）— 目前只有模拟盘
 
 策略 → 委托 → 账户状态，只在系统内部成交，不连券商。
 
-- **运行台**（Trading 默认页）：`GET /api/trading/fleet?mode=paper|live` 返回账户/实例/计划/委托计数、异常队列和实例快照；账户只是筛选维度，不承担默认入口。页面顶部的 Paper / Live 切换会过滤账户、实例、委托和计划；Live 当前锁定为「未安装 broker 适配器」，不能创建实盘账户。
+- **运行台**（Trading 默认页）：`GET /api/trading/fleet?mode=paper|live` 返回账户/实例/计划/委托计数、异常队列和实例快照；账户只是筛选维度，不承担默认入口。页面顶部的 Paper / Live 切换会过滤账户、实例、委托和计划；Live 账户可以配置但不可执行，直到注册表里的接入商有交易适配器并通过 probe。
 - **实例舰队**：`GET /api/strategy/instances` 支持 `source_id/status/account_id/q/limit/offset`，Trading → Instances 可批量启停和立即计划。
 - **账户**：`trade_accounts`（初始资金、现金、模式、绑定策略、单笔上限、持仓上限）；Accounts 页降为账户管理。
 - **一步调仓**（`POST /api/trading/accounts/{id}/run`）：按最新交易日收盘价，把当前持仓调到策略目标权重；委托量取整手，卖出先于买入。
-- **护栏**：只允许 `paper` 模式、账户必须 `active`、单笔金额受 `max_order_value` 限制、持仓数受 `max_positions` 限制，每个决策（成交/跳过/原因）都写 `trade_audit`。
+- **护栏**：内部 paper 撮合只接受 `environment=paper` 且 `executable=true` 的账户；账户必须 `active`，单笔金额受 `max_order_value` 限制，持仓数受 `max_positions` 限制，每个决策（成交/跳过/原因）都写 `trade_audit`。
 - **价格口径**：成交价用 `raw_close`（不复权），因为那才是券商报价；复权价只用于研究。缺 `raw_close` 时回退到 `close`。
 - **资金**：`POST /api/trading/accounts/{id}/cash` 支持入金/出金，写入 `trade_cash_flows`；收益率以“初始资金 + 净入金”为分母。
 - **盈亏**：账户快照返回已实现盈亏（按成交回放）、浮动盈亏、总盈亏和净入金调整后收益率。
@@ -426,7 +427,7 @@ def handle_data(context, data):
 - **持仓分层**：`trade_positions`（账户视角）与 `strategy_positions`（实例视角）同时更新；权益快照带 `instance_id`。
 - **计划逐单**：`rebalance_plan_orders` 一单一行，执行时更新 filled/skipped/notified、订单号、实际数量/价格/错误。
 - **组合计划**：`portfolio_plans` + `portfolio_plan_legs`，一个 header 下每个账户一个 leg；审批/执行按 leg 记录状态，跨账户不是原子事务。
-- **执行适配器**：`adapters.py` 定义 `BrokerAdapter`；当前只实现 paper，live/第三方 broker 会显式报错，不会静默回退纸面。
+- **执行适配器**：`brokers/base.py` 定义 `BrokerAdapter` 协议与 DTO；`brokers/registry.py` 是显式支持列表；`brokers/paper.py` 是内部纸面；`gateway.py` 负责 DTO → 本地账本；`reconcile.py` 负责券商快照对账。未注册/planned 的接入商不能创建连接，也不会静默回退纸面。
 - **指标版本**：`custom_indicator_versions`；更新公式追加版本；`indicator_alerts.indicator_version` 绑定创建时版本，调度器按 `next_check_at` 检查并写站内通知。
 - **进程角色**：API 只处理请求；`scripts/run_worker.py` 跑 evaluator（回测）；`scripts/run_trader.py` 跑纸面实例循环。evaluator 不创建订单。
 
