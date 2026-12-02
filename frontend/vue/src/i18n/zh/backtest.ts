@@ -237,6 +237,10 @@ Object.assign(zh, {
   '{n} selected': '已选 {n}',
   'Changes': '变更',
   'Paused': '已暂停',
+  '{n} backtest runs failed': '{n} 次回测失败',
+  'Review them': '去查看',
+  'Fewer metrics': '收起',
+  '{n} batches': '{n} 个批次',
   'Stopped': '已停止',
   'An instance pins one source version to a market and an account.':
     '实例把某个源码版本固定到一个市场和账户上。',

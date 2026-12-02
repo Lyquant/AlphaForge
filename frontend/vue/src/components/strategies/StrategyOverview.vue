@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { t } from '../../i18n'
-import StrategyRunTable from './StrategyRunTable.vue'
 import BatchResearch from './BatchResearch.vue'
 import RunAnalytics from './RunAnalytics.vue'
 import VersionTable from './VersionTable.vue'
@@ -158,27 +157,17 @@ const runParams = computed(() => {
     .join(' · ')
 })
 
-/** Runs and sweeps belong to the selected version; "all versions" is an escape hatch. */
-const selectedVersion = computed(() =>
-  Number((props.selectedRun as any)?.source_version || props.version || 0),
+/** The canvas answers "did the last change help?" first; the rest of the run
+   list and the parameter surface are one click away. */
+const showAllMetrics = ref(false)
+const visibleMetrics = computed(() =>
+  showAllMetrics.value ? metricRows.value : metricRows.value.slice(0, 6),
 )
-const scopeAll = ref(false)
-watch(selectedVersion, () => {
-  scopeAll.value = false
-})
-const versionRuns = computed(() =>
-  props.runs.filter(
-    run => !selectedVersion.value || Number(run.source_version || 0) === selectedVersion.value,
-  ),
+const failedRuns = computed(() => props.runs.filter((run: any) => run.status === 'failed'))
+const completedCount = computed(
+  () => props.runs.filter((run: any) => run.status === 'completed').length,
 )
-const tableRuns = computed(() =>
-  props.batchDetail?.runs?.length
-    ? props.batchDetail.runs
-    : scopeAll.value
-      ? props.runs
-      : versionRuns.value,
-)
-const tableParamKeys = computed<string[]>(() => props.batchDetail?.param_keys || [])
+
 const instanceList = computed<any[]>(() => props.instances || [])
 const runningInstances = computed(
   () => instanceList.value.filter((item: any) => item.status === 'running').length,
@@ -190,14 +179,6 @@ const versionNote = computed(() => {
   if (!version) return ''
   return String(props.versions.find((item: any) => Number(item.version) === version)?.note || '')
 })
-
-const tableScope = computed(() =>
-  props.batchDetail
-    ? props.batchDetail.label || props.batchDetail.batch_id
-    : scopeAll.value
-      ? t('All versions')
-      : `v${selectedVersion.value || '—'}`,
-)
 
 function when(value: string | null | undefined) {
   if (!value) return '—'
@@ -226,6 +207,10 @@ function inputsLabel(manifest: any): string {
     <div class="research-grid">
     <section class="research-main">
       <div class="pane chart-pane">
+        <div v-if="failedRuns.length" class="decision">
+          <span class="decision-text">{{ t('{n} backtest runs failed', { n: failedRuns.length }) }}</span>
+          <button class="link-btn" @click="emit('tab', 'backtest')">{{ t('Review them') }} ›</button>
+        </div>
         <div class="detail-head compare-head">
           <div class="compare-pickers">
             <div v-if="baselineRuns.length" class="baseline-chips">
@@ -273,13 +258,13 @@ function inputsLabel(manifest: any): string {
             :metrics="selectedMetrics"
             :market="(selectedRun as any).market || strategy.market"
             :show-benchmark="!baselineRuns.length"
-            :height="250"
+            :height="300"
           />
           <div class="run-metrics">
             <span v-if="baselineRuns.length" class="run-metrics-note">
               {{ t('Δ vs {name}', { name: chartBaselines[0]?.label }) }}
             </span>
-            <div v-for="metric in metricRows" :key="metric.key" class="run-metric">
+            <div v-for="metric in visibleMetrics" :key="metric.key" class="run-metric">
               <span class="run-metric-label">{{ t(metric.label) }}</span>
               <span class="run-metric-value" :class="runTone(metric)">{{ metricValue(metric) }}</span>
               <span
@@ -288,6 +273,11 @@ function inputsLabel(manifest: any): string {
                 :class="metric.neutral ? 'muted' : metric.delta !== null && metric.delta < 0 ? 'neg' : 'pos'"
               >{{ metric.deltaText }}</span>
             </div>
+            <button
+              v-if="metricRows.length > 6"
+              class="metric-toggle"
+              @click="showAllMetrics = !showAllMetrics"
+            >{{ showAllMetrics ? t('Fewer metrics') : `+${metricRows.length - 6}` }}</button>
           </div>
         </template>
 
@@ -299,20 +289,6 @@ function inputsLabel(manifest: any): string {
         </div>
       </div>
 
-      <div class="pane runs-pane">
-        <StrategyRunTable
-          compact
-          :runs="tableRuns"
-          :selected-run-id="selectedRunId"
-          :baseline-run-ids="baselineRunIds"
-          :param-keys="tableParamKeys"
-          :scope-label="tableScope"
-          :all-versions="scopeAll"
-          @select-run="emit('selectRun', $event)"
-          @toggle-baseline="emit('toggleBaseline', $event)"
-          @toggle-scope="scopeAll = !scopeAll"
-        />
-      </div>
     </section>
 
     <aside class="research-side">
@@ -328,8 +304,13 @@ function inputsLabel(manifest: any): string {
         />
       </div>
 
-      <BatchResearch
-        class="pane research-pane"
+      <details class="pane research-pane">
+        <summary class="side-more-summary">
+          <span>{{ t('Parameter research') }}</span>
+          <span class="sub">{{ t('{n} batches', { n: batches.length }) }}</span>
+        </summary>
+        <BatchResearch
+        class="research-inner"
         :batches="batches"
         :version="version"
         :latest-version="latestVersion"
@@ -340,9 +321,15 @@ function inputsLabel(manifest: any): string {
         @select-run="emit('selectRun', $event)"
         @compare-top="emit('compareRuns', $event)"
         @sweep="emit('sweep')"
-      />
+        />
+      </details>
 
       <div class="pane entry-pane">
+        <button class="entry" @click="emit('tab', 'backtest')">
+          <span class="entry-label">{{ t('Run details') }}</span>
+          <span class="entry-meta sub">{{ t('{n} runs', { n: completedCount }) }}</span>
+          <span class="entry-go">›</span>
+        </button>
         <button class="entry" @click="emit('tab', 'code')">
           <span class="entry-label">{{ t('Source code') }}</span>
           <span class="entry-meta sub">
@@ -526,8 +513,36 @@ function inputsLabel(manifest: any): string {
 }
 .runs-pane :deep(.run-table-card) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .runs-pane :deep(.run-table-scroll) { max-height: none; flex: 1; min-height: 0; }
-.research-pane { flex: none; min-height: 0; overflow: auto; }
+.research-pane { flex: none; min-height: 0; overflow: auto; padding-top: 0; }
+.research-pane > summary { padding: 8px 0; }
+.research-pane[open] > summary { border-bottom: 1px dashed var(--border); margin-bottom: 8px; }
+.research-inner { display: block; }
+/* The summary is the title; the card keeps its controls below it. */
+.research-pane :deep(.research-title) { display: none; }
 .compare-head { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 2px; }
+.decision {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 6%, transparent);
+  font-size: 11px;
+}
+.decision-text { color: var(--text); }
+.decision .link-btn { margin-left: auto; color: var(--red); }
+.metric-toggle {
+  align-self: center;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.metric-toggle:hover { color: var(--text); }
 .compare-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .compare-pickers { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .compare-hint { font-size: 10px; }
