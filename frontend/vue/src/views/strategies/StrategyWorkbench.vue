@@ -147,6 +147,14 @@ const TAB_LABELS: Record<DetailTab, string> = {
   instances: 'Deployments',
 }
 
+/** Each tab is one artifact; the source tab names the version it shows. */
+function tabLabel(tab: DetailTab) {
+  if (tab === 'code' && viewingVersion.value?.version) {
+    return `${t('Source code')} · v${viewingVersion.value.version}`
+  }
+  return t(TAB_LABELS[tab])
+}
+
 const ADDABLE_VIEWS: DetailTab[] = ['backtest', 'code', 'instances']
 const addMenu = ref(false)
 
@@ -205,11 +213,21 @@ const selectedId = computed(() => row.value?.strategy_id || (isDraft.value ? '' 
 // One run is shown against a baseline. The default baseline is the best run
 // of the previous version, so the first thing on screen answers "did the last
 // change help?" instead of "what did the latest run do?".
-const selectedRunId = ref('')
+// The canvas is addressed by its artifact: ?run= + ?with= + ?batch= (and
+// ?version= for the source view) rebuild exactly what the link saw.
+const queryRun = String(route.query.run || '').trim()
+const queryWith = String(route.query.with || '')
+  .split(',')
+  .map(value => value.trim())
+  .filter(Boolean)
+  .slice(0, 3)
+const queryBatch = String(route.query.batch || '').trim()
+
+const selectedRunId = ref(queryRun)
 // Up to three runs to compare against; the first one drives the metric deltas.
-const baselineRunIds = ref<string[]>([])
+const baselineRunIds = ref<string[]>(queryWith)
 // Baselines the user picked stay; the inferred one follows the selection.
-const baselinePinned = ref(false)
+const baselinePinned = ref(queryWith.length > 0)
 const runDetails = reactive<Record<string, { equity: any[]; metrics: Record<string, any> }>>({})
 
 const completedRuns = computed(() =>
@@ -375,7 +393,7 @@ function resetBaselines() {
 }
 
 // ── Parameter research ──────────────────────────────────────────────────
-const selectedBatchId = ref('')
+const selectedBatchId = ref(queryBatch)
 const batchDetail = ref<any | null>(null)
 const batchLoading = ref(false)
 
@@ -405,6 +423,75 @@ function compareTopRuns(ids: string[]) {
 }
 
 watch(backtestRuns, syncRunSelection)
+
+/** Mirror the artifact (selected run, pinned baselines, sweep scope) into the URL. */
+watch(
+  [selectedRunId, baselineRunIds, selectedBatchId, row],
+  () => {
+    if (!row.value) return
+    const next: Record<string, string> = {}
+    for (const [key, value] of Object.entries(route.query)) {
+      if (value === null || value === undefined) continue
+      next[key] = String(value)
+    }
+    const put = (key: string, value: string) => {
+      if (value) next[key] = value
+      else delete next[key]
+    }
+    put('run', selectedRunId.value)
+    put('with', baselinePinned.value && baselineRunIds.value.length ? baselineRunIds.value.join(',') : '')
+    put('batch', selectedBatchId.value)
+    const left = new URLSearchParams(next).toString()
+    const right = new URLSearchParams(route.query as any).toString()
+    if (left !== right) {
+      lastWrittenQuery = left
+      void router.replace({ query: next })
+    }
+  },
+  { deep: true },
+)
+
+/** A link, the back button or a pasted URL re-opens the artifact it names. */
+let lastWrittenQuery = ''
+watch(
+  () => new URLSearchParams(route.query as any).toString(),
+  (current) => {
+    if (!row.value || current === lastWrittenQuery) return
+    const query = route.query
+    const nextRun = String(query.run || '').trim()
+    if (nextRun !== selectedRunId.value) {
+      selectedRunId.value = nextRun
+      if (!nextRun) return
+    }
+    const nextWith = String(query.with || '')
+      .split(',')
+      .map(value => value.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+    if (nextWith.join(',') !== baselineRunIds.value.join(',')) {
+      baselineRunIds.value = nextWith
+      baselinePinned.value = nextWith.length > 0
+      if (!nextWith.length) syncRunSelection()
+    }
+    const nextBatch = String(query.batch || '').trim()
+    if (nextBatch !== selectedBatchId.value) void selectBatch(nextBatch)
+    const nextVersion = Number(query.version || 0)
+    if (nextVersion && Number(viewingVersion.value?.version || 0) !== nextVersion) {
+      void loadVersion(nextVersion, false)
+    } else if (!nextVersion && viewingVersion.value) {
+      viewingVersion.value = null
+    }
+  },
+)
+
+/** A link may pin a sweep: open it once the strategy is loaded. */
+watch(
+  row,
+  (value) => {
+    if (value && selectedBatchId.value && !batchDetail.value) void selectBatch(selectedBatchId.value)
+  },
+  { immediate: true },
+)
 watch(
   () => [selectedRunId.value, baselineRunIds.value.join('|')],
   async ([selected, baselines]) => {
@@ -1316,7 +1403,7 @@ defineExpose({
                 :title="tab === 'overview' ? row.strategy_name : undefined"
                 @click="detailTab = tab"
               >
-                <span class="head-tab-label">{{ t(TAB_LABELS[tab]) }}</span>
+                <span class="head-tab-label">{{ tabLabel(tab) }}</span>
                 <span
                   v-if="tab !== 'overview'"
                   class="head-tab-close"
