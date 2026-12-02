@@ -362,6 +362,22 @@ async function ensureRunDetail(runId: string) {
   }
 }
 
+/** A chip in the transcript opens the artifact it names, by the same URL a link uses. */
+function openArtifact(artifact: { kind: 'run' | 'sweep'; id: string }) {
+  if (!artifact?.id) return
+  if (artifact.kind === 'run') {
+    selectRun(artifact.id)
+    openTab('overview')
+    return
+  }
+  openTab('overview')
+  void selectBatch(artifact.id)
+}
+
+const runNames = computed<Record<string, string>>(() =>
+  Object.fromEntries(backtestRuns.value.map((run: any) => [run.run_id, run.name || run.run_id])),
+)
+
 function selectRun(runId: string) {
   selectedRunId.value = runId
   if (baselinePinned.value) {
@@ -1534,7 +1550,9 @@ defineExpose({
       :title="t('Research assistant')"
       :name="row?.strategy_name || ''"
       :seeding="versionsList.length <= 1"
+      :artifact-names="runNames"
       @open-run="openRunFromAssistant"
+      @open-artifact="openArtifact"
     />
   </div>
 </template>

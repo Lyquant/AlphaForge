@@ -184,6 +184,13 @@ const runningInstances = computed(
   () => instanceList.value.filter((item: any) => item.status === 'running').length,
 )
 
+/** Why this version exists — the note the assistant wrote when it saved it. */
+const versionNote = computed(() => {
+  const version = Number((props.selectedRun as any)?.source_version || 0)
+  if (!version) return ''
+  return String(props.versions.find((item: any) => Number(item.version) === version)?.note || '')
+})
+
 const tableScope = computed(() =>
   props.batchDetail
     ? props.batchDetail.label || props.batchDetail.batch_id
@@ -259,6 +266,7 @@ function inputsLabel(manifest: any): string {
               <template v-if="runParams"> · {{ runParams }}</template>
             </span>
           </div>
+          <div v-if="versionNote" class="compare-note sub" :title="versionNote">{{ versionNote }}</div>
           <RunAnalytics
             :points="selectedEquity"
             :baselines="chartBaselines"
@@ -529,6 +537,15 @@ function inputsLabel(manifest: any): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.compare-note {
+  margin: 0 0 4px;
+  font-size: 10.5px;
+  color: var(--text2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .compare-facts { display: block; font-size: 10px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; }
 

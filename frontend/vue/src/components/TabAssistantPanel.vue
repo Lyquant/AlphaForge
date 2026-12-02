@@ -35,11 +35,14 @@ const props = withDefaults(
     interval?: string
     /** A strategy that is still the empty stub: the panel offers to write it. */
     seeding?: boolean
+    /** Run id → name, so an artifact chip reads as the run, not its id. */
+    artifactNames?: Record<string, string>
   }>(),
   { title: 'Research assistant', context: '', name: '', interval: '1d', seeding: false },
 )
 const emit = defineEmits<{
   (event: 'open-run', runId: string): void
+  (event: 'open-artifact', artifact: { kind: 'run' | 'sweep'; id: string; label: string }): void
   (event: 'chart-action', action: Record<string, any>): void
 }>()
 
@@ -234,9 +237,11 @@ type ToolItem = {
   ok: boolean
 }
 
+type ArtifactRef = { kind: 'run' | 'sweep'; id: string; label: string }
+
 type Item =
   | { type: 'user'; id: number; text: string }
-  | { type: 'assistant'; id: number; text: string }
+  | { type: 'assistant'; id: number; text: string; artifacts?: ArtifactRef[] }
   | { type: 'error'; id: number; text: string }
   | { type: 'compaction'; id: number; text: string; messages: number }
   | { type: 'run'; id: number; thoughts: string[]; tools: ToolItem[]; failed: number }
@@ -270,6 +275,13 @@ const items = computed<Item[]>(() => {
   }
   const out: Item[] = []
   let run: Extract<Item, { type: 'run' }> | null = null
+  // What this turn produced, so the reply can carry it as a chip instead of an
+  // id the reader has to hunt for in the run list.
+  let pendingArtifacts: ArtifactRef[] = []
+  const noteArtifact = (artifact: ArtifactRef) => {
+    if (pendingArtifacts.some(item => item.kind === artifact.kind && item.id === artifact.id)) return
+    pendingArtifacts.push(artifact)
+  }
 
   const startRun = (id: number) => {
     if (!run) run = { type: 'run', id, thoughts: [], tools: [], failed: 0 }
@@ -299,7 +311,20 @@ const items = computed<Item[]>(() => {
     const step = steps[index]
     if (step.role === 'user') {
       flush()
+      pendingArtifacts = []
       out.push({ type: 'user', id: step.id, text: step.content })
+      continue
+    }
+    if (step.kind === 'tool_result' && ['run_backtest', 'run_sweep', 'deploy_run'].includes(String(step.tool_name))) {
+      const payload = resultOf(step) || {}
+      const runId = String(payload.run_id || '')
+      const batchId = String(payload.batch_id || '')
+      if (runId) {
+        noteArtifact({ kind: 'run', id: runId, label: props.artifactNames?.[runId] || runId })
+      }
+      if (batchId) {
+        noteArtifact({ kind: 'sweep', id: batchId, label: String(payload.label || batchId) })
+      }
       continue
     }
     if (step.kind === 'tool_calls') {
@@ -348,7 +373,13 @@ const items = computed<Item[]>(() => {
         startRun(step.id).thoughts.push(step.content)
       } else {
         flush()
-        out.push({ type: 'assistant', id: step.id, text: step.content })
+        out.push({
+          type: 'assistant',
+          id: step.id,
+          text: step.content,
+          artifacts: pendingArtifacts.length ? [...pendingArtifacts] : undefined,
+        })
+        pendingArtifacts = []
       }
     }
   }
@@ -1363,6 +1394,19 @@ defineExpose({ refresh })
             </details>
           </div>
         </details>
+        <div v-if="item.type === 'assistant' && item.artifacts?.length" class="ap-artifacts">
+          <button
+            v-for="artifact in item.artifacts"
+            :key="artifact.kind + artifact.id"
+            class="ap-artifact"
+            :title="artifact.id"
+            @click="emit('open-artifact', artifact)"
+          >
+            <span class="ap-artifact-kind">{{ artifact.kind === 'run' ? t('Backtest') : t('Sweeps') }}</span>
+            <span class="ap-artifact-label">{{ artifact.label }}</span>
+            <span class="ap-artifact-go">›</span>
+          </button>
+        </div>
       </template>
 
       <div
@@ -2417,4 +2461,22 @@ defineExpose({ refresh })
   flex: 0 1 auto;
   max-width: 220px;
 }
+.ap-artifacts { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px; }
+.ap-artifact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ap-artifact:hover { border-color: var(--primary); }
+.ap-artifact-kind { color: var(--text2); font-size: 10px; }
+.ap-artifact-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-artifact-go { color: var(--text2); }
 </style>
