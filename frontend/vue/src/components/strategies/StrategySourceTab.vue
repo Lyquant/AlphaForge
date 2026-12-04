@@ -10,6 +10,8 @@ const props = defineProps<{
   versions?: any[]
   viewingVersion?: any
   runs?: any[]
+  /** The canvas owns the object index, so the rail is hidden there. */
+  embedded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -191,8 +193,8 @@ function pick(version: number) {
 </script>
 
 <template>
-  <div class="src-page">
-    <aside class="src-versions">
+  <div class="src-page" :class="{ embedded }">
+    <aside v-if="!embedded" class="src-versions">
       <button
         v-for="version in ordered"
         :key="version.version"
@@ -340,6 +342,8 @@ function pick(version: number) {
   min-height: 0;
   min-width: 0;
 }
+.src-page.embedded { gap: 0; }
+.src-page.embedded .src-body { min-height: 0; }
 .src-versions {
   flex: 0 0 232px;
   min-height: 0;

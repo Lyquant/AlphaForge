@@ -21,7 +21,7 @@ import { t } from '../../i18n'
 import { DRAFT_TAB_ID, useStrategyTabsStore } from '../../stores/strategyTabs'
 import StrategyFormPanel from '../../components/strategies/StrategyFormPanel.vue'
 import StrategyInstancesTab from '../../components/strategies/StrategyInstancesTab.vue'
-import StrategyOverview from '../../components/strategies/StrategyOverview.vue'
+import StrategyCanvas from '../../components/strategies/StrategyCanvas.vue'
 import StrategySourceTab from '../../components/strategies/StrategySourceTab.vue'
 import StrategyBacktestsTab from '../../components/strategies/StrategyBacktestsTab.vue'
 import TabAssistantPanel from '../../components/TabAssistantPanel.vue'
@@ -1458,9 +1458,20 @@ defineExpose({
           </div>
         </Teleport>
 
-        <StrategyOverview
+        <StrategyCanvas
           v-if="detailTab === 'overview'"
           :strategy="row"
+          :versions="versionsList"
+          :runs="backtestRuns"
+          :batches="strategyBatches"
+          :version-batches="versionBatches"
+          :instances="instanceRows"
+          :accounts="accounts"
+          :instance-form="instanceForm"
+          :focus-instance="String(route.query.instance || '')"
+          :create-instance="createInstance"
+          :backtest-instance="backtestInstance"
+          :open-trading-instance="openTradingInstance"
           :selected-run="selectedRun"
           :selected-metrics="selectedMetrics"
           :selected-equity="selectedEquity"
@@ -1468,30 +1479,29 @@ defineExpose({
           :baseline-runs="baselineRuns"
           :baseline-equities="baselineEquities"
           :baseline-run-ids="baselineRunIds"
-          :versions="versionsList"
-          :logs="logsList"
-          :runs="backtestRuns"
-          :preview="preview"
-          :previewing="previewing"
-          :backtest-busy="backtestBusy"
-          @run="runBacktest(row.strategy_id)"
-          @edit="startEdit(row)"
-          @delete="remove(row)"
-          @preview="runPreview"
-          @tab="openTab($event as DetailTab)"
-          :instances="instanceRows"
-          :batches="versionBatches"
-          :version="selectedVersion"
-          :latest-version="latestVersion"
+          :viewing-version="viewingVersion"
           :selected-batch-id="selectedBatchId"
           :batch-detail="batchDetail"
           :batch-loading="batchLoading"
+          :version="selectedVersion"
+          :latest-version="latestVersion"
+          :logs="logsList"
+          :preview="preview"
+          :previewing="previewing"
+          :backtest-busy="backtestBusy"
           @select-run="selectRun"
           @toggle-baseline="toggleBaseline"
-          @reset-baselines="resetBaselines"
+          @view-version="loadVersion"
+          @restore-version="restoreVersion"
+          @contract="loadContract"
           @select-batch="selectBatch"
           @compare-runs="compareTopRuns"
           @sweep="openSweep(row.strategy_id)"
+          @edit="startEdit(row)"
+          @delete="remove(row)"
+          @preview="runPreview"
+          @run="runBacktest(row.strategy_id)"
+          @tab="openTab($event as DetailTab)"
         />
 
         <StrategySourceTab
