@@ -16,6 +16,7 @@ import { t } from '../../i18n'
 import { useLastEntity } from '../../composables'
 import { useToast } from '../../stores/toast'
 import { useMarketsStore } from '../../stores/markets'
+import { useChartsStore } from '../../stores/charts'
 import { useResearchStore } from '../../stores/research'
 import TablePager from '../../components/TablePager.vue'
 import IndicatorsAlertsPanel from '../../components/indicators/IndicatorsAlertsPanel.vue'
@@ -50,6 +51,31 @@ const marketsStore = useMarketsStore()
 const research = useResearchStore()
 const route = useRoute()
 const router = useRouter()
+const charts = useChartsStore()
+charts.init()
+
+/** Chart tabs are page state now: a chart is an object, not a research session. */
+function chartQueryOf(tab: { id: string; market: string; interval: string; symbol: string }) {
+  return { chart: tab.id, market: tab.market, interval: tab.interval, ...(tab.symbol ? { symbol: tab.symbol } : {}) }
+}
+
+function switchChart(tab: { id: string; market: string; interval: string; symbol: string }) {
+  charts.activate(tab.id)
+  void router.push({ path: '/markets', query: chartQueryOf(tab) })
+}
+
+function newChart() {
+  const tab = charts.create()
+  switchChart(tab)
+}
+
+function closeChart(tab: { id: string; market: string; interval: string; symbol: string }) {
+  const wasActive = tab.id === charts.activeId
+  const next = charts.remove(tab.id)
+  if (!wasActive) return
+  const target = charts.tabs.find(item => item.id === next)
+  if (target) switchChart(target)
+}
 
 // A chart tab supplies its own instrument; the route only carries it so links
 // and tab labels stay shareable. Props win over the query at mount time.
@@ -2780,6 +2806,27 @@ onUnmounted(() => {
       flush
     >
       <template #canvas>
+    <div class="chart-tabs">
+      <button
+        v-for="tab in charts.tabs"
+        :key="tab.id"
+        class="chart-tab"
+        :class="{ active: tab.id === (route.query.chart || charts.activeId) }"
+        :title="`${tab.market} · ${tab.interval}`"
+        @click="switchChart(tab)"
+      >
+        <span class="chart-tab-label">{{ tab.symbol || t('Chart') }}</span>
+        <span class="chart-tab-meta">{{ tab.interval }}</span>
+        <span
+          v-if="charts.tabs.length > 1"
+          class="chart-tab-close"
+          role="button"
+          @click.stop="closeChart(tab)"
+        >×</span>
+      </button>
+      <button class="chart-tab add" :title="t('New chart')" @click="newChart">+</button>
+    </div>
+
     <div v-if="replayMode" class="card replay-bar">
       <div class="replay-controls">
         <button class="btn btn-xs" @click="toggleReplay">{{ replayPlaying ? t('Pause') : t('Play') }}</button>
@@ -3307,6 +3354,49 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.chart-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px dashed var(--border);
+  margin: -12px -12px 0;
+  padding: 0 12px;
+}
+.chart-tabs::-webkit-scrollbar { display: none; }
+.chart-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 8px 5px;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chart-tab:hover { color: var(--text); }
+.chart-tab.active { color: var(--text); font-weight: 600; }
+.chart-tab-meta { font-size: 9.5px; color: var(--text2); }
+.chart-tab-close {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.4;
+}
+.chart-tab:hover .chart-tab-close,
+.chart-tab.active .chart-tab-close { opacity: 1; }
+.chart-tab-close:hover { background: var(--hover); }
+.chart-tab.add { width: 24px; justify-content: center; font-size: 15px; }
+
 .chip-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 4px; }
 .side-section { margin-bottom: 14px; }
 .side-title-row { display: flex; align-items: baseline; justify-content: space-between; }

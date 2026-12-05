@@ -10,15 +10,14 @@ import { useSessions, type SessionKind } from '../composables/useSessions'
 const route = useRoute()
 const { groups, open, create } = useSessions()
 
-const kind = computed<SessionKind | ''>(() => {
-  const entityTabs = moduleForRoute(route).entityTabs
-  if (entityTabs === 'charts') return 'chart'
-  if (entityTabs === 'strategies') return 'strategy'
-  return ''
-})
+// Sessions are research projects, so only the strategies module has them; a
+// chart page carries its own tab strip.
+const kind = computed<SessionKind | ''>(() =>
+  moduleForRoute(route).entityTabs === 'strategies' ? 'strategy' : '',
+)
 const rows = computed(() => groups.value.flatMap((group) => group.rows))
 const selected = computed(() => rows.value.find((row) => row.active)?.key || '')
-const addLabel = computed(() => (kind.value === 'chart' ? t('New chart') : t('Open a strategy')))
+const addLabel = computed(() => t('Open a strategy'))
 
 function pick(event: Event) {
   const key = (event.target as HTMLSelectElement).value
@@ -46,7 +45,7 @@ function pick(event: Event) {
       class="session-switch-add"
       :title="addLabel"
       :aria-label="addLabel"
-      @click="create(kind)"
+      @click="create()"
     >+</button>
   </div>
 </template>

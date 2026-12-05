@@ -28,7 +28,7 @@ onMounted(() => {
           class="sess-add"
           :title="group.addLabel"
           :aria-label="group.addLabel"
-          @click="create(group.kind)"
+          @click="create()"
         >
           <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
             <path d="M6 2.2v7.6M2.2 6h7.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
