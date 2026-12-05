@@ -2801,7 +2801,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div>
+  <div class="chart-page">
     <WorkbenchLayout
       flush
     >
@@ -3354,6 +3354,17 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* The workbench fills its parent, so this wrapper must have a height of its
+   own; without it the chart's fit loop measures an auto-height parent and
+   grows the canvas on every resize. */
+.chart-page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chart-page > :deep(.workbench) { flex: 1; min-height: 0; }
+
 .chart-tabs {
   display: flex;
   align-items: stretch;
