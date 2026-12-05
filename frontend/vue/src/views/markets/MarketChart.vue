@@ -937,6 +937,10 @@ function legendRemoveIndicator(id: string) {
   legendMenuId.value = ''
 }
 
+function marketLabelOf(key: string) {
+  return marketsStore.markets.find(row => row.market === key)?.label || key
+}
+
 function marketLabel() {
   return marketsStore.markets.find(row => row.market === market.value)?.label || market.value
 }
@@ -2803,29 +2807,36 @@ onUnmounted(() => {
   <div class="chart-page">
     <WorkbenchLayout
       flush
+      :browser-label="t('Charts')"
     >
-      <template #canvas>
-    <div class="chart-tabs">
-      <button
-        v-for="tab in charts.tabs"
-        :key="tab.id"
-        class="chart-tab"
-        :class="{ active: tab.id === (route.query.chart || charts.activeId) }"
-        :title="`${tab.market} · ${tab.interval}`"
-        @click="switchChart(tab)"
-      >
-        <span class="chart-tab-label">{{ tab.symbol || t('Chart') }}</span>
-        <span class="chart-tab-meta">{{ tab.interval }}</span>
-        <span
-          v-if="charts.tabs.length > 1"
-          class="chart-tab-close"
-          role="button"
-          @click.stop="closeChart(tab)"
-        >×</span>
-      </button>
-      <button class="chart-tab add" :title="t('New chart')" @click="newChart">+</button>
-    </div>
+      <template #browser>
+        <div class="chart-browser">
+          <div class="chart-browser-head">
+            <span class="chart-browser-title">{{ t('Charts') }}</span>
+            <button class="btn btn-xs" :title="t('New chart')" @click="newChart">+</button>
+          </div>
+          <div class="chart-browser-list">
+            <button
+              v-for="tab in charts.tabs"
+              :key="tab.id"
+              class="chart-browser-row"
+              :class="{ active: tab.id === (route.query.chart || charts.activeId) }"
+              @click="switchChart(tab)"
+            >
+              <span class="chart-browser-label">{{ tab.symbol || t('Chart') }}</span>
+              <span class="chart-browser-meta">{{ marketLabelOf(tab.market) }} · {{ tab.interval }}</span>
+              <span
+                v-if="charts.tabs.length > 1"
+                class="chart-browser-close"
+                role="button"
+                @click.stop="closeChart(tab)"
+              >×</span>
+            </button>
+          </div>
+        </div>
+      </template>
 
+      <template #canvas>
     <div v-if="replayMode" class="card replay-bar">
       <div class="replay-controls">
         <button class="btn btn-xs" @click="toggleReplay">{{ replayPlaying ? t('Pause') : t('Play') }}</button>
@@ -3356,48 +3367,46 @@ onUnmounted(() => {
 }
 .chart-page > :deep(.workbench) { flex: 1; min-height: 0; }
 
-.chart-tabs {
+.chart-browser { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; }
+.chart-browser-head {
   display: flex;
-  align-items: stretch;
-  gap: 2px;
-  flex: none;
-  overflow-x: auto;
-  scrollbar-width: none;
-  border-bottom: 1px dashed var(--border);
-  margin: -12px -12px 0;
-  padding: 0 12px;
-}
-.chart-tabs::-webkit-scrollbar { display: none; }
-.chart-tab {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   flex: none;
-  padding: 6px 8px 5px;
-  border: none;
-  background: transparent;
-  color: var(--text2);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
 }
-.chart-tab:hover { color: var(--text); }
-.chart-tab.active { color: var(--text); font-weight: 600; }
-.chart-tab-meta { font-size: 9.5px; color: var(--text2); }
-.chart-tab-close {
-  display: inline-grid;
-  place-items: center;
+.chart-browser-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.chart-browser-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; }
+.chart-browser-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.chart-browser-row:hover { background: var(--hover); }
+.chart-browser-row.active { background: color-mix(in srgb, var(--primary) 9%, transparent); }
+.chart-browser-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-browser-meta { margin-left: auto; font-size: 9.5px; color: var(--text2); white-space: nowrap; }
+.chart-browser-close {
   width: 14px;
   height: 14px;
+  display: inline-grid;
+  place-items: center;
   border-radius: 3px;
+  color: var(--text2);
   font-size: 12px;
   line-height: 1;
-  opacity: 0.4;
+  opacity: 0.5;
 }
-.chart-tab:hover .chart-tab-close,
-.chart-tab.active .chart-tab-close { opacity: 1; }
-.chart-tab-close:hover { background: var(--hover); }
-.chart-tab.add { width: 24px; justify-content: center; font-size: 15px; }
+.chart-browser-close:hover { opacity: 1; background: var(--hover); }
 
 .chip-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 4px; }
 .side-section { margin-bottom: 14px; }
