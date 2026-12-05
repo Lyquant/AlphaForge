@@ -24,7 +24,6 @@ import StrategyInstancesTab from '../../components/strategies/StrategyInstancesT
 import StrategyCanvas from '../../components/strategies/StrategyCanvas.vue'
 import StrategySourceTab from '../../components/strategies/StrategySourceTab.vue'
 import StrategyBacktestsTab from '../../components/strategies/StrategyBacktestsTab.vue'
-import TabAssistantPanel from '../../components/TabAssistantPanel.vue'
 
 const props = defineProps<{
   strategyId: string
@@ -1556,16 +1555,7 @@ defineExpose({
       </div>
     </div>
 
-    <TabAssistantPanel
-      v-if="!isDraft"
-      :scope="assistantScope"
-      :title="t('Research assistant')"
-      :name="row?.strategy_name || ''"
-      :seeding="versionsList.length <= 1"
-      :artifact-names="runNames"
-      @open-run="openRunFromAssistant"
-      @open-artifact="openArtifact"
-    />
+
   </div>
 </template>
 

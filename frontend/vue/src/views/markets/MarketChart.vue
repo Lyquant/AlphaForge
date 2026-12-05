@@ -27,7 +27,6 @@ import TradingViewLibrary from '../../components/indicators/TradingViewLibrary.v
 import IndicatorSettingsDialog from '../../components/indicators/IndicatorSettingsDialog.vue'
 import IndicatorsCreateModal from '../../components/indicators/IndicatorsCreateModal.vue'
 import WorkbenchLayout from '../../components/WorkbenchLayout.vue'
-import TabAssistantPanel from '../../components/TabAssistantPanel.vue'
 import type {
   ActiveIndicator,
   IndicatorDef,
@@ -3171,15 +3170,7 @@ onUnmounted(() => {
 
     </WorkbenchLayout>
 
-    <TabAssistantPanel
-      v-if="loadedSymbol"
-      :scope="{ kind: 'chart', market, symbol: loadedSymbol }"
-      :title="t('Research assistant')"
-      :name="loadedSymbol || symbolInput"
-      :interval="interval"
-      :context="chartAssistantContext"
-      @chart-action="applyChartAction"
-    />
+
 
     <div v-if="showAlerts" class="alerts-backdrop" @click.self="showAlerts = false">
       <div class="alerts-drawer">
