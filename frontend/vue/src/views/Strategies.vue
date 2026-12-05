@@ -71,12 +71,6 @@ function pickStrategy(row: StrategyRow) {
   void router.push({ path: '/strategies', query })
 }
 
-/** A strategy picked in the canvas index opens the same way the list does. */
-function pickStrategyById(id: string) {
-  const row = browseRows.value.find(item => item.strategy_id === id)
-  if (row) pickStrategy(row)
-}
-
 // A new tab opens on a real strategy: the row is created first so the tab has
 // an id (and therefore its own assistant) from the first second.
 const creating = ref(false)
@@ -380,7 +374,47 @@ onBeforeRouteLeave(() => canLeaveTab())
 </script>
 
 <template>
-  <WorkbenchLayout flush>
+  <WorkbenchLayout flush :browser-label="t('Strategies')">
+    <template #browser>
+      <div class="strategy-browser-pane">
+        <div class="strategy-browser-head">
+          <span class="strategy-browser-title">{{ t('Strategies') }}</span>
+          <button
+            class="btn btn-xs"
+            :disabled="creating"
+            :title="t('New strategy')"
+            @click="startCreate"
+          >{{ creating ? '…' : '+' }}</button>
+        </div>
+        <StrategyBrowserCompact
+          class="strategy-browser-list"
+          :rows="browseRows"
+          :total="browseTotal"
+          :page="browsePage"
+          :page-size="browsePageSize"
+          :loading="browseLoading"
+          :error="loadError"
+          :markets="marketsStore.markets"
+          :selected-id="activeTab?.id || ''"
+          v-model:query="browseQuery"
+          v-model:market="browseMarket"
+          v-model:engine="browseEngine"
+          v-model:origin="browseOrigin"
+          @search="onBrowseSearch"
+          @select="pickStrategy"
+          @page="changeBrowsePage"
+          @page-size="changeBrowseSize"
+          @update:market="loadBrowse"
+          @update:engine="loadBrowse"
+          @update:origin="loadBrowse"
+        />
+        <footer class="strategy-browser-foot">
+          <PythonStrategiesPanel />
+          <button class="btn btn-xs" @click="openPage('/strategies/results')">{{ t('All backtests') }}</button>
+          <button class="btn btn-xs" @click="openPage('/strategies/portfolios')">{{ t('Portfolios') }}</button>
+        </footer>
+      </div>
+    </template>
     <template v-if="showAgentStrip" #toolbar>
       <div class="agent-strip" :class="{ live: agentRunning.length > 0 }">
         <span class="agent-dot" aria-hidden="true"></span>
@@ -420,10 +454,6 @@ onBeforeRouteLeave(() => canLeaveTab())
         :key="activeTab.id"
         ref="workbench"
         :strategy-id="activeTab.id"
-        :strategies="browseRows"
-        :selected-strategy-id="activeTab.id"
-        @select-strategy="pickStrategyById"
-        @create-strategy="startCreate"
         @saved="onSaved"
         @renamed="onRenamed"
         @deleted="onDeleted"
@@ -537,6 +567,24 @@ onBeforeRouteLeave(() => canLeaveTab())
   padding: 24px;
   text-align: center;
   color: var(--text2);
+}
+.strategy-browser-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+.strategy-browser-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.strategy-browser-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.strategy-browser-list { flex: 1; min-height: 0; overflow: auto; }
+.strategy-browser-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
 }
 .strategy-canvas-empty h3 { font-size: 14px; color: var(--text); margin-bottom: 4px; }
 .strategy-canvas-empty .sub { margin-bottom: 10px; }

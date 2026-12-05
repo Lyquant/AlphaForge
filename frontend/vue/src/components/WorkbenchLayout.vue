@@ -51,7 +51,7 @@ onUnmounted(() => {
     class="workbench"
     :class="{ 'wb-fill': fill, 'wb-flush': flush }"
   >
-    <Teleport v-if="hasBrowser" to="#af-drawer-body">
+    <Teleport v-if="hasBrowser" to="#af-drawer-list">
       <slot name="browser" />
     </Teleport>
 

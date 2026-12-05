@@ -72,9 +72,11 @@ export const useDrawerStore = defineStore('drawer', () => {
   // uses the subtitle for the strategy/symbol it belongs to.
   const listTitle = ref('')
   const listSubtitle = ref('')
+  const chatTitle = ref('')
+  const chatSubtitle = ref('')
 
   const width = computed(() =>
-    listTitle.value
+    listTitle.value || chatTitle.value
       ? Math.min(listWidth.value, maxListWidth(viewportWidth.value))
       : menuWidth.value,
   )
@@ -103,7 +105,7 @@ export const useDrawerStore = defineStore('drawer', () => {
   }
 
   function setWidth(value: number) {
-    if (listTitle.value) {
+    if (listTitle.value || chatTitle.value) {
       listWidth.value = clamp(value, LIST_WIDTH, maxListWidth(viewportWidth.value))
     } else {
       menuWidth.value = clamp(value, MENU_WIDTH, MAX_MENU_WIDTH)
@@ -120,11 +122,26 @@ export const useDrawerStore = defineStore('drawer', () => {
     listSubtitle.value = ''
   }
 
+  /** The session's assistant shares the drawer with the entity list. */
+  function setChat(title: string, subtitle = '') {
+    chatTitle.value = title
+    chatSubtitle.value = subtitle
+  }
+
+  function clearChat() {
+    chatTitle.value = ''
+    chatSubtitle.value = ''
+  }
+
   return {
     open,
     width,
     listTitle,
     listSubtitle,
+    chatTitle,
+    chatSubtitle,
+    setChat,
+    clearChat,
     toggle,
     setOpen,
     setWidth,

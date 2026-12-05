@@ -3,9 +3,6 @@ import { computed, ref } from 'vue'
 import { t } from '../../i18n'
 
 const props = defineProps<{
-  /** The library, so the index is a strategy list as well as an object tree. */
-  strategies?: any[]
-  selectedStrategyId?: string
   versions: any[]
   runs: any[]
   batches: any[]
@@ -15,8 +12,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [kind: string, id: string]
-  selectStrategy: [id: string]
-  createStrategy: []
 }>()
 
 const expanded = ref<Set<number>>(new Set())
@@ -78,22 +73,6 @@ const runningInstances = computed(
 
 <template>
   <aside class="idx">
-    <div class="idx-lib-head">
-      <span class="idx-head-inline">{{ t('Strategies') }}</span>
-      <button class="idx-add" :title="t('New strategy')" @click="emit('createStrategy')">+</button>
-    </div>
-    <button
-      v-for="item in (strategies || []).slice(0, 30)"
-      :key="item.strategy_id"
-      class="idx-row strategy"
-      :class="{ active: item.strategy_id === selectedStrategyId }"
-      :title="item.strategy_name"
-      @click="emit('selectStrategy', item.strategy_id)"
-    >
-      <span class="idx-label-text">{{ item.strategy_name }}</span>
-      <span class="idx-meta">{{ item.market }} · {{ item.interval }}</span>
-    </button>
-
     <div class="idx-head">{{ t('Project') }}</div>
     <button
       class="idx-row project"
@@ -174,27 +153,6 @@ const runningInstances = computed(
   overflow: auto;
   padding-right: 8px;
 }
-.idx-lib-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin: 0 0 2px;
-}
-.idx-head-inline { font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text2); }
-.idx-add {
-  width: 20px;
-  height: 18px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text2);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-.idx-add:hover { background: var(--hover); color: var(--text); }
-.idx-row.strategy { padding-left: 6px; }
 .idx-head {
   margin: 10px 0 2px;
   font-size: 9px;

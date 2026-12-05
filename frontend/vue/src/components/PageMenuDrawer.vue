@@ -23,13 +23,16 @@ const activePage = computed(() => pages.value.find(page => page.key === activeKe
 
 // Entity modules publish their list into the drawer (teleport). Settings has no
 // entity list, so the drawer falls back to its page menu.
-const listMode = computed(() => Boolean(drawer.listTitle))
+const listMode = computed(() => Boolean(drawer.listTitle || drawer.chatTitle))
 const menuMode = computed(
   () => !listMode.value && module.value.key === 'Settings' && pages.value.length > 1,
 )
 const available = computed(() => listMode.value || menuMode.value)
 const shown = computed(() => available.value && drawer.open)
-const title = computed(() => (listMode.value ? drawer.listTitle : module.value.label))
+const title = computed(() => drawer.listTitle || drawer.chatTitle || module.value.label)
+const subtitle = computed(() =>
+  drawer.listTitle ? drawer.listSubtitle : drawer.chatSubtitle,
+)
 
 /** Section of the active page selected by `?view=`. */
 const sectionKey = computed(() => {
@@ -110,8 +113,8 @@ onUnmounted(endResize)
     <div class="drawer-head">
       <span class="drawer-title">
         <span class="drawer-title-main">{{ t(title) }}</span>
-        <span v-if="drawer.listSubtitle" class="drawer-title-kicker drawer-title-sub">
-          {{ drawer.listSubtitle }}
+        <span v-if="subtitle" class="drawer-title-kicker drawer-title-sub">
+          {{ subtitle }}
         </span>
       </span>
     </div>
@@ -150,7 +153,10 @@ onUnmounted(endResize)
       </template>
     </nav>
 
-    <div id="af-drawer-body" class="drawer-body" v-show="listMode"></div>
+    <div id="af-drawer-body" class="drawer-body" v-show="listMode">
+      <div id="af-drawer-list" class="drawer-pane-list"></div>
+      <div id="af-drawer-chat" class="drawer-pane-chat"></div>
+    </div>
 
     <span class="drawer-resize" :title="t('Resize')" aria-hidden="true" @pointerdown="startResize"></span>
   </aside>
@@ -236,11 +242,36 @@ onUnmounted(endResize)
 .drawer-body {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   /* Lists and the assistant transcript never scroll sideways: a long line
      wraps, and a narrow drawer shrinks its controls instead. */
   overflow-x: hidden;
-  overflow-y: auto;
   padding: 10px;
+}
+/* The entity list and the session's assistant share the drawer: the list is a
+   compact explorer on top, the chat takes the rest. A module without a chat
+   leaves the whole body to the list. */
+.drawer-pane-list {
+  flex: 0 0 auto;
+  max-height: 50%;
+  min-height: 0;
+  overflow-y: auto;
+}
+.drawer-pane-chat {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.drawer-pane-chat:empty { display: none; }
+.drawer-body:not(:has(.drawer-pane-chat > *)) .drawer-pane-list {
+  flex: 1 1 auto;
+  max-height: none;
+}
+.drawer-pane-chat :deep(.assistant-panel) {
+  width: 100%;
+  height: 100%;
+  margin: 0;
 }
 .drawer-item {
   display: flex;

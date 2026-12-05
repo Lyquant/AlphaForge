@@ -178,7 +178,7 @@ const drawerTitle = computed(() => agentLabel.value || props.title)
 watch(
   [drawerTitle, () => props.name],
   ([title, name]) => {
-    drawer.setList(title, name || '')
+    drawer.setChat(title, name || '')
   },
   { immediate: true },
 )
@@ -1213,14 +1213,14 @@ onUnmounted(() => {
   if (timer) window.clearInterval(timer)
   if (scrollIdleTimer) window.clearTimeout(scrollIdleTimer)
   bodyResize?.disconnect()
-  if (drawer.listTitle === drawerTitle.value) drawer.clearList()
+  if (drawer.chatTitle === drawerTitle.value) drawer.clearChat()
 })
 
 defineExpose({ refresh })
 </script>
 
 <template>
-  <Teleport to="#af-drawer-body">
+  <Teleport to="#af-drawer-chat">
   <aside class="assistant-panel">
     <div v-if="!interactive" class="ap-empty">
       <p class="sub">{{ t('Open a tab first — the assistant lives in the tab.') }}</p>
