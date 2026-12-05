@@ -49,7 +49,9 @@ const pickerOpen = computed(
 
 // ── Tabs ─────────────────────────────────────────────────────────────────
 const requestedId = computed(() => String(route.query.id || ''))
-const activeId = computed(() => requestedId.value || tabs.activeId || '')
+// The module entry is the list: a bare `/strategies` shows the browser, not
+// whatever session happened to be open last.
+const activeId = computed(() => requestedId.value || BROWSE_TAB_ID)
 const activeTab = computed(
   () => tabs.tabs.find((tab) => tab.id === activeId.value) || null,
 )
@@ -314,16 +316,9 @@ onMounted(async () => {
   const urlId = requestedId.value
   if (urlId) {
     ensureTab(urlId)
-  } else if (tabs.tabs.length) {
-    void router.replace({ path: '/strategies', query: { id: tabs.activeId } })
-  } else if (browseRows.value.length) {
-    const candidate = [lastStrategy.value, browseRows.value[0]?.strategy_id].find(
-      (key) => key && browseRows.value.some((row) => row.strategy_id === key),
-    )
-    if (candidate) {
-      ensureTab(String(candidate))
-      void router.replace({ path: '/strategies', query: { id: String(candidate) } })
-    }
+  } else {
+    ensureTab(BROWSE_TAB_ID, t('Open a strategy'))
+    void router.replace({ path: '/strategies', query: { id: BROWSE_TAB_ID } })
   }
   if (String(route.query.view || '') === 'new') startCreate()
 
