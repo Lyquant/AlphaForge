@@ -41,11 +41,6 @@ const browseLoading = ref(false)
 const loadError = ref('')
 let browseTimer: number | undefined
 
-const browsing = computed(() => activeId.value === BROWSE_TAB_ID)
-// Legacy deep link: `?pick=1` used to open a dialog.
-const pickerOpen = computed(
-  () => browsing.value || String(route.query.pick || '') === '1',
-)
 
 // ── Tabs ─────────────────────────────────────────────────────────────────
 const requestedId = computed(() => String(route.query.id || ''))
@@ -66,33 +61,20 @@ function ensureTab(id: string, label = '', origin = '') {
   tabs.open({ id, label: label || id, origin })
 }
 
-function openPicker() {
+function pickStrategy(row: StrategyRow) {
   if (!canLeaveTab()) return
-  ensureTab(BROWSE_TAB_ID, t('Open a strategy'))
-  void loadBrowse()
-  const query: Record<string, string> = { id: BROWSE_TAB_ID }
+  rememberStrategy(row.strategy_id)
+  ensureTab(row.strategy_id, row.strategy_name, row.origin || 'ui')
+  const query: Record<string, string> = { id: row.strategy_id }
+  const remembered = tabs.tabOf(row.strategy_id)
+  if (remembered) query.tab = remembered
   void router.push({ path: '/strategies', query })
 }
 
-function pickStrategy(row: StrategyRow) {
-  rememberStrategy(row.strategy_id)
-  const query: Record<string, string> = {}
-  if (browsing.value) {
-    // The browse tab becomes the strategy's workbench.
-    tabs.replaceId(BROWSE_TAB_ID, {
-      id: row.strategy_id,
-      label: row.strategy_name,
-      origin: row.origin || 'ui',
-    })
-    const remembered = tabs.tabOf(row.strategy_id)
-    if (remembered) query.tab = remembered
-  } else {
-    ensureTab(row.strategy_id, row.strategy_name, row.origin || 'ui')
-    const remembered = tabs.tabOf(row.strategy_id)
-    if (remembered) query.tab = remembered
-  }
-  query.id = row.strategy_id
-  void router.push({ path: '/strategies', query })
+/** A strategy picked in the canvas index opens the same way the list does. */
+function pickStrategyById(id: string) {
+  const row = browseRows.value.find(item => item.strategy_id === id)
+  if (row) pickStrategy(row)
 }
 
 // A new tab opens on a real strategy: the row is created first so the tab has
@@ -105,15 +87,7 @@ async function startCreate() {
     const res: any = await strategiesApi.blank()
     const row = res?.strategy
     if (!row?.strategy_id) throw new Error('blank strategy was not created')
-    if (browsing.value) {
-      tabs.replaceId(BROWSE_TAB_ID, {
-        id: row.strategy_id,
-        label: row.strategy_name,
-        origin: row.origin || 'ui',
-      })
-    } else {
-      ensureTab(row.strategy_id, row.strategy_name, row.origin || 'ui')
-    }
+    ensureTab(row.strategy_id, row.strategy_name, row.origin || 'ui')
     void router.push({
       path: '/strategies',
       query: { id: row.strategy_id, tab: 'source' },
@@ -314,11 +288,17 @@ onMounted(async () => {
   await loadBrowse()
 
   const urlId = requestedId.value
-  if (urlId) {
+  if (urlId && urlId !== BROWSE_TAB_ID) {
     ensureTab(urlId)
   } else {
-    ensureTab(BROWSE_TAB_ID, t('Open a strategy'))
-    void router.replace({ path: '/strategies', query: { id: BROWSE_TAB_ID } })
+    // The module entry is list + detail: open the last strategy, else the
+    // first row, and leave the list standing beside it.
+    const candidate = [lastStrategy.value, browseRows.value[0]?.strategy_id]
+      .find(key => key && browseRows.value.some(row => row.strategy_id === key))
+    if (candidate) {
+      ensureTab(String(candidate))
+      void router.replace({ path: '/strategies', query: { id: String(candidate) } })
+    }
   }
   if (String(route.query.view || '') === 'new') startCreate()
 
@@ -367,7 +347,7 @@ watch(
   () => route.query.id,
   (value) => {
     const id = String(value || '')
-    if (id) ensureTab(id)
+    if (id && id !== BROWSE_TAB_ID) ensureTab(id)
   },
 )
 
@@ -378,10 +358,6 @@ watch(
   },
 )
 
-watch(pickerOpen, (open) => {
-  if (open) void loadBrowse()
-})
-
 // `?pick=1` links from before the browse tab still work.
 watch(
   () => route.query.pick,
@@ -390,7 +366,6 @@ watch(
     const query = { ...route.query }
     delete query.pick
     void router.replace({ path: '/strategies', query })
-    openPicker()
   },
   { immediate: true },
 )
@@ -440,61 +415,25 @@ onBeforeRouteLeave(() => canLeaveTab())
     </template>
 
     <template #canvas>
-      <div v-if="browsing" class="strategy-browse">
-        <Teleport to="#af-artifact-head">
-          <div class="artifact-head">
-            <span class="artifact-name">{{ t('Open a strategy') }}</span>
-            <span class="artifact-sub">
-              {{ t('Pick a strategy to open it in this tab, or create an empty one and let the assistant write it.') }}
-            </span>
-            <div class="artifact-actions">
-              <button class="btn btn-primary" :disabled="creating" @click="startCreate">
-                {{ creating ? t('Creating…') : `+ ${t('New strategy')}` }}
-              </button>
-            </div>
-          </div>
-        </Teleport>
-        <StrategyBrowserCompact
-          class="strategy-browse-list"
-          :rows="browseRows"
-          :total="browseTotal"
-          :page="browsePage"
-          :page-size="browsePageSize"
-          :loading="browseLoading"
-          :error="loadError"
-          :markets="marketsStore.markets"
-          :selected-id="''"
-          v-model:query="browseQuery"
-          v-model:market="browseMarket"
-          v-model:engine="browseEngine"
-          v-model:origin="browseOrigin"
-          @search="onBrowseSearch"
-          @select="pickStrategy"
-          @page="changeBrowsePage"
-          @page-size="changeBrowseSize"
-          @update:market="loadBrowse"
-          @update:engine="loadBrowse"
-          @update:origin="loadBrowse"
-        />
-        <footer class="strategy-browse-foot">
-          <PythonStrategiesPanel />
-          <button class="btn btn-xs" @click="openPage('/strategies/results')">{{ t('All backtests') }}</button>
-          <button class="btn btn-xs" @click="openPage('/strategies/portfolios')">{{ t('Portfolios') }}</button>
-        </footer>
-      </div>
       <StrategyWorkbench
-        v-else-if="activeTab"
+        v-if="activeTab && activeTab.id !== BROWSE_TAB_ID"
         :key="activeTab.id"
         ref="workbench"
         :strategy-id="activeTab.id"
+        :strategies="browseRows"
+        :selected-strategy-id="activeTab.id"
+        @select-strategy="pickStrategyById"
+        @create-strategy="startCreate"
         @saved="onSaved"
         @renamed="onRenamed"
         @deleted="onDeleted"
       />
-      <div v-else class="card strategy-canvas-empty">
-        <h3>{{ t('No strategy open') }}</h3>
-        <p class="sub">{{ t('Each strategy opens in its own tab and keeps its own research context.') }}</p>
-        <button class="btn btn-primary" @click="openPicker">{{ t('Open a strategy') }}</button>
+      <div v-else class="strategy-canvas-empty">
+        <div>
+          <h3>{{ t('No strategy selected') }}</h3>
+          <p class="sub">{{ t('Pick a strategy from the list to open its overview, backtests, source and deployments.') }}</p>
+          <button class="btn btn-primary" :disabled="creating" @click="startCreate">{{ t('New strategy') }}</button>
+        </div>
       </div>
     </template>
   </WorkbenchLayout>
@@ -503,6 +442,9 @@ onBeforeRouteLeave(() => canLeaveTab())
 </template>
 
 <style scoped>
+/* The canvas index carries the strategy list; an empty page keeps the
+   invitation centred. */
+
 .agent-strip {
   position: relative;
   display: flex;
@@ -588,4 +530,14 @@ onBeforeRouteLeave(() => canLeaveTab())
 .strategy-browse-foot { display: flex; align-items: center; gap: 6px; flex: none; }
 .picker-footer { display: flex; align-items: center; gap: 6px; width: 100%; }
 .picker-spacer { flex: 1; }
+.strategy-canvas-empty {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  padding: 24px;
+  text-align: center;
+  color: var(--text2);
+}
+.strategy-canvas-empty h3 { font-size: 14px; color: var(--text); margin-bottom: 4px; }
+.strategy-canvas-empty .sub { margin-bottom: 10px; }
 </style>

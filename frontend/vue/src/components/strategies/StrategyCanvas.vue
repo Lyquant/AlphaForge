@@ -37,6 +37,8 @@ const props = defineProps<{
   version: number
   latestVersion: number
   logs: any[]
+  strategies?: any[]
+  selectedStrategyId?: string
   preview: any
   previewing?: boolean
   backtestBusy?: boolean
@@ -56,6 +58,8 @@ const emit = defineEmits<{
   preview: []
   run: []
   tab: [tab: string]
+  selectStrategy: [id: string]
+  createStrategy: []
 }>()
 
 type Detail = 'project' | 'run' | 'version' | 'batch' | 'deploy'
@@ -257,6 +261,10 @@ function inputsLabel(manifest: any): string {
   <div class="canvas-page">
     <StrategyIndex
       class="canvas-index"
+      :strategies="strategies || []"
+      :selected-strategy-id="selectedStrategyId || ''"
+      @select-strategy="emit('selectStrategy', $event)"
+      @create-strategy="emit('createStrategy')"
       :versions="versions"
       :runs="runs"
       :batches="batches"

@@ -26,11 +26,18 @@ import StrategySourceTab from '../../components/strategies/StrategySourceTab.vue
 import StrategyBacktestsTab from '../../components/strategies/StrategyBacktestsTab.vue'
 import TabAssistantPanel from '../../components/TabAssistantPanel.vue'
 
-const props = defineProps<{ strategyId: string }>()
+const props = defineProps<{
+  strategyId: string
+  /** The library, for the canvas index's strategy picker. */
+  strategies?: any[]
+  selectedStrategyId?: string
+}>()
 const emit = defineEmits<{
   (event: 'saved', payload: { id: string; name: string; origin: string }): void
   (event: 'renamed', payload: { id: string; name: string }): void
   (event: 'deleted', payload: { id: string }): void
+  (event: 'select-strategy', id: string): void
+  (event: 'create-strategy'): void
 }>()
 
 const CODE_SAMPLE = `def initialize(context):
@@ -1461,6 +1468,10 @@ defineExpose({
         <StrategyCanvas
           v-if="detailTab === 'overview'"
           :strategy="row"
+          :strategies="strategies || []"
+          :selected-strategy-id="selectedStrategyId || strategyId"
+          @select-strategy="emit('select-strategy', $event)"
+          @create-strategy="emit('create-strategy')"
           :versions="versionsList"
           :runs="backtestRuns"
           :batches="strategyBatches"
