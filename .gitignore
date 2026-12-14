@@ -65,3 +65,4 @@ tsl/
 # Local runtime data / exports (not source)
 data/
 !data/.gitkeep
+.run/
