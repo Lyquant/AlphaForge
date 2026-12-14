@@ -21,7 +21,7 @@
 PY ?= .venv/bin/python
 DATABASE_URL ?= postgresql://localhost:5432/alphaforge
 
-.PHONY: install db-init dev-backend seed seed-membership ledger-collect ledger-summary lint format typecheck check test test-cov test-parity clean
+.PHONY: install db-init dev-backend seed seed-membership ledger-collect ledger-summary lint format typecheck check test test-ci test-ci-github test-cov test-parity clean
 
 # ── Install ──
 
@@ -83,13 +83,22 @@ test:
 		MARKET_DATABASE_URL="$${MARKET_DATABASE_URL:-postgresql://localhost:5432/qlib_cn}" \
 		$(PY) -m pytest
 
+TEST_CI_IGNORES = \
+	--ignore=backend/factors/tests/test_engine_integration.py \
+	--ignore=backend/trading/tests/test_plans.py \
+	--ignore=backend/indicators/tests/test_alerts.py \
+	--ignore=backend/backtest/tests/test_worker.py
+
 test-ci:
 	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
-		$(PY) -m pytest \
-		--ignore=backend/factors/tests/test_engine_integration.py \
-		--ignore=backend/trading/tests/test_plans.py \
-		--ignore=backend/indicators/tests/test_alerts.py \
-		--ignore=backend/backtest/tests/test_worker.py
+		MARKET_DATABASE_URL="$${MARKET_DATABASE_URL:-postgresql://localhost:5432/qlib_cn}" \
+		$(PY) -m pytest $(TEST_CI_IGNORES)
+
+# CI has no market snapshot, so the tests marked market_integration are skipped.
+test-ci-github:
+	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \
+		MARKET_DATABASE_URL="$${MARKET_DATABASE_URL:-postgresql://localhost:5432/qlib_cn}" \
+		$(PY) -m pytest $(TEST_CI_IGNORES) -m "not market_integration"
 
 test-cov:
 	DATABASE_URL="$${TEST_DATABASE_URL:-postgresql://localhost:5432/alphaforge_test}" \

@@ -25,6 +25,7 @@ def test_create_and_read_account(account):
     assert fetched["status"] == "active"
 
 
+@pytest.mark.market_integration
 def test_concurrent_steps_keep_cash_non_negative():
     import uuid
     from concurrent.futures import ThreadPoolExecutor

@@ -5,6 +5,8 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
+import pytest
+
 from backend.strategies import instances
 from backend.strategies import service as strategy_service
 from backend.strategies.spec import StrategySpec
@@ -47,6 +49,7 @@ def _teardown(source: dict, instance: dict, account: dict) -> None:
     strategy_service.delete_strategy(source["strategy_id"])
 
 
+@pytest.mark.market_integration
 def test_step_writes_intent_order_fill_and_positions():
     source, instance, account = _setup()
     try:
@@ -109,6 +112,7 @@ def test_pending_order_can_be_cancelled():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_reservation_blocks_sells():
     source, instance, account = _setup()
     try:

@@ -62,6 +62,9 @@ python_files = "test_*.py"
 # Make `import backend.X` resolvable from tests under scripts/tests/.
 pythonpath = ["."]
 filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
+markers = [
+    "market_integration: needs real market bars or an external quote provider; excluded in CI",
+]
 
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]

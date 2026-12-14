@@ -155,7 +155,7 @@ while the draft is a bare `/word`; every turn records `usage`, `cost_usd` and `l
 | Recursive self-improvement | `backend/agent/learning.py`, `agent_episodes`/`agent_lessons`, `rsi_routes.py`, `TabAssistantPanel.vue` | Every turn can become an **episode** (outcome, tool errors, user corrections, periodic nudges, session end). A low-priority `agent_reflect` job turns signals into **lessons** (injected into later prompts, token-capped) and at most one **prompt/skill proposal**; proposals wait in Settings → Assistant → Learning (journey graph) for approval (`agent:admin`), or auto-apply only with `AGENT_RSI_AUTO_APPLY=true` and high confidence. `AGENT_REFLECT=false` disables the loop; `AGENT_LESSON_PROMPT_TOKENS` caps injection. A reflection job never starts a turn, so the loop cannot recurse on its own. `/learn` turns the current session into a pending skill via `propose_skill`; `search_sessions` recalls past turns with PostgreSQL FTS. The loop is modelled on Hermes: autonomous curation, periodic nudges, cross-session recall, and operator-gated (or explicitly auto-applied) skill evolution. |
 | Long-running tasks | `backend/agent/tasks.py`, `agent_tasks`/`agent_task_steps`, `AGENT_TASK_SCHEDULER_SECONDS` | `/task <goal>` plans 1–24 bounded steps and runs **one normal turn per step**, checkpointing after each. The leader-locked scheduler starts the next step only when the session is idle; a paused/failed/cancelled step is resumable, the plan and step summaries survive a worker restart, and a token budget pauses the task. The task plan/progress/guidance live in a strip above the transcript; task completion triggers one reflection over the whole plan. |
 | Worker mode | `WORKER_MODE=external`, `scripts/run_worker.py` | API enqueues only; workers claim any job type from the DB. |
-| CI | `.github/workflows/ci.yml` | Postgres service, lint, typecheck, `make test-ci`, frontend build. |
+| CI | `.github/workflows/ci.yml` | Postgres service, lint, typecheck, `make test-ci-github`, frontend build. |
 | Schema version | `schema_migrations`, `core/schema_version.py`, `scripts/migrate.py` | Explicit deploy step; readiness fails on a stale version. |
 | Readiness / metrics | `/health/ready`, `/api/system/metrics`, `core/metrics.py` | DB, schema, market DB, worker heartbeat; Prometheus text. |
 | Backup / DR | `scripts/backup_db.sh`, `scripts/restore_db.sh`, `deploy/alphaforge-backup.*` | Nightly `pg_dump -Fc`, offsite optional, documented RPO/RTO. |
@@ -230,7 +230,8 @@ make format      # ruff format + fix
 make typecheck   # mypy backend/
 make check       # lint + typecheck
 make test        # pytest against alphaforge_test (needs the market DB)
-make test-ci     # unit subset; excludes market-dependent integration tests
+make test-ci     # full pytest subset; needs the market DB (market_integration included)
+make test-ci-github  # CI subset: same ignores, excludes @pytest.mark.market_integration
 make lock        # regenerate requirements.lock
 make clean
 ```

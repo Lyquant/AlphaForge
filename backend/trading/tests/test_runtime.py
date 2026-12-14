@@ -5,6 +5,8 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
+import pytest
+
 from backend.strategies import instances
 from backend.strategies import service as strategy_service
 from backend.strategies.spec import StrategySpec
@@ -80,6 +82,7 @@ def test_claim_due_leases_an_instance_once():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_running_instance_generates_a_pending_plan():
     source, instance, account = _setup()
     try:

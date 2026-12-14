@@ -72,6 +72,7 @@ def test_sina_fx_quote_parses(monkeypatch):
     assert quote["as_of"] is not None
 
 
+@pytest.mark.market_integration
 def test_forex_falls_back_to_sina_when_eastmoney_fails(monkeypatch):
     from backend.markets import quotes
     from backend.markets.providers import eastmoney

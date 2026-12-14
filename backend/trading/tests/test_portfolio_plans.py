@@ -45,6 +45,7 @@ def _account(source: dict, suffix: str) -> tuple[dict, dict]:
     return instance, account
 
 
+@pytest.mark.market_integration
 def test_portfolio_plan_across_accounts():
     source = _source()
     inst_a, acc_a = _account(source, "a")
@@ -73,6 +74,7 @@ def test_portfolio_plan_across_accounts():
         strategy_service.delete_strategy(source["strategy_id"])
 
 
+@pytest.mark.market_integration
 def test_portfolio_plan_can_be_cancelled():
     source = _source()
     inst, account = _account(source, "c")

@@ -243,6 +243,7 @@ def test_lower_is_long_flips_the_member(monkeypatch):
     assert (v1 + v2).abs().max().max() < 1e-9
 
 
+@pytest.mark.market_integration
 def test_pool_strategy_pins_the_version_and_dispatches(monkeypatch):
     _factor("pool_f1", "$close")
     pool = pools.create_pool(

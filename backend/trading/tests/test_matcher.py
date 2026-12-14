@@ -5,6 +5,8 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
+import pytest
+
 from backend.markets import bars as market_bars
 from backend.strategies import instances
 from backend.strategies import service as strategy_service
@@ -80,6 +82,7 @@ def _teardown(source: dict, instance: dict, account: dict) -> None:
     strategy_service.delete_strategy(source["strategy_id"])
 
 
+@pytest.mark.market_integration
 def test_next_bar_after_is_strictly_later():
     result = market_bars.next_bar_after("cn_a", "600000.SH", date(2024, 1, 2))
     assert result is not None
@@ -88,6 +91,7 @@ def test_next_bar_after_is_strictly_later():
     assert bar.open == bar.open
 
 
+@pytest.mark.market_integration
 def test_pending_buy_fills_on_next_bar():
     source, instance, account = _setup()
     try:
@@ -103,6 +107,7 @@ def test_pending_buy_fills_on_next_bar():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_limit_order_is_not_filled_when_price_never_reaches_it():
     source, instance, account = _setup()
     try:
@@ -114,6 +119,7 @@ def test_limit_order_is_not_filled_when_price_never_reaches_it():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_cancelled_order_is_not_matched():
     source, instance, account = _setup()
     try:
@@ -141,6 +147,7 @@ def test_paused_account_is_not_matched():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_partial_fill_respects_participation(monkeypatch):
     source, instance, account = _setup()
     monkeypatch.setattr(matcher, "PARTICIPATION_RATE", 0.0000001)
@@ -157,6 +164,7 @@ def test_partial_fill_respects_participation(monkeypatch):
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_pending_buy_never_overdraws_cash():
     source, instance, account = _setup()
     try:
@@ -170,6 +178,7 @@ def test_pending_buy_never_overdraws_cash():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_pending_buy_respects_max_order_value():
     source, instance, account = _setup()
     service.update_account(account["account_id"], max_order_value=20_000.0)
@@ -183,6 +192,7 @@ def test_pending_buy_respects_max_order_value():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_pending_buy_respects_max_positions():
     source, instance, account = _setup()
     try:
@@ -198,6 +208,7 @@ def test_pending_buy_respects_max_positions():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_same_day_buy_is_not_sellable():
     source, instance, account = _setup()
     try:
@@ -250,6 +261,7 @@ def _pending_stop(
     )
 
 
+@pytest.mark.market_integration
 def test_buy_stop_fills_once_the_bar_trades_through_it():
     source, instance, account = _setup()
     try:
@@ -262,6 +274,7 @@ def test_buy_stop_fills_once_the_bar_trades_through_it():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_buy_stop_stays_pending_when_the_bar_never_reaches_it():
     source, instance, account = _setup()
     try:
@@ -274,6 +287,7 @@ def test_buy_stop_stays_pending_when_the_bar_never_reaches_it():
         _teardown(source, instance, account)
 
 
+@pytest.mark.market_integration
 def test_sell_stop_fills_after_the_stop_is_breached():
     source, instance, account = _setup()
     try:

@@ -166,6 +166,7 @@ def test_quote_endpoint_uses_the_enabled_feed(client: TestClient, monkeypatch):
     assert body["quotes"]["600000.SH"]["price"] == pytest.approx(10.66)
 
 
+@pytest.mark.market_integration
 def test_paper_bars_use_realtime_price(monkeypatch):
     from backend.core.market_db import market_query
     from backend.trading import runner

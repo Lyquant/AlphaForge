@@ -363,7 +363,8 @@ make format          # ruff format + fix
 make typecheck       # mypy
 make check           # lint + typecheck
 make test            # pytest（需要 alphaforge_test + 行情库）
-make test-ci         # 不依赖行情库的单元测试子集（CI 使用）
+make test-ci         # 完整测试子集（需要行情库，含 market_integration）
+make test-ci-github  # CI 用：同一忽略列表，再排除 market_integration
 make lock            # 重新生成 requirements.lock
 make test-parity     # 与 pyqlib 对拍（需要 Qlib venv）
 make clean
@@ -372,6 +373,8 @@ make clean
 ## 测试
 
 测试连 `TEST_DATABASE_URL`（默认 `postgresql://localhost:5432/alphaforge_test`），每次用例前 TRUNCATE。数据库名必须以 `_test` 结尾，防止误清开发库。
+
+本地 `make test-ci` 全跑（包括标了 `@pytest.mark.market_integration`、需要真实行情或外部行情源的用例），因此需要可用的 `MARKET_DATABASE_URL`。CI 没有行情快照，`make test-ci-github` 用 `-m "not market_integration"` 排除这些用例；新增依赖真实行情的测试时请加这个 marker。
 
 ```bash
 createdb alphaforge_test
