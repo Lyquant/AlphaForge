@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from backend.auth_tokens import SCOPE_READ, require_scope
 from backend.core.db import query
 from backend.core.market_db import market_query
+from backend.strategies.service import blank_clause
 
 router = APIRouter(prefix="/api/search", tags=["search"])
 
@@ -52,10 +53,12 @@ def search(
             }
         )
 
+    blank, blank_params = blank_clause()
     strategies = query(
         "SELECT strategy_id, strategy_name, market FROM strategies "
-        "WHERE strategy_name ILIKE %s ORDER BY strategy_name LIMIT %s",
-        (like, limit),
+        f"WHERE strategy_name ILIKE %s AND NOT ({blank}) "
+        "ORDER BY strategy_name LIMIT %s",
+        (like, *blank_params, limit),
     )
     if strategies:
         groups.append(

@@ -178,13 +178,14 @@ def list_strategies(
     market: str = "",
     engine: str = "",
     origin: str = "",
+    include_blank: bool = False,
 ):
     return {
         "strategies": service.list_strategies(
-            status, limit, offset, q=q, market=market, engine=engine, origin=origin
+            status, limit, offset, q=q, market=market, engine=engine, origin=origin, include_blank=include_blank
         ),
         "total": service.count_strategies(
-            status, q=q, market=market, engine=engine, origin=origin
+            status, q=q, market=market, engine=engine, origin=origin, include_blank=include_blank
         ),
         "limit": limit,
         "offset": offset,

@@ -94,11 +94,35 @@ def row_to_spec(row: dict) -> StrategySpec:
     )
 
 
+def blank_clause() -> tuple[str, list]:
+    """SQL (over the `strategies` table) that is true for an untouched stub.
+
+    A "new strategy" session creates a blank row up front so the assistant has
+    a scope; the row is not a strategy until the assistant saves the first real
+    version, so listings leave it out.
+    """
+    return (
+        "engine='code' AND code_hash=%s AND NOT EXISTS ("
+        "SELECT 1 FROM strategy_source_versions v "
+        "WHERE v.strategy_id = strategies.strategy_id AND v.version > 1)",
+        [BLANK_CODE_HASH],
+    )
+
+
 def _strategy_filters(
-    status: str = "", q: str = "", market: str = "", engine: str = "", origin: str = ""
+    status: str = "",
+    q: str = "",
+    market: str = "",
+    engine: str = "",
+    origin: str = "",
+    include_blank: bool = False,
 ) -> tuple[str, list]:
     clauses: list[str] = []
     params: list = []
+    if not include_blank:
+        clause, clause_params = blank_clause()
+        clauses.append(f"NOT ({clause})")
+        params.extend(clause_params)
     if status:
         clauses.append("status=%s")
         params.append(status)
@@ -127,8 +151,9 @@ def list_strategies(
     market: str = "",
     origin: str = "",
     engine: str = "",
+    include_blank: bool = False,
 ) -> list[dict]:
-    where, params = _strategy_filters(status, q, market, engine, origin)
+    where, params = _strategy_filters(status, q, market, engine, origin, include_blank)
     params.extend([max(1, min(500, int(limit))), max(0, int(offset))])
     return query(
         f"SELECT {_LIST_COLUMNS} FROM strategies{where} "
@@ -138,9 +163,15 @@ def list_strategies(
 
 
 def count_strategies(
-    status: str = "", *, q: str = "", market: str = "", engine: str = "", origin: str = ""
+    status: str = "",
+    *,
+    q: str = "",
+    market: str = "",
+    engine: str = "",
+    origin: str = "",
+    include_blank: bool = False,
 ) -> int:
-    where, params = _strategy_filters(status, q, market, engine, origin)
+    where, params = _strategy_filters(status, q, market, engine, origin, include_blank)
     row = execute_one(f"SELECT count(*) AS n FROM strategies{where}", tuple(params))
     return int(row["n"]) if row else 0
 
@@ -379,6 +410,8 @@ BLANK_CODE = '''def initialize(context):
 def handle_data(context, data):
     pass
 '''
+
+BLANK_CODE_HASH = code_runtime.hash_code(BLANK_CODE)
 
 
 def create_blank(
