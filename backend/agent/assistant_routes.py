@@ -147,6 +147,62 @@ def _start(scope: str, project: str, body: TurnBody, **fields) -> dict:
     return {"status": "started", **created}
 
 
+# ── Draft scope ──────────────────────────────────────────────────────────────
+# A new-strategy session: a conversation with no strategy behind it. The agent
+# collects the definition and `create_strategy` writes it; the thread is then
+# moved onto the strategy, so the workbench opens on the same transcript.
+
+
+def _draft_id(draft_id: str) -> str:
+    value = str(draft_id or "").strip()
+    if not value or len(value) > 80 or "/" in value:
+        raise HTTPException(status_code=400, detail="a draft id is required")
+    return value
+
+
+@strategy_router.get(
+    "/draft/{draft_id}/assistant", dependencies=[Depends(require_scope(SCOPE_READ))]
+)
+def read_draft_assistant(
+    draft_id: str,
+    request: Request,
+    after_id: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=500),
+):
+    return _payload(
+        assistant.draft_scope(_draft_id(draft_id)), "", _project(request), after_id, limit
+    )
+
+
+@strategy_router.post(
+    "/draft/{draft_id}/assistant/turns",
+    dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
+    status_code=202,
+)
+def start_draft_turn(draft_id: str, body: TurnBody, request: Request):
+    return _start(
+        assistant.draft_scope(_draft_id(draft_id)),
+        _project(request),
+        body,
+        strategy_id="",
+        label=f"draft:{draft_id}",
+    )
+
+
+@strategy_router.post(
+    "/draft/{draft_id}/assistant/turns/{turn_id}/cancel",
+    dependencies=[Depends(require_scope(SCOPE_STRATEGY_WRITE))],
+)
+def cancel_draft_turn(draft_id: str, turn_id: str, request: Request):
+    if not assistant.cancel_turn(
+        turn_id,
+        project=_project(request),
+        scope=assistant.draft_scope(_draft_id(draft_id)),
+    ):
+        raise HTTPException(status_code=409, detail="that turn is not running")
+    return {"status": "cancelled", "turn_id": turn_id}
+
+
 # ── Strategy scope ───────────────────────────────────────────────────────────
 
 

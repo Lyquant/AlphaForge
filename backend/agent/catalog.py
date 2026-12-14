@@ -17,7 +17,7 @@ class ToolInfo:
     name: str
     label: str
     description: str
-    scope_kind: str  # "strategy" | "chart" | "any"
+    scope_kind: str  # "strategy" | "chart" | "draft" | "any"
     group: str  # "read" | "write" | "data" | "memory"
 
 
@@ -67,6 +67,22 @@ TOOLS: tuple[ToolInfo, ...] = (
     ToolInfo("read_contract", "编写契约", "策略代码的 API 契约（入口、context、可用函数）", "strategy", "code"),
     ToolInfo("list_templates", "策略模板", "内置的可运行模板及其代码", "strategy", "code"),
     ToolInfo("check_code", "代码检查", "编译 + 规范体检一段策略代码（不保存）", "strategy", "code"),
+    # New-strategy session: the interview collects a definition, then one write.
+    ToolInfo(
+        "get_market_catalog",
+        "市场目录",
+        "可用的品种（市场）、标的池、周期及其状态",
+        "draft",
+        "data",
+    ),
+    ToolInfo("list_factor_pools", "因子池列表", "可选因子池及其范围", "draft", "data"),
+    ToolInfo(
+        "create_strategy",
+        "创建策略",
+        "要素齐全后创建策略，返回 strategy_id（此后这个会话就是该策略的会话）",
+        "draft",
+        "write",
+    ),
     # Chart tab
     ToolInfo("get_bars", "读取 K 线", "读取当前标的的复权 K 线与统计", "chart", "read"),
     ToolInfo("get_indicator", "计算指标", "为当前标的计算一个指标", "chart", "read"),

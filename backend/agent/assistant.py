@@ -123,6 +123,31 @@ def chart_scope(market: str, symbol: str) -> str:
     return f"chart:{market}:{symbol}"
 
 
+def draft_scope(draft_id: str) -> str:
+    """A new-strategy session: a conversation that owns no strategy yet."""
+    return f"draft:{draft_id}"
+
+
+def adopt_thread(scope: str, strategy_id: str) -> int:
+    """Move a draft session onto the strategy it just created.
+
+    The interview is the strategy's first conversation, so the thread, its
+    turns and its steps change scope together: the workbench opens on the same
+    transcript instead of an empty one. Returns the rows moved.
+    """
+    target = strategy_scope(strategy_id)
+    moved = 0
+    for table in ("agent_steps", "agent_turns", "agent_threads"):
+        moved += (
+            db.execute(
+                f"UPDATE {table} SET scope=%s, strategy_id=%s WHERE scope=%s",
+                (target, strategy_id, scope),
+            )
+            or 0
+        )
+    return moved
+
+
 def parse_scope(scope: str) -> tuple[str, list[str]]:
     parts = str(scope or "").split(":")
     return parts[0], parts[1:]
@@ -1521,6 +1546,200 @@ def build_tools(strategy_id: str, actor: str) -> dict[str, Callable[[dict], dict
 # indicators and quote. It deliberately cannot trade or add things to the chart.
 
 
+# ── New-strategy session ─────────────────────────────────────────────────────
+# The scope owns no strategy: the interview collects a definition and one tool
+# call writes it. Nothing is persisted before that call.
+
+
+def build_draft_context(context: str) -> str:
+    from datetime import date
+
+    markets = ", ".join(market_spec.market_keys())
+    context_block = f"What the user is doing right now:\n{context}\n" if context else ""
+    return f"""Project: a new strategy that does not exist yet. Today is {date.today().isoformat()}.
+
+Market keys: {markets}. Call get_market_catalog for their labels, universes,
+intervals and status, and list_factor_pools when the user wants a pool.
+{context_block}"""
+
+
+def _draft_tool_specs() -> list[dict]:
+    return [
+        _tool(
+            "get_market_catalog",
+            "List the asset classes (market keys, labels, status), the universes "
+            "and available intervals of each, and the default market.",
+            {},
+        ),
+        _tool(
+            "list_factor_pools",
+            "List the factor pools that a `pool`-engine strategy can use.",
+            {"limit": {"type": "integer", "description": "Max rows (default 50)."}},
+        ),
+        _tool(
+            "create_strategy",
+            "Create the strategy once every element is confirmed. Requires market, "
+            "universe, interval, engine and name, plus the engine's source "
+            "(expression / code / factor_pool_id). Returns the strategy_id.",
+            {
+                "name": {"type": "string", "description": "Short human name."},
+                "market": {"type": "string", "description": "Asset class key."},
+                "universe": {"type": "string", "description": "Instrument pool."},
+                "interval": {"type": "string", "description": "Bar interval, e.g. 1d."},
+                "engine": {
+                    "type": "string",
+                    "enum": ["expression", "code", "pool"],
+                    "description": "How the strategy decides.",
+                },
+                "expression": {
+                    "type": "string",
+                    "description": "Factor expression for engine=expression.",
+                },
+                "code": {"type": "string", "description": "Python source for engine=code."},
+                "factor_pool_id": {"type": "string", "description": "Pool id for engine=pool."},
+                "description": {"type": "string", "description": "One-line idea, kept on the strategy."},
+                "rebalance": {
+                    "type": "string",
+                    "enum": ["daily", "weekly", "monthly"],
+                    "description": "Rebalance cadence (default weekly).",
+                },
+                "top_n": {
+                    "type": "integer",
+                    "description": "How many names to hold (default 20).",
+                },
+            },
+            ["name", "market", "universe", "interval", "engine"],
+        ),
+    ]
+
+
+def build_draft_tools(scope: str, actor: str) -> dict[str, Callable[[dict], dict]]:
+    from backend.factors import pools as factor_pools
+    from backend.markets import universes as market_universes
+
+    def get_market_catalog(_args: dict) -> dict:
+        rows = []
+        for key in market_spec.market_keys():
+            info = market_spec.get_market(key)
+            rows.append(
+                {
+                    "market": info.key,
+                    "label": info.label,
+                    "asset_class": info.asset_class,
+                    "status": info.status,
+                    "intervals": list(info.available_intervals),
+                    "universes": [
+                        {"universe": row.get("universe"), "label": row.get("display_name")}
+                        for row in market_universes.list_universes(key)
+                    ]
+                    or [{"universe": name, "label": name} for name in info.universes],
+                }
+            )
+        return {"default_market": market_spec.DEFAULT_MARKET, "markets": rows}
+
+    def list_factor_pools(args: dict) -> dict:
+        limit = max(1, min(100, int(args.get("limit") or 50)))
+        rows = factor_pools.list_pools()[:limit]
+        return {
+            "pools": [
+                {
+                    "pool_id": row.get("pool_id"),
+                    "name": row.get("name"),
+                    "market": row.get("market"),
+                    "universe": row.get("universe"),
+                    "interval": row.get("interval"),
+                    "version": row.get("current_version"),
+                    "members": row.get("member_count"),
+                }
+                for row in rows
+            ]
+        }
+
+    def create_strategy(args: dict) -> dict:
+        name = str(args.get("name") or "").strip()
+        market = str(args.get("market") or "").strip()
+        universe = str(args.get("universe") or "").strip()
+        interval = str(args.get("interval") or "").strip()
+        engine = str(args.get("engine") or "").strip()
+        missing = [
+            label
+            for label, value in (
+                ("name", name),
+                ("market", market),
+                ("universe", universe),
+                ("interval", interval),
+                ("engine", engine),
+            )
+            if not value
+        ]
+        if missing:
+            raise ToolError(
+                "not enough to create a strategy yet: " + ", ".join(missing) + " missing"
+            )
+        if engine not in ("expression", "code", "pool"):
+            raise ToolError("engine must be expression, code or pool")
+        try:
+            info = market_spec.get_market(market)
+        except market_spec.MarketError as exc:
+            raise ToolError(str(exc)) from exc
+        if info.status == "planned":
+            raise ToolError(f"{market} has no data provider on this machine")
+        market_spec.check_interval(info.key, interval)
+        known_universes = {row.get("universe") for row in market_universes.list_universes(info.key)}
+        known_universes.update(info.universes)
+        if universe not in known_universes:
+            raise ToolError(
+                f"unknown universe '{universe}' for {info.key}; "
+                f"choose one of {sorted(u for u in known_universes if u)}"
+            )
+        expression = str(args.get("expression") or "").strip()
+        code = str(args.get("code") or "")
+        pool_id = str(args.get("factor_pool_id") or "").strip()
+        if engine == "expression" and not expression:
+            raise ToolError("engine=expression needs the factor expression")
+        if engine == "code" and not code.strip():
+            raise ToolError("engine=code needs the strategy code")
+        if engine == "pool" and not pool_id:
+            raise ToolError("engine=pool needs factor_pool_id")
+        top_n = int(args.get("top_n") or 20)
+        payload: dict[str, Any] = {
+            "name": name,
+            "description": str(args.get("description") or ""),
+            "market": info.key,
+            "universe": universe,
+            "interval": interval,
+            "engine": engine,
+            "expression": expression if engine == "expression" else "",
+            "code": code if engine == "code" else "",
+            "factor_pool_id": pool_id if engine == "pool" else "",
+            "rebalance": str(args.get("rebalance") or "weekly"),
+            "selection": {"mode": "top_n", "top_n": max(1, min(200, top_n))},
+        }
+        try:
+            spec = StrategySpec.from_dict(payload)
+            row = service.create_strategy(spec, origin="agent", actor=actor)
+        except StrategyError as exc:
+            raise ToolError(str(exc)) from exc
+        strategy_id = str(row.get("strategy_id") or "")
+        adopt_thread(scope, strategy_id)
+        return {
+            "created": True,
+            "strategy_id": strategy_id,
+            "name": row.get("strategy_name"),
+            "market": row.get("market"),
+            "universe": row.get("universe"),
+            "interval": row.get("interval"),
+            "engine": row.get("engine"),
+            "hint": "the session now belongs to this strategy; say what was created",
+        }
+
+    return {
+        "get_market_catalog": get_market_catalog,
+        "list_factor_pools": list_factor_pools,
+        "create_strategy": create_strategy,
+    }
+
+
 def _chart_tool_specs() -> list[dict]:
     return [
         _tool("get_bars", "Recent adjusted OHLCV bars for this instrument, plus a summary.", {
@@ -2349,6 +2568,13 @@ def _build_runtime(
         project_context = build_chart_context(market, symbol, interval, context)
         core_tools = _chart_tool_specs()
         core_handlers = build_chart_tools(market, symbol, interval)
+    elif kind == "draft":
+        project_context = build_draft_context(context)
+        core_tools = _draft_tool_specs()
+        core_handlers = build_draft_tools(scope, actor)
+        market = ""
+        interval = "1d"
+        symbol = ""
     else:
         project_context = build_strategy_context(strategy_id)
         core_tools = _tool_specs() + _code_tool_specs()
