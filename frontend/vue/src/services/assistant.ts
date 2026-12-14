@@ -2,10 +2,12 @@ import api from './client'
 
 /** A tab is a project: the assistant thread is keyed by what the tab shows. */
 export interface AssistantScope {
-  kind: 'strategy' | 'chart'
+  kind: 'strategy' | 'chart' | 'draft'
   strategyId?: string
   market?: string
   symbol?: string
+  /** A new-strategy session: a conversation that owns no strategy yet. */
+  draftId?: string
 }
 
 export interface AssistantStep {
@@ -110,13 +112,18 @@ function base(scope: AssistantScope): string {
   if (scope.kind === 'strategy') {
     return `/strategy/${encodeURIComponent(String(scope.strategyId || ''))}/assistant`
   }
+  if (scope.kind === 'draft') {
+    return `/strategy/draft/${encodeURIComponent(String(scope.draftId || ''))}/assistant`
+  }
   return `/chart/${encodeURIComponent(String(scope.market || ''))}/${encodeURIComponent(
     String(scope.symbol || ''),
   )}/assistant`
 }
 
 export function scopeEmpty(scope: AssistantScope): boolean {
-  return scope.kind === 'strategy' ? !scope.strategyId : !(scope.market && scope.symbol)
+  if (scope.kind === 'strategy') return !scope.strategyId
+  if (scope.kind === 'draft') return !scope.draftId
+  return !(scope.market && scope.symbol)
 }
 
 export const assistantApi = {

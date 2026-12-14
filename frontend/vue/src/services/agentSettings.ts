@@ -94,7 +94,7 @@ export interface AgentTool {
   name: string
   label: string
   description: string
-  scope_kind: 'strategy' | 'chart' | 'any'
+  scope_kind: 'strategy' | 'chart' | 'draft' | 'any'
   group: 'read' | 'write' | 'data' | 'memory' | string
 }
 

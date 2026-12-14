@@ -287,7 +287,12 @@ function confirmDiscard(): boolean {
 }
 
 function scopeLabel(kind: string) {
-  const labels: Record<string, string> = { strategy: 'Strategy', chart: 'Chart', any: 'Any' }
+  const labels: Record<string, string> = {
+    strategy: 'Strategy',
+    chart: 'Chart',
+    draft: 'New strategy',
+    any: 'Any',
+  }
   return t(labels[kind] || kind)
 }
 
@@ -1520,6 +1525,7 @@ onMounted(async () => {
               <select v-model="editor.scope_kind" class="select-sm wide">
                 <option value="strategy">{{ t('Strategy') }}</option>
                 <option value="chart">{{ t('Chart') }}</option>
+                <option value="draft">{{ t('New strategy') }}</option>
               </select>
             </label>
             <label class="as-field">
@@ -1964,6 +1970,7 @@ onMounted(async () => {
                 <option value="any">{{ t('Any') }}</option>
                 <option value="strategy">{{ t('Strategy') }}</option>
                 <option value="chart">{{ t('Chart') }}</option>
+                <option value="draft">{{ t('New strategy') }}</option>
               </select>
             </label>
           </div>
