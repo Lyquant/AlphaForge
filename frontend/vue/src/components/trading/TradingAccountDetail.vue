@@ -200,13 +200,16 @@ watch(
 
         </template>
         <AsyncState v-else-if="detailError" :error="detailError" :retry="retryDetail" />
-        <AsyncState v-else-if="detailLoading" loading />
+        <AsyncState v-else-if="detailLoading || loading" loading />
         <div v-else-if="!loading && !loadError" class="placeholder">
           <template v-if="!accounts.length">
             <p>{{ t('No accounts yet. Create a paper account to start.') }}</p>
             <button class="btn btn-primary btn-sm" @click="emit('new-account')">{{ t('New account') }}</button>
           </template>
-          <p v-else>{{ t('Select an account, or create one.') }}</p>
+          <template v-else>
+            <h2>{{ t('Select an account') }}</h2>
+            <p>{{ t('Pick an account from the browser to see positions, equity, plans and reservations without leaving the fleet.') }}</p>
+          </template>
         </div>
       </div>
     </div>

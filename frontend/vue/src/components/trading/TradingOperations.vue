@@ -251,10 +251,10 @@ const statusClass = (status: string) =>
 .alloc-bar > div { height: 100%; border-radius: 4px; }
 .alloc-pct { width: 52px; text-align: right; font-size: 10px; color: var(--text2); }
 .alloc-val { width: 90px; text-align: right; font-size: 10px; }
-.operations { display: flex; flex-direction: column; gap: 12px; }
+.operations { display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
 .ops-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .ops-title { margin: 0; font-size: 16px; }
-.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
 .ops-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .card-head h3 { margin: 0; font-size: 13px; }
@@ -266,7 +266,11 @@ const statusClass = (status: string) =>
 .mini-list { display: flex; flex-direction: column; gap: 6px; }
 .activity-row { display: grid; grid-template-columns: auto 1fr 1fr auto; gap: 8px; align-items: center; font-size: 11px; padding: 4px 0; border-bottom: 1px solid var(--border); }
 .activity-row:last-child { border-bottom: none; }
-.mini-row { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; align-items: center; font-size: 12px; }
+.mini-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; gap: 8px; align-items: center; font-size: 12px; }
+.mini-row > * { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .link-btn { border: none; background: transparent; color: var(--primary); cursor: pointer; padding: 0; font-size: 12px; }
+@container (max-width: 760px) {
+  .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 1000px) { .ops-grid { grid-template-columns: 1fr; } }
 </style>

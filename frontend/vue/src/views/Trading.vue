@@ -38,7 +38,8 @@ const quoteFeeds = ref<{ feed_id: string; name: string; market: string; provider
 const selectedId = ref('')
 const { last: lastAccount, remember: rememberAccount, clear: clearLastAccount } = useLastEntity('account')
 const { last: lastInstance, remember: rememberInstance, clear: clearLastInstance } = useLastEntity('instance')
-let autoInstanceDone = false
+let suppressInstanceAutoSelect = false
+let selectingInstance = false
 const snapshot = ref<any>(null)
 const orders = ref<TradeOrder[]>([])
 const audit = ref<any[]>([])
@@ -117,6 +118,8 @@ const tabs = [
 const planMode = ref('paper_pending')
 const reservationForm = ref({ symbol: '600000.SH', quantity: 0 })
 const loading = ref(true)
+const fleetLoading = ref(false)
+const selectionLoading = ref(false)
 const detailLoading = ref(false)
 const detailError = ref('')
 const extrasLoading = ref(false)
@@ -311,53 +314,21 @@ async function load() {
     brokers.value = (b.brokers || []).filter(row => row.status === 'active')
     quoteFeeds.value = feeds.feeds || []
     instances.value = inst.instances || []
-    if (view.value === 'accounts') {
-      const wanted = preferredAccount || selectedId.value || lastAccount.value
-      if (!wanted && !modeAccounts.value.length) {
-        selectedId.value = ''
-        snapshot.value = null
-        orders.value = []
-        audit.value = []
-      } else {
-        if (wanted && modeAccounts.value.some(item => item.account_id === wanted)) selectedId.value = wanted
-        else if (!modeAccounts.value.some(item => item.account_id === selectedId.value)) {
-          selectedId.value = modeAccounts.value[0]?.account_id || ''
-        }
-        if (selectedId.value) await openAccount(selectedId.value)
-        else {
-          snapshot.value = null
-          orders.value = []
-          planDetails.value = {}
-        }
-      }
-    } else {
+    if (view.value !== 'accounts') {
       selectedId.value = ''
       snapshot.value = null
       orders.value = []
       audit.value = []
       planDetails.value = {}
-      void loadFleet()
-    }
-    if (
-      !autoInstanceDone
-      && view.value === 'instances'
-      && !String(route.query.instance || '')
-      && modeInstances.value.length
-    ) {
-      autoInstanceDone = true
-      const candidate = [lastInstance.value, modeInstances.value[0]?.instance_id].find(
-        id => id && modeInstances.value.some(item => item.instance_id === id),
-      )
-      if (candidate) {
-        rememberInstance(candidate)
-        void router.replace({ query: { ...route.query, view: 'instances', instance: candidate } })
-      }
     }
   } catch (e: any) {
     loadError.value = e?.response?.data?.detail || t('Failed to load accounts')
   } finally {
-    loading.value = false
-    applyView()
+    try {
+      await applyView(true)
+    } finally {
+      loading.value = false
+    }
   }
 }
 
@@ -413,12 +384,17 @@ function setMode(next: string) {
 }
 
 async function loadFleet() {
-  const [fleetRes, portfolioRes] = await Promise.allSettled([
-    tradingApi.fleet(mode.value),
-    tradingApi.overview(),
-  ])
-  if (fleetRes.status === 'fulfilled') fleet.value = fleetRes.value
-  if (portfolioRes.status === 'fulfilled') portfolio.value = portfolioRes.value
+  fleetLoading.value = true
+  try {
+    const [fleetRes, portfolioRes] = await Promise.allSettled([
+      tradingApi.fleet(mode.value),
+      tradingApi.overview(),
+    ])
+    if (fleetRes.status === 'fulfilled') fleet.value = fleetRes.value
+    if (portfolioRes.status === 'fulfilled') portfolio.value = portfolioRes.value
+  } finally {
+    fleetLoading.value = false
+  }
 }
 
 async function loadPlans() {
@@ -438,15 +414,70 @@ async function loadPlans() {
   }
 }
 
-function applyView() {
-  if (view.value === 'orders' || view.value === 'audit') void loadLedger()
-  else if (view.value === 'plans') void loadPlans()
-  else if (view.value === 'operations' || view.value === 'instances') void loadFleet()
+async function syncSelection(force = false) {
+  selectionLoading.value = true
+  try {
+    if (view.value === 'accounts') {
+      if (showForm.value) return
+      if (!modeAccounts.value.length) {
+        selectedId.value = ''
+        snapshot.value = null
+        orders.value = []
+        audit.value = []
+        planDetails.value = {}
+        return
+      }
+      const wanted = preferredAccount || selectedId.value || lastAccount.value
+      const target = wanted && modeAccounts.value.some(item => item.account_id === wanted)
+        ? wanted
+        : modeAccounts.value[0].account_id
+      if (target && (force || selectedId.value !== target || !snapshot.value)) {
+        await openAccount(target)
+      }
+      return
+    }
+    if (view.value !== 'instances' || suppressInstanceAutoSelect) return
+    const current = String(route.query.instance || '')
+    if (current && modeInstances.value.some(item => item.instance_id === current)) return
+    if (!modeInstances.value.length || selectingInstance) return
+    const candidate = [lastInstance.value, current, modeInstances.value[0]?.instance_id].find(
+      id => id && modeInstances.value.some(item => item.instance_id === id),
+    )
+    if (!candidate || candidate === current) return
+    rememberInstance(candidate)
+    selectingInstance = true
+    try {
+      await router.replace({ query: { ...route.query, view: 'instances', instance: candidate } })
+    } finally {
+      selectingInstance = false
+    }
+  } finally {
+    selectionLoading.value = false
+  }
 }
 
-watch(view, () => {
-  applyView()
+async function applyView(force = false) {
+  if (view.value === 'orders' || view.value === 'audit') await loadLedger()
+  else if (view.value === 'plans') await loadPlans()
+  else if (view.value === 'operations') await loadFleet()
+  else if (view.value === 'instances') {
+    await Promise.all([loadFleet(), syncSelection()])
+  } else if (view.value === 'accounts') {
+    await syncSelection(force)
+  }
+}
+
+watch(view, (next, prev) => {
+  if (next === 'instances' && prev !== 'instances') suppressInstanceAutoSelect = false
+  void applyView()
 })
+watch(
+  () => [view.value, modeInstances.value.length, String(route.query.instance || '')].join('|'),
+  () => {
+    if (view.value !== 'instances' || suppressInstanceAutoSelect) return
+    void syncSelection()
+  },
+)
 watch(ledgerAccount, () => {
   if (view.value === 'orders' || view.value === 'audit') void loadLedger()
 })
@@ -482,7 +513,14 @@ async function openAccount(accountId: string) {
   expandedPlan.value = ''
   planDetails.value = {}
   editing.value = false
-  await router.replace({ query: { ...route.query, view: 'accounts', account: accountId } })
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    await router.replace({ query: { ...route.query, view: 'accounts', account: accountId } })
+  } catch {
+    detailLoading.value = false
+    return
+  }
   await loadDetail(accountId)
 }
 
@@ -1079,6 +1117,7 @@ watch(mode, () => {
   orders.value = []
   audit.value = []
   planDetails.value = {}
+  suppressInstanceAutoSelect = false
   void load()
 })
 
@@ -1159,6 +1198,7 @@ function openFleetInstance(inst: any) {
 
 function closeInstance() {
   clearLastInstance()
+  suppressInstanceAutoSelect = true
   const query = { ...route.query }
   delete query.instance
   void router.replace({ query })
@@ -1216,7 +1256,14 @@ function closeInstance() {
           {{ t('Live trading is not available: no broker adapter is installed. Paper accounts and the paper runtime remain fully usable.') }}
         </div>
 
-        <AsyncState v-if="loading && !snapshot" loading />
+        <AsyncState
+          v-if="
+            (loading && view !== 'accounts' && !selectedInstance)
+              || (fleetLoading && !fleet && (view === 'operations' || (view === 'instances' && !selectedInstance)))
+              || (view === 'instances' && selectionLoading && !selectedInstance)
+          "
+          loading
+        />
         <AsyncState v-else-if="loadError && !snapshot" :error="loadError" :retry="load" />
 
         <div v-if="showForm" class="card form-bar">
@@ -1380,7 +1427,7 @@ function closeInstance() {
           </div>
         </div>
         <TradingOperations
-          v-if="view === 'operations'"
+          v-if="view === 'operations' && !loading && !loadError && (!fleetLoading || fleet)"
           :fleet="fleet"
           :portfolio="portfolio"
           :instances="modeInstances"
@@ -1407,21 +1454,16 @@ function closeInstance() {
           @close="closeInstance"
         />
 
-        <div v-else-if="view === 'instances'" class="card trading-canvas-empty">
+        <div v-else-if="view === 'instances' && !loading && !fleetLoading && !selectionLoading" class="card trading-canvas-empty">
           <h3>{{ t('Select an instance') }}</h3>
           <p class="sub">{{ t('Pick an instance from the browser to see its plans, orders, positions and activity.') }}</p>
         </div>
 
-        <div v-if="view === 'accounts' && !loading && !showForm && !snapshot" class="card trading-canvas-empty">
-          <h3>{{ t('Select an account') }}</h3>
-          <p class="sub">{{ t('Pick an account from the browser to see positions, equity, plans and reservations without leaving the fleet.') }}</p>
-        </div>
-
         <TradingAccountDetail
-          v-if="view === 'accounts'"
+          v-if="view === 'accounts' && !showForm && !loadError"
           :snapshot="snapshot"
           :accounts="modeAccounts"
-          :loading="loading"
+          :loading="loading || selectionLoading"
           :detail-loading="detailLoading"
           :detail-error="detailError"
           :load-error="loadError"
