@@ -13,7 +13,7 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
@@ -22,8 +22,11 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alphaforge_test
-      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alphaforge_test
+      PGPASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+      DATABASE_URL: postgresql://postgres:${{ secrets.POSTGRES_PASSWORD }}@localhost:5432/alphaforge_test
+      TEST_DATABASE_URL: postgresql://postgres:${{ secrets.POSTGRES_PASSWORD }}@localhost:5432/alphaforge_test
+      MARKET_DATABASE_URL: postgresql://postgres:${{ secrets.POSTGRES_PASSWORD }}@localhost:5432/qlib_cn
+      TEST_MARKET_DATABASE_URL: postgresql://postgres:${{ secrets.POSTGRES_PASSWORD }}@localhost:5432/alphaforge_test
       REQUIRE_API_TOKEN: "false"
     steps:
       - uses: actions/checkout@v4
@@ -35,14 +38,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-      - name: Create test database
-        run: psql "$DATABASE_URL" -c "SELECT 1" || (createdb -h localhost -U postgres alphaforge_test || true)
+      - name: Create databases
+        run: |
+          psql -w "$DATABASE_URL" -c "SELECT 1" || createdb -w -h localhost -U postgres alphaforge_test
+          psql -w "$MARKET_DATABASE_URL" -c "SELECT 1" || createdb -w -h localhost -U postgres qlib_cn
       - name: Lint
         run: make lint
       - name: Typecheck
         run: make typecheck
       - name: Unit tests (market integration excluded)
-        run: make test-ci
+        run: make test-ci-github
 
   frontend:
     runs-on: ubuntu-latest
