@@ -40,7 +40,7 @@ onMounted(() => {
         v-for="row in group.rows"
         :key="row.key"
         class="sess-row"
-        :class="{ active: row.active }"
+        :class="{ active: row.active, creating: row.creating }"
         role="button"
         tabindex="0"
         :aria-current="row.active ? 'true' : undefined"
@@ -162,6 +162,8 @@ onMounted(() => {
   white-space: nowrap;
 }
 .sess-row.active .sess-label { font-weight: 600; }
+/* A "new strategy" session is not a strategy yet, so its name is not set. */
+.sess-row.creating .sess-label { font-style: italic; }
 .sess-meta {
   font-size: 9.5px;
   line-height: 1.2;

@@ -19,6 +19,8 @@ import type { TradeAccount } from '../../services/trading'
 import { useToast } from '../../stores/toast'
 import { t } from '../../i18n'
 import { DRAFT_TAB_ID, useStrategyTabsStore } from '../../stores/strategyTabs'
+import { useStrategyPanelStore } from '../../stores/strategyPanel'
+import TabAssistantPanel from '../../components/TabAssistantPanel.vue'
 import StrategyFormPanel from '../../components/strategies/StrategyFormPanel.vue'
 import StrategyInstancesTab from '../../components/strategies/StrategyInstancesTab.vue'
 import StrategyCanvas from '../../components/strategies/StrategyCanvas.vue'
@@ -55,6 +57,7 @@ const route = useRoute()
 const router = useRouter()
 const marketsStore = useMarketsStore()
 const tabStore = useStrategyTabsStore()
+const panel = useStrategyPanelStore()
 
 const isDraft = computed(() => !props.strategyId || props.strategyId === DRAFT_TAB_ID)
 const A_SHARE_COSTS = { commission_bps: 2.5, min_commission: 5, stamp_duty_bps: 5, slippage_bps: 10 }
@@ -93,6 +96,9 @@ const assistantScope = computed(() => ({
   kind: 'strategy' as const,
   strategyId: props.strategyId,
 }))
+// The session owns the middle column only when it was opened from the session
+// list; under the module menu the drawer is the strategy list instead.
+const sessionMode = computed(() => panel.mode === 'session')
 
 /** The drawer assistant links to a run; make it the visible one. */
 function openRunFromAssistant(runId: string) {
@@ -1555,7 +1561,15 @@ defineExpose({
       </div>
     </div>
 
-
+    <TabAssistantPanel
+      v-if="sessionMode && !isDraft"
+      :scope="assistantScope"
+      :title="t('Research assistant')"
+      :name="row?.strategy_name || ''"
+      :artifact-names="runNames"
+      @open-run="openRunFromAssistant"
+      @open-artifact="openArtifact"
+    />
   </div>
 </template>
 

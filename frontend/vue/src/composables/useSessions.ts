@@ -1,6 +1,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
+import { useStrategyPanelStore } from '../stores/strategyPanel'
 import { BROWSE_TAB_ID, useStrategyTabsStore } from '../stores/strategyTabs'
 import { canLeaveTab } from './useTabGuard'
 
@@ -22,6 +23,8 @@ export interface SessionRow {
   meta: string
   agent: boolean
   active: boolean
+  /** A "new strategy" session: the conversation creates the strategy. */
+  creating: boolean
 }
 
 export interface SessionGroup {
@@ -43,6 +46,7 @@ export function useSessions() {
   const route = useRoute()
   const router = useRouter()
   const tabs = useStrategyTabsStore()
+  const panel = useStrategyPanelStore()
   tabs.init()
 
   // The route decides which session is on screen; a bare `/strategies` still
@@ -58,10 +62,19 @@ export function useSessions() {
       key: `strategy:${tab.id}`,
       kind: 'strategy' as const,
       id: tab.id,
-      label: tab.id === BROWSE_TAB_ID ? t('Open a strategy') : tab.label || tab.id,
-      meta: tab.id === BROWSE_TAB_ID ? t('Browse') : t(DETAIL_LABELS[tab.tab] || 'Overview'),
+      label: tab.creating
+        ? t('New strategy')
+        : tab.id === BROWSE_TAB_ID
+          ? t('Open a strategy')
+          : tab.label || tab.id,
+      meta: tab.creating
+        ? t('Creating')
+        : tab.id === BROWSE_TAB_ID
+          ? t('Browse')
+          : t(DETAIL_LABELS[tab.tab] || 'Overview'),
       agent: tab.origin === 'agent',
       active: tab.id === activeStrategyId.value,
+      creating: tab.creating === true,
     })),
   )
 
@@ -82,7 +95,16 @@ export function useSessions() {
   )
 
   function open(row: SessionRow) {
-    if (row.active || !canLeaveTab()) return
+    // A session owns the middle column: its assistant, not the module's list.
+    // The browse session has no strategy to talk to, so it keeps the list.
+    const nextPanel = row.id === BROWSE_TAB_ID ? 'list' : 'session'
+    // Already on the canvas: only the middle column changes.
+    if (row.active) {
+      panel.set(nextPanel)
+      return
+    }
+    if (!canLeaveTab()) return
+    panel.set(nextPanel)
     const tab = tabs.tabs.find((item) => item.id === row.id)
     if (!tab) return
     tabs.activate(tab.id)
@@ -93,6 +115,7 @@ export function useSessions() {
 
   function create() {
     if (!canLeaveTab()) return
+    panel.set('list')
     // A new session opens on the strategy list; picking a row (or creating a
     // blank strategy) turns that same session into the workbench.
     void router.push({ path: '/strategies', query: { id: BROWSE_TAB_ID } })

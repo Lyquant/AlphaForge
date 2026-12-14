@@ -43,6 +43,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (event: 'open-run', runId: string): void
   (event: 'open-artifact', artifact: { kind: 'run' | 'sweep'; id: string; label: string }): void
+  /** A new-strategy session created its strategy; the shell takes it over. */
+  (event: 'created', payload: { id: string; name: string }): void
   (event: 'chart-action', action: Record<string, any>): void
 }>()
 
@@ -70,6 +72,31 @@ watch(
   },
   { deep: true },
 )
+// A new-strategy session ends when the assistant's create_strategy call lands:
+// the shell swaps the session for the strategy the tool created.
+const createdStrategyIds = new Set<number>()
+watch(
+  () => state.value?.steps || [],
+  (steps) => {
+    if (props.scope.kind !== 'draft') return
+    for (const step of steps) {
+      if (step.kind !== 'tool_result' || createdStrategyIds.has(step.id)) continue
+      if (step.tool_name !== 'create_strategy') continue
+      let parsed: any = null
+      try {
+        parsed = JSON.parse(step.content || '{}')
+      } catch {
+        continue
+      }
+      const id = String(parsed?.strategy_id || '')
+      if (!id) continue
+      createdStrategyIds.add(step.id)
+      emit('created', { id, name: String(parsed?.name || '') })
+    }
+  },
+  { deep: true },
+)
+
 // A project can run several sessions at once: one chat per task.
 const sessions = ref<AgentSession[]>([])
 const activeSessionId = ref('')
@@ -1035,11 +1062,16 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 const placeholder = computed(() => {
-  if (props.seeding) return t('Describe the strategy you want…')
+  if (props.scope.kind === 'draft' || props.seeding) return t('Describe the strategy you want…')
   return props.scope.kind === 'chart' ? t('Ask about this chart…') : t('Ask about this strategy…')
 })
 
 const intro = computed(() => {
+  if (props.scope.kind === 'draft') {
+    return t(
+      'No strategy exists yet. Describe the idea — I will ask for what is missing (market, universe, interval, type, name) and create it once the definition is complete.',
+    )
+  }
   if (props.seeding) {
     return t(
       '{name} is still empty. Describe the idea and I will write the code, name the strategy and save the first version.',
@@ -1056,7 +1088,7 @@ const intro = computed(() => {
 })
 
 const EXAMPLES = computed(() =>
-  props.seeding
+  props.seeding || props.scope.kind === 'draft'
     ? [
         t('Build a 60-day momentum strategy, rebalance monthly and hold the strongest 5.'),
         t('Write a dual moving-average trend strategy and show me the code first.'),
@@ -1097,9 +1129,9 @@ let unsubscribe: Array<() => void> = []
 let timer: number | undefined
 
 function scopeKey(scope: AssistantScope): string {
-  return scope.kind === 'strategy'
-    ? `strategy:${scope.strategyId || ''}`
-    : `chart:${scope.market || ''}:${scope.symbol || ''}`
+  if (scope.kind === 'strategy') return `strategy:${scope.strategyId || ''}`
+  if (scope.kind === 'draft') return `draft:${scope.draftId || ''}`
+  return `chart:${scope.market || ''}:${scope.symbol || ''}`
 }
 
 const scopeId = computed(() => scopeKey(props.scope))

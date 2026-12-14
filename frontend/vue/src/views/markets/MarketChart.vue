@@ -9,7 +9,6 @@ import { jobsApi } from '../../services/jobs'
 import { marketsApi } from '../../services/markets'
 import { backtestApi } from '../../services/backtest'
 import { factorsApi } from '../../services/factors'
-import { strategiesApi } from '../../services/strategies'
 import { streamUrl } from '../../services/stream'
 import { DEFAULT_SYMBOLS } from '../../services/marketDefaults'
 import { t } from '../../i18n'
@@ -686,23 +685,22 @@ function applyChartAction(action: any) {
   }
 }
 
-async function sendToStrategy() {  if (!loadedSymbol.value) {
+async function sendToStrategy() {
+  if (!loadedSymbol.value) {
     addToast(t('Pick an instrument first'), 'error')
     return
   }
-  try {
-    const res = (await strategiesApi.blank({
-      name: `${loadedSymbol.value} · ${interval.value}`,
+  // The chart can pin the market and interval, not the strategy: the creation
+  // session still asks for the rest before anything is written.
+  await router.push({
+    path: '/strategies',
+    query: {
+      new: '1',
       market: market.value,
-      universe: marketsStore.defaultUniverse(market.value),
       interval: interval.value,
-    })) as any
-    const id = res?.strategy?.strategy_id
-    if (!id) throw new Error('no strategy id')
-    await router.push({ path: '/strategies', query: { id } })
-  } catch (e: any) {
-    addToast(e?.response?.data?.detail || t('Could not create a strategy from this chart'), 'error')
-  }
+      universe: marketsStore.defaultUniverse(market.value),
+    },
+  })
 }
 
 const tableSeries = computed(() => {

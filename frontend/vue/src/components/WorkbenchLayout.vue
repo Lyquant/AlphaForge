@@ -8,18 +8,21 @@ useWorkbenchFrame()
 const props = withDefaults(
   defineProps<{
     browserLabel?: string
+    /** Set false to leave the drawer to something else (a session's assistant). */
+    browser?: boolean
     fill?: boolean
     flush?: boolean
   }>(),
   {
     browserLabel: 'List',
+    browser: true,
     fill: true,
     flush: false,
   },
 )
 
 const slots = useSlots()
-const hasBrowser = computed(() => Boolean(slots.browser))
+const hasBrowser = computed(() => props.browser && Boolean(slots.browser))
 const drawer = useDrawerStore()
 
 // The list lives in the shell drawer, not in the page: the page keeps owning
@@ -39,7 +42,7 @@ function register() {
 }
 
 onMounted(register)
-watch(() => props.browserLabel, register)
+watch([() => props.browserLabel, () => props.browser], register)
 onUnmounted(() => {
   // Only clear the title this layout registered; a newer page may already own it.
   if (registered && drawer.listTitle === props.browserLabel) drawer.clearList()

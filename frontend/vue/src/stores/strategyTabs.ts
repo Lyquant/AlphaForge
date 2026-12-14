@@ -14,6 +14,8 @@ export interface StrategyTab {
   origin: string
   /** The inner detail tab last shown, so switching away does not lose it. */
   tab: string
+  /** A "new strategy" session: the conversation creates the strategy. */
+  creating?: boolean
 }
 
 export const DRAFT_TAB_ID = 'new'
@@ -39,6 +41,7 @@ function normalize(raw: any): { tabs: StrategyTab[]; activeId: string } {
       label: text(row.label) || row.id,
       origin: text(row.origin, 'ui'),
       tab: text(row.tab, 'overview'),
+      creating: row.creating === true,
     }))
     .slice(-MAX_TABS)
   return { tabs, activeId: text(raw?.activeId) }
@@ -111,12 +114,14 @@ export const useStrategyTabsStore = defineStore('strategyTabs', () => {
     label?: string
     origin?: string
     tab?: string
+    creating?: boolean
   }): StrategyTab {
     const existing = tabs.value.find(item => item.id === tab.id)
     if (existing) {
       if (tab.label) existing.label = tab.label
       if (tab.origin) existing.origin = tab.origin
       if (tab.tab) existing.tab = tab.tab
+      if (tab.creating !== undefined) existing.creating = tab.creating
       activeId.value = tab.id
       persist()
       return existing
@@ -126,6 +131,7 @@ export const useStrategyTabsStore = defineStore('strategyTabs', () => {
       label: tab.label || tab.id,
       origin: tab.origin || 'ui',
       tab: tab.tab || 'overview',
+      creating: tab.creating === true,
     }
     tabs.value = [...tabs.value, created].slice(-MAX_TABS)
     activeId.value = created.id

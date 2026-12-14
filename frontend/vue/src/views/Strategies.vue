@@ -8,10 +8,14 @@ import { useLastEntity } from '../composables'
 import { strategiesApi, type AgentActivityRow, type StrategyRow } from '../services/strategies'
 import { useMarketsStore } from '../stores/markets'
 import { useToast } from '../stores/toast'
+import { useDrawerStore } from '../stores/drawer'
+import { useLayoutStore } from '../stores/layout'
+import { useStrategyPanelStore } from '../stores/strategyPanel'
 import { useStrategyTabsStore, BROWSE_TAB_ID } from '../stores/strategyTabs'
 import { t } from '../i18n'
 import PythonStrategiesPanel from '../components/strategies/PythonStrategiesPanel.vue'
 import StrategyBrowserCompact from '../components/strategies/StrategyBrowserCompact.vue'
+import TabAssistantPanel from '../components/TabAssistantPanel.vue'
 import WorkbenchLayout from '../components/WorkbenchLayout.vue'
 import StrategyWorkbench from './strategies/StrategyWorkbench.vue'
 
@@ -19,7 +23,10 @@ const { addToast } = useToast()
 const route = useRoute()
 const router = useRouter()
 const marketsStore = useMarketsStore()
+const drawer = useDrawerStore()
+const layout = useLayoutStore()
 const tabs = useStrategyTabsStore()
+const panel = useStrategyPanelStore()
 const { last: lastStrategy, remember: rememberStrategy } = useLastEntity('strategy')
 tabs.init()
 
@@ -50,15 +57,26 @@ const activeId = computed(() => requestedId.value || BROWSE_TAB_ID)
 const activeTab = computed(
   () => tabs.tabs.find((tab) => tab.id === activeId.value) || null,
 )
-function ensureTab(id: string, label = '', origin = '') {
+// The drawer is the strategy list for the module menu, and the session's
+// assistant once a session is opened from the session list. The browse session
+// has no strategy to talk to, and a creation session is chat-only, so both
+// keep the list out of the drawer.
+const listMode = computed(
+  () =>
+    !activeTab.value?.creating &&
+    (panel.mode === 'list' || activeId.value === BROWSE_TAB_ID),
+)
+function ensureTab(id: string, label = '', origin = '', creating = false) {
   if (!id) return
   if (id === BROWSE_TAB_ID && !label) label = t('Open a strategy')
+  // A creation session has no strategy behind it yet; the id says so.
+  const isNew = creating || id.startsWith('new-')
   if (tabs.tabs.some((tab) => tab.id === id)) {
     tabs.activate(id)
     if (label) tabs.rename(id, label, origin || undefined)
     return
   }
-  tabs.open({ id, label: label || id, origin })
+  tabs.open({ id, label: label || id, origin, creating: isNew })
 }
 
 function pickStrategy(row: StrategyRow) {
@@ -71,27 +89,48 @@ function pickStrategy(row: StrategyRow) {
   void router.push({ path: '/strategies', query })
 }
 
-// A new tab opens on a real strategy: the row is created first so the tab has
-// an id (and therefore its own assistant) from the first second.
-const creating = ref(false)
-async function startCreate() {
-  if (!canLeaveTab() || creating.value) return
-  creating.value = true
-  try {
-    const res: any = await strategiesApi.blank()
-    const row = res?.strategy
-    if (!row?.strategy_id) throw new Error('blank strategy was not created')
-    ensureTab(row.strategy_id, row.strategy_name, row.origin || 'ui')
-    void router.push({
-      path: '/strategies',
-      query: { id: row.strategy_id, tab: 'source' },
-    })
-    void loadBrowse()
-  } catch (e: any) {
-    addToast(e?.response?.data?.detail || t('Could not create a strategy'), 'error')
-  } finally {
-    creating.value = false
-  }
+// A new strategy is a session of its own, and it starts empty on purpose: the
+// session collects every element first and the strategy is written once, so
+// the overview can never open on a strategy that does not exist yet.
+const creatingId = computed(() =>
+  activeTab.value?.creating ? activeTab.value.id : '',
+)
+// A draft session talks to an assistant that owns no strategy yet.
+const draftScope = computed(() => ({ kind: 'draft' as const, draftId: creatingId.value }))
+
+function newSessionId() {
+  return `new-${Date.now().toString(36)}`
+}
+
+function startCreate() {
+  if (!canLeaveTab()) return
+  // One draft at a time: a second "+" returns to the session that is waiting
+  // for its elements instead of stacking empty creation pages.
+  const pending = tabs.tabs.find((tab) => tab.creating)
+  const id = pending?.id || newSessionId()
+  if (pending) tabs.activate(id)
+  else ensureTab(id, t('New strategy'), 'ui', true)
+  panel.set('session')
+  drawer.setOpen(true)
+  void router.push({
+    path: '/strategies',
+    query: {
+      id,
+      ...(route.query.market ? { market: String(route.query.market) } : {}),
+      ...(route.query.universe ? { universe: String(route.query.universe) } : {}),
+      ...(route.query.interval ? { interval: String(route.query.interval) } : {}),
+    },
+  })
+}
+
+/** The strategy now exists: this session becomes its session. */
+function onCreated(payload: { id: string; name: string }) {
+  const localId = creatingId.value
+  if (!localId) return
+  tabs.replaceId(localId, { id: payload.id, label: payload.name || payload.id, origin: 'agent' })
+  layout.contentHidden = false
+  void router.replace({ path: '/strategies', query: { id: payload.id } })
+  void loadBrowse()
 }
 
 function onSaved(payload: { id: string; name: string; origin: string }) {
@@ -100,6 +139,8 @@ function onSaved(payload: { id: string; name: string; origin: string }) {
 }
 
 function onRenamed(payload: { id: string; name: string }) {
+  // A creation session is named for what it is until the strategy exists.
+  if (activeTab.value?.creating) return
   tabs.rename(payload.id, payload.name)
 }
 
@@ -281,10 +322,13 @@ onMounted(async () => {
   await marketsStore.load()
   await loadBrowse()
 
+  // The chart's "→ Strategy" and old `?view=new` links both open the intake.
+  const wantsNew =
+    String(route.query.new || '') === '1' || String(route.query.view || '') === 'new'
   const urlId = requestedId.value
   if (urlId && urlId !== BROWSE_TAB_ID) {
     ensureTab(urlId)
-  } else {
+  } else if (!wantsNew) {
     // The module entry is list + detail: open the last strategy, else the
     // first row, and leave the list standing beside it.
     const candidate = [lastStrategy.value, browseRows.value[0]?.strategy_id]
@@ -294,7 +338,7 @@ onMounted(async () => {
       void router.replace({ path: '/strategies', query: { id: String(candidate) } })
     }
   }
-  if (String(route.query.view || '') === 'new') startCreate()
+  if (wantsNew) startCreate()
 
   const onAgentEvent = debounce((event: any) => {
     if (event.origin !== 'agent') return
@@ -374,17 +418,12 @@ onBeforeRouteLeave(() => canLeaveTab())
 </script>
 
 <template>
-  <WorkbenchLayout flush :browser-label="t('Strategies')">
+  <WorkbenchLayout flush :browser-label="t('Strategies')" :browser="listMode">
     <template #browser>
       <div class="strategy-browser-pane">
         <div class="strategy-browser-head">
           <span class="strategy-browser-title">{{ t('Strategies') }}</span>
-          <button
-            class="btn btn-xs"
-            :disabled="creating"
-            :title="t('New strategy')"
-            @click="startCreate"
-          >{{ creating ? '…' : '+' }}</button>
+          <button class="btn btn-xs" :title="t('New strategy')" @click="startCreate">+</button>
         </div>
         <StrategyBrowserCompact
           class="strategy-browser-list"
@@ -449,8 +488,13 @@ onBeforeRouteLeave(() => canLeaveTab())
     </template>
 
     <template #canvas>
+      <!-- A creation session has no strategy yet, so it has no workbench: the
+           intake panel is the whole page until the strategy exists. -->
+      <div v-if="creatingId" class="strategy-canvas-empty">
+        <span class="sub">{{ t('Describe the new strategy in the panel to create it.') }}</span>
+      </div>
       <StrategyWorkbench
-        v-if="activeTab && activeTab.id !== BROWSE_TAB_ID"
+        v-else-if="activeTab && activeTab.id !== BROWSE_TAB_ID"
         :key="activeTab.id"
         ref="workbench"
         :strategy-id="activeTab.id"
@@ -462,11 +506,22 @@ onBeforeRouteLeave(() => canLeaveTab())
         <div>
           <h3>{{ t('No strategy selected') }}</h3>
           <p class="sub">{{ t('Pick a strategy from the list to open its overview, backtests, source and deployments.') }}</p>
-          <button class="btn btn-primary" :disabled="creating" @click="startCreate">{{ t('New strategy') }}</button>
+          <button class="btn btn-primary" @click="startCreate">{{ t('New strategy') }}</button>
         </div>
       </div>
     </template>
   </WorkbenchLayout>
+
+  <!-- No strategy exists yet, so the session is the conversation and nothing
+       else: the assistant collects the definition and creates it. -->
+  <TabAssistantPanel
+    v-if="creatingId"
+    :key="creatingId"
+    :scope="draftScope"
+    :title="t('New strategy')"
+    :name="t('Not created yet')"
+    @created="onCreated"
+  />
 
 
 </template>

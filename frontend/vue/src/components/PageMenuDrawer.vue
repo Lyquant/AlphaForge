@@ -262,6 +262,7 @@ onUnmounted(endResize)
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 .drawer-pane-chat:empty { display: none; }
 .drawer-body:not(:has(.drawer-pane-chat > *)) .drawer-pane-list {

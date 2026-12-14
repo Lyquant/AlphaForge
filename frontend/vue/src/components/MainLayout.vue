@@ -8,6 +8,8 @@ import { strategiesApi } from '../services/strategies'
 import { useJobsStore } from '../stores/jobs'
 import { useLayoutStore } from '../stores/layout'
 import { useDrawerStore } from '../stores/drawer'
+import { useStrategyPanelStore } from '../stores/strategyPanel'
+import { BROWSE_TAB_ID, useStrategyTabsStore } from '../stores/strategyTabs'
 import { useToast } from '../stores/toast'
 import { modules, moduleForRoute, pageKeyForRoute, isSessionRoute, type Module } from '../navigation'
 import { iconPaths } from '../navigationIcons'
@@ -28,6 +30,9 @@ useWorkspaceSync()
 const jobsStore = useJobsStore()
 const layout = useLayoutStore()
 const drawer = useDrawerStore()
+const strategyPanel = useStrategyPanelStore()
+const tabs = useStrategyTabsStore()
+tabs.init()
 const { locale } = useI18n()
 const { addToast } = useToast()
 const notificationsOpen = ref(false)
@@ -48,6 +53,16 @@ async function loadNotifications(showLoading = false) {
     if (showLoading) notificationsLoading.value = false
   }
 }
+
+// A "new strategy" session is a page of its own: the conversation takes the
+// window beside the rail, and there is no workbench to show until the
+// assistant has created the strategy.
+const harness = computed(() => {
+  if (route.name !== 'Strategies') return false
+  const id = String(route.query.id || '')
+  return tabs.tabs.some(tab => tab.id === id && tab.creating)
+})
+const contentHidden = computed(() => layout.contentHidden || harness.value)
 
 function toggleContent() {
   layout.toggleContent()
@@ -221,6 +236,17 @@ function onSearchKey(e: KeyboardEvent) {
 }
 
 function openModule(module: Module) {
+  if (module.key === 'Strategies') {
+    // The module menu is the traditional page: the drawer is the list again.
+    // A strategy already on the canvas stays there, so only the column changes
+    // — except a creation session, which is its own page: the menu leaves it
+    // for the list.
+    strategyPanel.set('list')
+    if (route.path === '/strategies' && route.query.id) {
+      if (harness.value) router.push({ path: '/strategies', query: { id: BROWSE_TAB_ID } })
+      return
+    }
+  }
   router.push(module.pages[0]?.path || module.path)
 }
 
@@ -308,7 +334,7 @@ onUnmounted(() => {
   <div
     class="app-layout"
     :class="{
-      'content-hidden': layout.contentHidden,
+      'content-hidden': contentHidden,
       'rail-collapsed': layout.railCollapsed,
     }"
   >
@@ -441,11 +467,12 @@ onUnmounted(() => {
           <PanelIcon side="left" :size="16" />
         </button>
         <button
+          v-if="!harness"
           class="top-action"
-          :class="{ active: layout.contentHidden }"
-          :title="layout.contentHidden ? t('Show content') : t('Hide content')"
-          :aria-label="layout.contentHidden ? t('Show content') : t('Hide content')"
-          :aria-pressed="layout.contentHidden"
+          :class="{ active: contentHidden }"
+          :title="contentHidden ? t('Show content') : t('Hide content')"
+          :aria-label="contentHidden ? t('Show content') : t('Hide content')"
+          :aria-pressed="contentHidden"
           @click="toggleContent"
         >
           <PanelIcon side="right" :size="16" />
